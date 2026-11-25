@@ -1,6 +1,9 @@
 import SwiftUI
 import AppKit
+import CoreImage
+import CoreVideo
 import MetalKit
+import AnalogImaging
 
 /// Display-stage CRT simulation. The receiver still produces an SDR frame;
 /// the display layer resamples it onto a simulated phosphor grid, emits one
@@ -36,6 +39,7 @@ struct TVCRTDisplay: NSViewRepresentable {
     var historyID: UInt64 = 0
     var onBrightness: ((TVCRTBrightnessReading) -> Void)? = nil
     var onDrawableSize: ((CGSize) -> Void)? = nil
+    var previewState: TVPreviewState? = nil
 
     func makeNSView(context: Context) -> MTKView {
         let view = DisplayView(frame: .zero, device: context.coordinator.device)
@@ -52,6 +56,8 @@ struct TVCRTDisplay: NSViewRepresentable {
     }
     func makeCoordinator() -> Renderer { Renderer() }
     func updateNSView(_ view: MTKView, context: Context) {
+        context.coordinator.previewState = previewState
+        previewState?.crtRenderer = context.coordinator
         context.coordinator.onBrightness = onBrightness
         context.coordinator.onDrawableSize = onDrawableSize
         context.coordinator.update(image: image, hdr: hdr, brightness: brightness, automaticBrightness: automaticBrightness,
@@ -72,6 +78,9 @@ struct TVCRTDisplay: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: MTKView, coordinator: Renderer) {
+        if coordinator.previewState?.crtRenderer === coordinator {
+            coordinator.previewState?.crtRenderer = nil
+        }
         coordinator.stopCamera()
         (view as? DisplayView)?.shutdown()
         view.isPaused = true
@@ -130,12 +139,19 @@ struct TVCRTDisplay: NSViewRepresentable {
     @MainActor
     final class Renderer: NSObject, MTKViewDelegate {
         let device = MTLCreateSystemDefaultDevice()
+        weak var previewState: TVPreviewState?
         var onBrightness: ((TVCRTBrightnessReading) -> Void)?
         private var lastReading: TVCRTBrightnessReading?
         var onDrawableSize: ((CGSize) -> Void)?
         private var reportedSize: CGSize = .zero
         private var queue: MTLCommandQueue?
         private var pipeline: MTLRenderPipelineState?
+        private var library: MTLLibrary?
+        private var movieTarget: MTLTexture?
+        private var moviePacking: MTLComputePipelineState?
+        private var movieBytes: MTLBuffer?
+        private var hdrMoviePacking: MTLComputePipelineState?
+        private var hdrTextureCache: CVMetalTextureCache?
         private var phosphorHistory: TVCRTPhosphorHistory?
         private var glassRenderer: TVCRTGlassRenderer?
         private var glassSettings = TVCRTGlassSettings()
@@ -182,6 +198,7 @@ struct TVCRTDisplay: NSViewRepresentable {
             queue = device.makeCommandQueue()
             do {
                 let library = try device.makeLibrary(source: Self.shader, options: nil)
+                self.library = library
                 let descriptor = MTLRenderPipelineDescriptor()
                 descriptor.vertexFunction = library.makeFunction(name: "crtVertex")
                 descriptor.fragmentFunction = library.makeFunction(name: "crtFragment")
@@ -192,7 +209,7 @@ struct TVCRTDisplay: NSViewRepresentable {
             } catch { self.error = error }
         }
         var available: Bool { pipeline != nil }
-        func update(image: NSImage, hdr: Bool, brightness: Double, automaticBrightness: Bool, scanlines: Double,
+        func update(image: NSImage?, hdr: Bool, brightness: Double, automaticBrightness: Bool, scanlines: Double,
                     crtLines: Double, maskStrength: Double, maxLines: Double, maskType: Int,
                     curvature: Double = 0.018, pixelPerfectStripes: Bool = true, osd: NSImage? = nil,
                     beam: TVCRTBeamSettings = TVCRTBeamSettings(), historyID: UInt64 = 0,
@@ -221,24 +238,33 @@ struct TVCRTDisplay: NSViewRepresentable {
                 previousOSD = osd
                 loadOSD(osd)
             }
-            guard previous !== image, let device,
-                  let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+            guard let image, previous !== image else { return }
+            do {
+                texture = try sourceTexture(for: image)
+                if previous?.size != image.size { resetHistory() }
+                previous = image
+            } catch { self.error = error }
+        }
+
+        private func sourceTexture(for image: NSImage) throws -> MTLTexture {
+            guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            else { throw TVStillExportError.rendering }
+            return try sourceTexture(for: cg)
+        }
+
+        private func sourceTexture(for cg: CGImage) throws -> MTLTexture {
+            guard let device else { throw TVStillExportError.rendering }
             // Normalize embedded source profiles into sRGB before GPU sRGB decoding.
             let space = CGColorSpace(name: CGColorSpace.sRGB)!
             guard let bitmap = CGContext(data: nil, width: cg.width, height: cg.height,
                 bitsPerComponent: 8, bytesPerRow: cg.width * 4, space: space,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { throw TVStillExportError.rendering }
             bitmap.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
-            guard let normalized = bitmap.makeImage() else { return }
-            do {
-                // Mipmaps let each phosphor dot average the source area it
-                // covers instead of point-sampling a moving video frame.
-                texture = try MTKTextureLoader(device: device).newTexture(cgImage: normalized,
-                    options: [.SRGB: true, .origin: MTKTextureLoader.Origin.topLeft,
-                              .generateMipmaps: true])
-                if previous?.size != image.size { resetHistory() }
-                previous = image
-            } catch { self.error = error }
+            guard let normalized = bitmap.makeImage() else { throw TVStillExportError.rendering }
+            // Mipmaps let each phosphor dot average the source area it covers.
+            return try MTKTextureLoader(device: device).newTexture(cgImage: normalized,
+                options: [.SRGB: true, .origin: MTKTextureLoader.Origin.topLeft, .generateMipmaps: true])
         }
         private func loadOSD(_ image: NSImage?) {
             guard let image, let device,
@@ -276,17 +302,12 @@ struct TVCRTDisplay: NSViewRepresentable {
         }
         func draw(in view: MTKView) {
             reportSize(view.drawableSize)
-            guard let pipeline, let texture, let pass = view.currentRenderPassDescriptor,
+            guard let texture, let pass = view.currentRenderPassDescriptor,
                   let drawable = view.currentDrawable, let command = queue?.makeCommandBuffer() else { return }
-            let aspect = Double(view.drawableSize.width / max(1, view.drawableSize.height))
-            let displayLimit = Self.displayLineLimit(maxLines: maxLines,
-                drawableHeight: Double(view.drawableSize.height))
-            let requestedRows = Self.crtLineCount(crtLines, maximum: Double(displayLimit))
-            let pointToPoint = TVCRTPixelPerfect.make(drawableSize: view.drawableSize,
-                requestedRows: requestedRows, maximumRows: displayLimit, aspect: aspect,
-                maskType: maskType, enabled: pixelPerfectStripes)
+            let size = view.drawableSize
+            let raster = rasterGeometry(size: size)
             var useGlass = false
-            if pointToPoint == nil, (glassSettings.hasDiffusion || cameraEnabled), let glassRenderer {
+            if raster.pointToPoint == nil, (glassSettings.hasDiffusion || cameraEnabled), let glassRenderer {
                 do { try glassRenderer.prepare(width: drawable.texture.width, height: drawable.texture.height); useGlass = true }
                 catch { self.error = error }
             }
@@ -311,7 +332,6 @@ struct TVCRTDisplay: NSViewRepresentable {
                     spatialPass.colorAttachments[0].storeAction = .store
                 } catch { self.error = error }
             }
-            guard let encoder = command.makeRenderCommandEncoder(descriptor: spatialPass) else { return }
             let headroom = view.window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1
             let potential = view.window?.screen?.maximumPotentialExtendedDynamicRangeColorComponentValue ?? 1
             let reading = TVCRTBrightnessReading.make(hdr: hdr, automatic: automaticBrightness,
@@ -323,36 +343,8 @@ struct TVCRTDisplay: NSViewRepresentable {
                 let callback = onBrightness
                 DispatchQueue.main.async { callback?(reading) }
             }
-            let rows = pointToPoint?.rows ?? requestedRows
-            let scanlineCount = pointToPoint.map { Double($0.rows) } ?? Self.lineCount(scanlines, crtLines: crtLines,
-                maximum: Double(displayLimit))
-            let grid = Self.dotGrid(lines: rows, aspect: aspect)
-            let triads = pointToPoint?.triads ?? grid.triads
-            let maskStyle = TVCRTMaskStyle.make(type: maskType, mask: maskStrength)
-            var uniforms = SIMD4<Float>(Float(view.drawableSize.width), Float(view.drawableSize.height),
-                Float(peak), Float(scanlineCount))
-            var phosphor = SIMD4<Float>(Float(triads), Float(rows),
-                Float(maskStyle.fillH), Float(maskStyle.fillV))
-            var style = SIMD4<Float>(Float(maskStyle.type.rawValue), Float(maskStyle.radius),
-                Float(maskStyle.meanFill), Float(maskStyle.stagger))
-            var beamUniform = beam.spatialUniform
-            let activeCurvature = pointToPoint == nil ? curvature : 0
-            var optics = SIMD4<Float>(Float(activeCurvature), pointToPoint == nil ? 0 : 1,
-                osdTexture == nil ? 0 : 1, 0)
-            let layout = pointToPoint?.rect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
-            var layoutUniform = SIMD4<Float>(Float(layout.minX), Float(layout.minY),
-                Float(layout.width), Float(layout.height))
-            encoder.setFragmentBytes(&beamUniform, length: 16, index: 3)
-            encoder.setFragmentBytes(&optics, length: 16, index: 4)
-            encoder.setFragmentBytes(&layoutUniform, length: 16, index: 5)
-            encoder.setFragmentTexture(osdTexture, index: 1)
-            encoder.setFragmentBytes(&phosphor, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
-            encoder.setFragmentBytes(&style, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
-            encoder.setRenderPipelineState(pipeline)
-            encoder.setFragmentTexture(texture, index: 0)
-            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-            encoder.endEncoding()
+            guard encodeEmission(command: command, pass: spatialPass, source: texture,
+                size: size, raster: raster, peak: peak) else { return }
             if useHistory {
                 if waitingForNewFrame { resetHistory() }
                 do {
@@ -368,6 +360,207 @@ struct TVCRTDisplay: NSViewRepresentable {
             }
             command.present(drawable); command.commit()
             if !needsAnimation { view.isPaused = true; view.enableSetNeedsDisplay = true }
+        }
+
+        private struct RasterGeometry {
+            let pointToPoint: TVCRTPixelPerfect?
+            let requestedRows: Int
+            let displayLimit: Int
+            let aspect: Double
+        }
+
+        private func rasterGeometry(size: CGSize) -> RasterGeometry {
+            let aspect = Double(size.width / max(1, size.height))
+            let displayLimit = Self.displayLineLimit(maxLines: maxLines,
+                drawableHeight: Double(size.height))
+            let requestedRows = Self.crtLineCount(crtLines, maximum: Double(displayLimit))
+            let pointToPoint = TVCRTPixelPerfect.make(drawableSize: size,
+                requestedRows: requestedRows, maximumRows: displayLimit, aspect: aspect,
+                maskType: maskType, enabled: pixelPerfectStripes)
+            return RasterGeometry(pointToPoint: pointToPoint, requestedRows: requestedRows,
+                displayLimit: displayLimit, aspect: aspect)
+        }
+
+        private func encodeEmission(command: MTLCommandBuffer, pass: MTLRenderPassDescriptor,
+                                    source: MTLTexture, size: CGSize, raster: RasterGeometry, peak: Double,
+                                    fillsFrame: Bool = false, hdrMovie: Bool = false) -> Bool {
+            guard let pipeline, let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return false }
+            let pointToPoint = raster.pointToPoint
+            let rows = pointToPoint?.rows ?? raster.requestedRows
+            let scanlineCount = pointToPoint.map { Double($0.rows) } ?? Self.lineCount(scanlines, crtLines: crtLines,
+                maximum: Double(raster.displayLimit))
+            let grid = Self.dotGrid(lines: rows, aspect: raster.aspect)
+            let triads = pointToPoint?.triads ?? grid.triads
+            let maskStyle = TVCRTMaskStyle.make(type: maskType, mask: maskStrength)
+            var uniforms = SIMD4<Float>(Float(size.width), Float(size.height),
+                Float(peak), Float(scanlineCount))
+            var phosphor = SIMD4<Float>(Float(triads), Float(rows),
+                Float(maskStyle.fillH), Float(maskStyle.fillV))
+            var style = SIMD4<Float>(Float(maskStyle.type.rawValue), Float(maskStyle.radius),
+                Float(maskStyle.meanFill), Float(maskStyle.stagger))
+            var beamUniform = beam.spatialUniform
+            let activeCurvature = pointToPoint == nil ? curvature : 0
+            var optics = SIMD4<Float>(Float(activeCurvature), fillsFrame ? -1 : (pointToPoint == nil ? 0 : 1),
+                osdTexture == nil ? 0 : 1, hdrMovie ? 1 : 0)
+            let layout = pointToPoint?.rect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+            var layoutUniform = SIMD4<Float>(Float(layout.minX), Float(layout.minY),
+                Float(layout.width), Float(layout.height))
+            encoder.setFragmentBytes(&beamUniform, length: 16, index: 3)
+            encoder.setFragmentBytes(&optics, length: 16, index: 4)
+            encoder.setFragmentBytes(&layoutUniform, length: 16, index: 5)
+            encoder.setFragmentTexture(osdTexture, index: 1)
+            encoder.setFragmentBytes(&phosphor, length: MemoryLayout<SIMD4<Float>>.stride, index: 1)
+            encoder.setFragmentBytes(&style, length: MemoryLayout<SIMD4<Float>>.stride, index: 2)
+            encoder.setRenderPipelineState(pipeline)
+            encoder.setFragmentTexture(source, index: 0)
+            encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            encoder.endEncoding()
+            return true
+        }
+
+        private func makeOffscreenTarget(width: Int, height: Int) throws -> MTLTexture {
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float,
+                width: width, height: height, mipmapped: false)
+            descriptor.storageMode = .private
+            descriptor.usage = [.renderTarget, .shaderRead]
+            guard let target = device?.makeTexture(descriptor: descriptor) else {
+                throw TVStillExportError.rendering
+            }
+            return target
+        }
+
+        private func encodeOffscreen(command: MTLCommandBuffer, source: MTLTexture,
+                                     target: MTLTexture, peak: Double, time: Double?, hdrMovie: Bool = false,
+                                     cameraFrame: TVCRTCameraFrames.Frame? = nil) throws {
+            let width = target.width, height = target.height
+            let size = CGSize(width: width, height: height)
+            let raster = rasterGeometry(size: size)
+            let fillsFrame = time != nil
+            let glass = raster.pointToPoint == nil && (glassSettings.hasDiffusion || cameraFrame != nil)
+                ? glassRenderer : nil
+            defer { if time == nil { glass?.release() } }
+            try glass?.prepare(width: width, height: height)
+            let opticalTarget = glass?.scene ?? target
+            let history = time != nil && beam.decayMS > 0 ? phosphorHistory : nil
+            try history?.prepare(width: width, height: height)
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = history?.emission ?? opticalTarget
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 1)
+            pass.colorAttachments[0].storeAction = .store
+            guard encodeEmission(command: command, pass: pass, source: source,
+                size: size, raster: raster, peak: peak, fillsFrame: fillsFrame, hdrMovie: hdrMovie)
+            else { throw TVStillExportError.rendering }
+            if let time {
+                try history?.encode(command: command, target: opticalTarget, now: time, settings: beam, peak: peak)
+            }
+            try glass?.encode(command: command, target: target, settings: glassSettings,
+                peak: peak, cameraFrame: cameraFrame, clipFace: !fillsFrame)
+        }
+
+        func prepareMovie(width: Int, height: Int) throws {
+            movieTarget = try makeOffscreenTarget(width: width, height: height)
+        }
+
+        private func movieCommand(_ image: CGImage, target: MTLTexture, peak: Double, time: Double, hdr: Bool) throws -> MTLCommandBuffer {
+            if time == 0 { resetHistory() }
+            guard let command = queue?.makeCommandBuffer() else { throw TVStillExportError.rendering }
+            try encodeOffscreen(command: command, source: sourceTexture(for: image),
+                target: target, peak: peak, time: time, hdrMovie: hdr)
+            return command
+        }
+
+        func renderMovieFrame(_ image: CGImage, peak: Double, hdr: Bool, time: Double) async throws -> Data {
+            try Task.checkCancellation()
+            guard let target = movieTarget, let device else { throw TVStillExportError.rendering }
+            if movieBytes == nil {
+                movieBytes = device.makeBuffer(length: target.width * target.height * (hdr ? 8 : 4), options: .storageModeShared)
+            }
+            if moviePacking == nil, let function = library?.makeFunction(name: "crtPackMovie") {
+                moviePacking = try await device.makeComputePipelineState(function: function)
+            }
+            let command = try movieCommand(image, target: target, peak: peak, time: time, hdr: hdr)
+            guard let packing = moviePacking, let bytes = movieBytes,
+                  let encoder = command.makeComputeCommandEncoder() else { throw TVStillExportError.rendering }
+            var usePQ: UInt32 = hdr ? 1 : 0
+            encoder.setComputePipelineState(packing)
+            encoder.setTexture(target, index: 0)
+            encoder.setBuffer(bytes, offset: 0, index: 0)
+            encoder.setBytes(&usePQ, length: MemoryLayout<UInt32>.size, index: 1)
+            let threads = MTLSize(width: packing.threadExecutionWidth, height: 1, depth: 1)
+            encoder.dispatchThreads(MTLSize(width: target.width, height: target.height, depth: 1),
+                threadsPerThreadgroup: threads)
+            encoder.endEncoding()
+            try await completeMovieCommand(command)
+            return Data(bytes: bytes.contents(), count: bytes.length)
+        }
+
+        func renderHDRMovieFrame(_ image: CGImage, into output: TVHDRPixelBuffer, peak: Double, time: Double) async throws {
+            try Task.checkCancellation()
+            guard let target = movieTarget, let device else { throw TVStillExportError.rendering }
+            if hdrTextureCache == nil {
+                CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &hdrTextureCache)
+            }
+            if hdrMoviePacking == nil, let function = library?.makeFunction(name: "crtPackHDR420") {
+                hdrMoviePacking = try await device.makeComputePipelineState(function: function)
+            }
+            guard let cache = hdrTextureCache, let packing = hdrMoviePacking else { throw TVStillExportError.rendering }
+            let buffer = output.pixelBuffer
+            func mapPlane(_ plane: Int, format: MTLPixelFormat) throws -> CVMetalTexture {
+                var mapped: CVMetalTexture?
+                let attributes = [kCVMetalTextureUsage as String: MTLTextureUsage.shaderWrite.rawValue] as CFDictionary
+                let status = CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, cache, buffer, attributes, format,
+                    CVPixelBufferGetWidthOfPlane(buffer, plane), CVPixelBufferGetHeightOfPlane(buffer, plane), plane, &mapped)
+                guard status == kCVReturnSuccess, let mapped else { throw TVStillExportError.rendering }
+                return mapped
+            }
+            let luma = try mapPlane(0, format: .r16Unorm)
+            let chroma = try mapPlane(1, format: .rg16Unorm)
+            defer { withExtendedLifetime((luma, chroma)) {} }
+            let command = try movieCommand(image, target: target, peak: peak, time: time, hdr: true)
+            guard let y = CVMetalTextureGetTexture(luma), let uv = CVMetalTextureGetTexture(chroma),
+                  let encoder = command.makeComputeCommandEncoder() else { throw TVStillExportError.rendering }
+            encoder.setComputePipelineState(packing)
+            encoder.setTexture(target, index: 0)
+            encoder.setTexture(y, index: 1)
+            encoder.setTexture(uv, index: 2)
+            encoder.dispatchThreads(MTLSize(width: uv.width, height: uv.height, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1))
+            encoder.endEncoding()
+            try await completeMovieCommand(command)
+        }
+
+        private func completeMovieCommand(_ command: MTLCommandBuffer) async throws {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                command.addCompletedHandler { result in
+                    if let error = result.error { continuation.resume(throwing: error) }
+                    else { continuation.resume() }
+                }
+                command.commit()
+            }
+            try Task.checkCancellation()
+        }
+
+        func renderStill(_ image: NSImage, width: Int, height: Int) throws -> CGImage {
+            guard let device, let command = queue?.makeCommandBuffer() else { throw TVStillExportError.rendering }
+            let source = try (previous === image ? texture : nil) ?? sourceTexture(for: image)
+            let target = try makeOffscreenTarget(width: width, height: height)
+            let cameraFrame = cameraRequested ? TVCRTCameraReflection.shared.latestFrame : nil
+            try encodeOffscreen(command: command, source: source, target: target, peak: 1,
+                time: nil, cameraFrame: cameraFrame)
+            command.commit()
+            command.waitUntilCompleted()
+            if let error = command.error { throw error }
+
+            let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+            let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+            let context = CIContext(mtlDevice: device)
+            // Metal's first raster row is the top edge. Core Image coordinates start at the bottom.
+            guard let result = CIImage(mtlTexture: target, options: [.colorSpace: linear]),
+                  let cg = context.createCGImage(result.oriented(.downMirrored), from: result.extent,
+                    format: .RGBA8, colorSpace: sRGB) else { throw TVStillExportError.rendering }
+            return cg
         }
 
         struct DotGrid {
@@ -493,7 +686,11 @@ struct TVCRTDisplay: NSViewRepresentable {
                 screenUV = (screenUV - layout.xy) / layout.zw;
             }
             float2 p = screenUV * 2 - 1;
-            float2 uv = (p * (1 + optics.x * dot(p,p)) + 1) * 0.5;
+            float2 bend = p * (optics.x * dot(p,p));
+            // Movie frames blend the curvature to zero at each edge so
+            // the CRT geometry maps the entire rectangular picture.
+            if (optics.y < 0.0) bend *= 1.0 - p * p;
+            float2 uv = (p + bend + 1) * 0.5;
             if (any(uv < 0) || any(uv > 1)) return float4(0,0,0,1);
 
             // m.x/m.y describe the simulated pixel (RGB triad) grid.
@@ -586,15 +783,12 @@ struct TVCRTDisplay: NSViewRepresentable {
                 float4 overlay = osd.sample(s, uv, level(lod));
                 I = overlay.rgb + I * (1.0 - overlay.a);
             }
-            float value = phosphorChannel(I, primary);
             // Same-primary halo from the four neighbouring simulated pixels.
             float3 g0 = image.sample(s, pixelCenter + float2( pixelUV.x, 0.0), level(lod)).rgb;
             float3 g1 = image.sample(s, pixelCenter + float2(-pixelUV.x, 0.0), level(lod)).rgb;
             float3 g2 = image.sample(s, pixelCenter + float2(0.0,  pixelUV.y), level(lod)).rgb;
             float3 g3 = image.sample(s, pixelCenter + float2(0.0, -pixelUV.y), level(lod)).rgb;
-            float halo = (phosphorChannel(g0,primary) + phosphorChannel(g1,primary)
-                + phosphorChannel(g2,primary) + phosphorChannel(g3,primary)) * 0.25;
-            value = value * 0.94 + halo * 0.06;
+            float3 drive = I * 0.94 + (g0 + g1 + g2 + g3) * 0.015;
 
             float lines = max(1.0, u.w);
             float footprint = max(fwidth(uv.y) * lines, 0.0001);
@@ -622,7 +816,14 @@ struct TVCRTDisplay: NSViewRepresentable {
                 average = overlay.rgb + average * (1.0 - overlay.a);
             }
             float3 fallback = average * cfg.z * u.z;
-            float3 emission = phosphorPrimary(primary, value * aperture * u.z);
+            float3 emission = phosphorPrimary(primary, phosphorChannel(drive, primary) * aperture * u.z);
+            if (optics.w > 0.5) {
+                // PQ and 4:2:0 downsampling cannot integrate isolated RGB
+                // phosphors as linear light. Keep their luminance pattern and
+                // put the full beam chromaticity on each aperture instead.
+                float primaryLight = phosphorChannel(float3(0.2126, 0.7152, 0.0722), primary);
+                emission = drive * (aperture * u.z * primaryLight);
+            }
             float3 color = mix(fallback, emission, resolved);
             color *= scan * vignette;
             return float4(min(color, float3(u.z)), 1);
@@ -649,7 +850,7 @@ struct TVCRTDisplay: NSViewRepresentable {
             float2 p = v.uv * 2.0 - 1.0;
             float curve = reflection.z;
             float2 face = p * (1.0 + curve * dot(p,p));
-            if (any(abs(face) > 1.0)) return float4(0,0,0,1);
+            if (reflection.w < 0.5 && any(abs(face) > 1.0)) return float4(0,0,0,1);
             float3 sharp = source.sample(s, v.uv, level(0)).rgb;
             float3 colour = sharp;
             float scale = float(source.get_height()) / 576.0;
@@ -686,6 +887,54 @@ struct TVCRTDisplay: NSViewRepresentable {
                 colour += clamp(reflected, float3(0), float3(1)) * amount;
             }
             return float4(clamp(colour, float3(0), float3(u.w)),1);
+        }
+
+        static inline float3 crtPQ(float3 linear) {
+            // Linear sRGB/BT.709 to linear BT.2020, with SDR white at 100 cd/m².
+            float3 rec2020 = float3(
+                dot(linear, float3(0.627404, 0.329283, 0.043313)),
+                dot(linear, float3(0.069097, 0.919540, 0.011362)),
+                dot(linear, float3(0.016391, 0.088013, 0.895595)));
+            float3 y = pow(clamp(rec2020 / 100.0, 0.0, 1.0), 2610.0 / 16384.0);
+            return pow((3424.0 / 4096.0 + (2413.0 / 128.0) * y)
+                / (1.0 + (2392.0 / 128.0) * y), 2523.0 / 32.0);
+        }
+
+        kernel void crtPackHDR420(texture2d<float, access::read> source [[texture(0)]],
+            texture2d<float, access::write> luma [[texture(1)]],
+            texture2d<float, access::write> chroma [[texture(2)]],
+            uint2 cell [[thread_position_in_grid]]) {
+            // BT.2020 non-constant luminance, centered 2x2 chroma sampling.
+            const float3 weights = float3(0.2627, 0.6780, 0.0593);
+            const float pack = 64.0 / 65535.0;
+            float2 uv = 0.0;
+            for (uint j = 0; j < 2; ++j) {
+                for (uint i = 0; i < 2; ++i) {
+                    uint2 pixel = cell * 2 + uint2(i, j);
+                    float3 pq = crtPQ(max(source.read(pixel).rgb, float3(0.0)));
+                    float y = dot(pq, weights);
+                    luma.write(float4(round(64.0 + 876.0 * y) * pack), pixel);
+                    uv += float2((pq.b - y) / 1.8814, (pq.r - y) / 1.4746);
+                }
+            }
+            chroma.write(float4(round(512.0 + 224.0 * uv) * pack, 0.0, 1.0), cell);
+        }
+
+        kernel void crtPackMovie(texture2d<float, access::read> source [[texture(0)]],
+            device uint *output [[buffer(0)]], constant uint &hdr [[buffer(1)]],
+            uint2 pixel [[thread_position_in_grid]]) {
+            uint index = pixel.y * source.get_width() + pixel.x;
+            float3 linear = max(source.read(pixel).rgb, float3(0.0));
+            if (hdr != 0) {
+                uint3 c = uint3(round(crtPQ(linear) * 65535.0));
+                output[index * 2] = c.r | (c.g << 16);
+                output[index * 2 + 1] = c.b | 0xffff0000u;
+            } else {
+                float3 srgb = select(1.055 * pow(linear, 1.0 / 2.4) - 0.055,
+                    12.92 * linear, linear <= 0.0031308);
+                uint3 c = uint3(round(clamp(srgb, 0.0, 1.0) * 255.0));
+                output[index] = c.r | (c.g << 8) | (c.b << 16) | 0xff000000u;
+            }
         }
 
         struct PhosphorOutput { float4 display [[color(0)]]; float4 history [[color(1)]]; };
@@ -841,7 +1090,7 @@ struct TVCRTControls: View {
                     .font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
                 Text(L("Phosphor gaps reduce average brightness; HDR peak compensates."))
                     .font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
-                Text(L("HDR uses available display headroom. Preview only."))
+                Text(L("HDR preview uses available display headroom. Movie export sets its own peak."))
                     .font(.system(size: 10)).foregroundStyle(.white.opacity(0.6))
             }
             }

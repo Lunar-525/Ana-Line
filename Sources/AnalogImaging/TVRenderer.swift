@@ -37,6 +37,7 @@ public actor TVRenderer {
     private var audioURL: URL?
     private var audioPCM: Data?
     private var reader: TVFFmpegProcess?
+    private var gpuCable: TVCableGPURenderer?
     private var nextFrameIndex: Int64 = 0
     private var standard: TVStandard = .pal
     private var duration: Double = 0
@@ -94,12 +95,13 @@ public actor TVRenderer {
 
     public func loadVideo(_ url: URL, standard: TVStandard = .pal,
                           cache: TVMediaCacheConfiguration? = nil,
+                          fillFrame: Bool = false,
                           progress: (@Sendable (TVPreparationProgress) -> Void)? = nil) throws -> Double {
         guard let ffmpeg = TVExecutableResolver.find("ffmpeg", path: executableSearchPath) else { throw TVVideoError.ffmpegNotFound }
         progress?(TVPreparationProgress(stage: .inspecting,fraction: nil))
         let identity = try url.resourceValues(forKeys: [.fileSizeKey,.contentModificationDateKey])
         cache?.trim()
-        let key = (cache?.maximumBytes ?? 0) == 0 ? nil : try TVMediaCache.key(for: url)
+        let key = (cache?.maximumBytes ?? 0) == 0 ? nil : try TVMediaCache.key(for: url, fillFrame: fillFrame)
         if let cache,let key,let lease = TVMediaCache.acquire(key: key,configuration: cache) {
             let pcm = try lease.audio.map { try Data(contentsOf: $0,options: .mappedIfSafe) }
             try Task.checkCancellation()
@@ -121,7 +123,11 @@ public actor TVRenderer {
         // Decode the source once, then scale/rate-convert both branches directly
         // from it. NTSC is never made from a PAL conversion (or vice versa).
         let branches = TVStandard.allCases.map { s in
-            "[\(s.rawValue)in]scale=\(s.squarePixelWidth):\(s.height):force_original_aspect_ratio=decrease:flags=lanczos,pad=\(s.squarePixelWidth):\(s.height):(ow-iw)/2:(oh-ih)/2:color=black,scale=\(s.width):\(s.height):flags=lanczos,setsar=\(s.pixelAspect),fps=\(s.ffmpegFrameRate)[\(s.rawValue)out]"
+            let size = "\(s.squarePixelWidth):\(s.height)"
+            let fit = fillFrame
+                ? "force_original_aspect_ratio=increase:flags=lanczos,crop=\(size):exact=1"
+                : "force_original_aspect_ratio=decrease:flags=lanczos,pad=\(size):(ow-iw)/2:(oh-ih)/2:color=black"
+            return "[\(s.rawValue)in]scale=\(size):\(fit),scale=\(s.width):\(s.height):flags=lanczos,setsar=\(s.pixelAspect),fps=\(s.ffmpegFrameRate)[\(s.rawValue)out]"
         }
         let filter = "[0:v:0]scale=iw*sar:ih:flags=lanczos,setsar=1,split=2[palin][ntscin];"+branches.joined(separator: ";")
         do {
@@ -237,21 +243,24 @@ public actor TVRenderer {
     }
 
     public func endPlayback() {
+        gpuCable?.reset()
         reader?.close(); reader = nil; simulationFrame = nil
         pipeline = nil; prepared = nil
     }
 
     public func render(time: Double, channel settings: TerrestrialSettings? = nil,
-                       settleAfterSeek: Bool = true, cable: TVCableSettings = .off) throws -> Preview {
+                       settleAfterSeek: Bool = true, cable: TVCableSettings = .off,
+                       useGPUCable: Bool = false) throws -> Preview {
         try Task.checkCancellation()
         let result = try frameQueue.sync { try renderFrame(time: time,channel: settings,
-            settleAfterSeek: settleAfterSeek, cable: cable) }
+            settleAfterSeek: settleAfterSeek, cable: cable, useGPUCable: useGPUCable) }
         try Task.checkCancellation()
         return result
     }
 
     private func renderFrame(time: Double, channel settings: TerrestrialSettings?,
-                             settleAfterSeek: Bool, cable: TVCableSettings) throws -> Preview {
+                             settleAfterSeek: Bool, cable: TVCableSettings,
+                             useGPUCable: Bool) throws -> Preview {
         let started = ContinuousClock.now
         try Task.checkCancellation()
         let settings = settings ?? TerrestrialSettings(system: TerrestrialSystem(video: standard))
@@ -329,8 +338,8 @@ public actor TVRenderer {
         if cable.kind == .off {
             image = try Self.image(decoded.frame)
         } else {
-            let cableRGB = TVCableProcessor.apply(decoded.frame.rgb, width: standard.width,
-                height: standard.height, settings: cable, frameIndex: frameIndex)
+            let cableRGB = cablePixels(decoded.frame.rgb, settings: cable,
+                frameIndex: frameIndex, standard: standard, useGPU: useGPUCable)
             image = try Self.image(try TVFrame(standard: standard, rgb: cableRGB))
         }
         let finished = ContinuousClock.now
@@ -467,9 +476,31 @@ public actor TVRenderer {
         progress?(TVPreparationProgress(stage: stage,fraction: start+weight))
     }
 
+    private func cablePixels(_ rgb: [SIMD3<Float>], settings: TVCableSettings,
+                             frameIndex: Int64, standard: TVStandard,
+                             useGPU: Bool) -> [SIMD3<Float>] {
+        var settings = settings
+        settings.normalize()
+        guard settings.kind != .off else { return rgb }
+        if useGPU {
+            if gpuCable == nil { gpuCable = TVCableGPURenderer() }
+            if let result = gpuCable?.process(rgb, width: standard.width, height: standard.height,
+                settings: settings, frameIndex: frameIndex, standard: standard) {
+                return result
+            }
+        }
+        gpuCable?.reset()
+        return TVCableProcessor.apply(rgb, width: standard.width, height: standard.height,
+            settings: settings, frameIndex: frameIndex)
+    }
+
     private static func image(_ frame: TVFrame) throws -> CGImage {
-        let count = frame.rgb.count*3
-        let bytes = frame.rgb.withUnsafeBufferPointer { source in
+        try image(rgbBytes(frame.rgb), width: frame.standard.width, height: frame.standard.height)
+    }
+
+    private static func rgbBytes(_ pixels: [SIMD3<Float>]) -> Data {
+        let count = pixels.count*3
+        let bytes = pixels.withUnsafeBufferPointer { source in
             [UInt8](unsafeUninitializedCapacity: count) { buffer,initialized in
                 let target = buffer.baseAddress!, pixels = source.baseAddress!
                 for n in 0..<source.count {
@@ -481,7 +512,7 @@ public actor TVRenderer {
                 initialized = count
             }
         }
-        return try image(Data(bytes), width: frame.standard.width, height: frame.standard.height)
+        return Data(bytes)
     }
 
     private static func image(_ bytes: Data, width: Int, height: Int) throws -> CGImage {
@@ -517,7 +548,56 @@ public struct TVExportProgress: Sendable {
     public let speed: Double
 }
 
+public struct TVVideoDisplayExport: Sendable {
+    public enum Format: Sendable { case sdr, hdrPQ }
+    public typealias HDRFrameRenderer = @Sendable (CGImage, Double, TVHDRPixelBuffer) async throws -> Void
+    private static let masteringDisplay = "G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,1)"
+    public let width: Int
+    public let height: Int
+    public let format: Format
+    let renderFrame: @Sendable (CGImage, Double) async throws -> Data
+    let renderHDRFrame: HDRFrameRenderer?
+
+    /// Returns packed RGBA8 (SDR) or little-endian RGBA16 (BT.2020 PQ).
+    /// A retry starts at time zero so the renderer can reset its history.
+    public init(width: Int, height: Int, format: Format,
+                renderHDRFrame: HDRFrameRenderer? = nil,
+                renderFrame: @escaping @Sendable (CGImage, Double) async throws -> Data) {
+        self.width = width
+        self.height = height
+        self.format = format
+        self.renderFrame = renderFrame
+        self.renderHDRFrame = renderHDRFrame
+    }
+
+    var pixelFormat: String { format == .hdrPQ ? "rgba64le" : "rgba" }
+    func frameByteCount() throws -> Int {
+        let (pixels, sizeOverflow) = width.multipliedReportingOverflow(by: height)
+        let (bytes, byteOverflow) = pixels.multipliedReportingOverflow(by: format == .hdrPQ ? 8 : 4)
+        guard width > 0, height > 0, !sizeOverflow, !byteOverflow else { throw TVVideoError.invalidFrame }
+        return bytes
+    }
+    var encodingArguments: [String] {
+        switch format {
+        case .sdr:
+            return ["-c:v", "png", "-pix_fmt", "rgb24", "-vf", "setsar=1",
+                    "-color_primaries", "bt709", "-color_trc", "iec61966-2-1", "-colorspace", "rgb"]
+        case .hdrPQ:
+            let color = ["-vf", "scale=in_range=full:out_range=tv:out_color_matrix=bt2020:flags=area,setsar=1,"
+                + "setparams=range=limited:color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc",
+             "-profile:v", "main10", "-tag:v", "hvc1", "-color_range", "tv",
+             "-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc",
+             "-movflags", "+write_colr"]
+            return color + ["-c:v", "libx265", "-preset", "fast", "-crf", "14", "-pix_fmt", "yuv420p10le",
+             "-x265-params", "hdr10=1:hdr10-opt=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+                + "master-display=\(Self.masteringDisplay)"]
+        }
+    }
+}
+
 extension TVRenderer {
+    private struct HardwareEncoderFailed: Error {}
+
     private static func runExportEncoder(_ executable: URL, _ arguments: [String], logDirectory: URL) async throws {
         let logURL = logDirectory.appendingPathComponent("encoder.log")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
@@ -540,12 +620,32 @@ extension TVRenderer {
         }
     }
 
-    /// Offline, continuous simulation with recovered audio. MOV stores PNG video
-    /// and float PCM, avoiding an additional lossy codec after simulation.
+    /// Offline, continuous simulation with recovered audio and optional display rendering.
     public func exportVideo(to destination: URL, channel: TerrestrialSettings,
                             cable: TVCableSettings = .off,
+                            useGPUCable: Bool = false,
+                            display: TVVideoDisplayExport? = nil,
                             progress: @escaping @Sendable (TVExportProgress) -> Void) async throws -> TVExportProgress {
+        if display?.format == .hdrPQ, display?.renderHDRFrame != nil {
+            do {
+                return try await exportVideo(to: destination, channel: channel, cable: cable,
+                    useGPUCable: useGPUCable, display: display, hardwareHDR: true, progress: progress)
+            } catch is HardwareEncoderFailed {
+                try Task.checkCancellation()
+                progress(TVExportProgress(fraction: 0, speed: 0))
+            }
+        }
+        return try await exportVideo(to: destination, channel: channel, cable: cable,
+            useGPUCable: useGPUCable, display: display, hardwareHDR: false, progress: progress)
+    }
+
+    private func exportVideo(to destination: URL, channel: TerrestrialSettings,
+                             cable: TVCableSettings, useGPUCable: Bool,
+                             display: TVVideoDisplayExport?, hardwareHDR: Bool,
+                             progress: @escaping @Sendable (TVExportProgress) -> Void) async throws -> TVExportProgress {
+        try Task.checkCancellation()
         guard let ffmpeg, normalizedURL != nil else { throw TVVideoError.noVideo }
+        let displayByteCount = try display?.frameByteCount()
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("AnaLine-export-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let rgbURL = directory.appendingPathComponent("video.rgb")
@@ -556,34 +656,85 @@ extension TVRenderer {
             try? FileManager.default.removeItem(at: movie)
             endPlayback()
         }
-        FileManager.default.createFile(atPath: rgbURL.path, contents: nil)
-        FileManager.default.createFile(atPath: pcmURL.path, contents: nil)
-        let video = try FileHandle(forWritingTo: rgbURL)
-        let audio = try FileHandle(forWritingTo: pcmURL)
-        defer { try? video.close(); try? audio.close() }
-        endPlayback()
         let frameCount = max(1, Int((duration * standard.frameRate + 1e-7).rounded(.down)))
         let withAudio = audioPCM != nil
+        let rate = standard.ffmpegFrameRate
+        let seconds = String(Double(frameCount)/standard.frameRate)
+        let encodedVideo = withAudio ? directory.appendingPathComponent("display.mov") : movie
+        let native: TVHDRMovieWriter?
+        let encoder: TVFFmpegProcess?
+        let video: FileHandle?
+        if hardwareHDR, let display {
+            do {
+                native = try TVHDRMovieWriter(url: encodedVideo, width: display.width, height: display.height, standard: standard)
+            } catch {
+                throw HardwareEncoderFailed()
+            }
+            encoder = nil
+            video = nil
+        } else if let display {
+            native = nil
+            let arguments = ["-v", "error", "-nostdin", "-f", "rawvideo",
+                "-pixel_format", display.pixelFormat, "-video_size", "\(display.width)x\(display.height)",
+                "-framerate", rate, "-i", "pipe:0"] + display.encodingArguments + [encodedVideo.path]
+            encoder = try TVFFmpegProcess(ffmpeg, arguments, writableInput: true)
+            video = nil
+        } else {
+            native = nil
+            encoder = nil
+            FileManager.default.createFile(atPath: rgbURL.path, contents: nil)
+            video = try FileHandle(forWritingTo: rgbURL)
+        }
+        defer { native?.cancel(); encoder?.close(); try? video?.close() }
+        FileManager.default.createFile(atPath: pcmURL.path, contents: nil)
+        let audio = try FileHandle(forWritingTo: pcmURL)
+        defer { try? audio.close() }
+        endPlayback()
         let start = ContinuousClock.now
         var lastUpdate = start
         for index in 0..<frameCount {
             try Task.checkCancellation()
+            // Decode RF once, then run the cable exactly once for the exported pixels.
             let preview = try render(time: Double(index)/standard.frameRate, channel: channel,
-                settleAfterSeek: false, cable: cable)
+                settleAfterSeek: false, cable: .off, useGPUCable: false)
             let pixels = cable.kind == .off ? preview.reception.frame.rgb
-                : TVCableProcessor.apply(preview.reception.frame.rgb, width: standard.width,
-                    height: standard.height, settings: cable, frameIndex: preview.frameIndex)
-            let bytes = pixels.withUnsafeBufferPointer { source in
-                [UInt8](unsafeUninitializedCapacity: source.count*3) { target, initialized in
-                    for n in source.indices {
-                        for component in 0..<3 {
-                            target[n*3+component] = UInt8((max(0,min(1,source[n][component]))*255).rounded())
+                : cablePixels(preview.reception.frame.rgb, settings: cable,
+                    frameIndex: preview.frameIndex, standard: standard, useGPU: useGPUCable)
+            if let display {
+                let image = cable.kind == .off ? preview.image
+                    : try Self.image(Self.rgbBytes(pixels), width: standard.width, height: standard.height)
+                let time = Double(index)/standard.frameRate
+                if let native, let render = display.renderHDRFrame {
+                    do {
+                        let acquisitionDeadline = ContinuousClock.now + .seconds(5)
+                        var buffer = try native.acquireBuffer()
+                        while buffer == nil {
+                            guard ContinuousClock.now < acquisitionDeadline else { throw HardwareEncoderFailed() }
+                            try await Task.sleep(for: .milliseconds(1))
+                            buffer = try native.acquireBuffer()
                         }
+                        guard let buffer else { throw TVVideoError.invalidFrame }
+                        try await render(image, time, buffer)
+                        try Task.checkCancellation()
+                        let appendDeadline = ContinuousClock.now + .seconds(5)
+                        while try !native.appendIfReady(buffer) {
+                            guard ContinuousClock.now < appendDeadline else { throw HardwareEncoderFailed() }
+                            try await Task.sleep(for: .milliseconds(1))
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        throw HardwareEncoderFailed()
                     }
-                    initialized = source.count*3
+                } else if let encoder {
+                    let bytes = try await display.renderFrame(image, time)
+                    guard bytes.count == displayByteCount else { throw TVVideoError.invalidFrame }
+                    try Task.checkCancellation()
+                    try encoder.writeFrame(bytes)
                 }
+            } else if let video {
+                try video.write(contentsOf: Self.rgbBytes(pixels))
             }
-            try video.write(contentsOf: Data(bytes))
             if withAudio {
                 try preview.reception.audio.withUnsafeBytes { try audio.write(contentsOf: $0) }
             }
@@ -596,17 +747,37 @@ extension TVRenderer {
             }
             await Task.yield()
         }
-        try video.close(); try audio.close()
+        try video?.close(); try audio.close()
         try Task.checkCancellation()
-        let rate = standard == .pal ? "25" : "30000/1001"
-        var arguments = ["-v", "error", "-nostdin", "-f", "rawvideo", "-pixel_format", "rgb24",
-                         "-video_size", "\(standard.width)x\(standard.height)", "-framerate", rate,
-                         "-i", rgbURL.path]
+        var arguments = ["-v", "error", "-nostdin"]
+        if let native {
+            native.beginFinishing()
+            do {
+                while try !native.isFinished() { try await Task.sleep(for: .milliseconds(10)) }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw HardwareEncoderFailed()
+            }
+            arguments += ["-i", encodedVideo.path]
+        } else if let encoder {
+            try await encoder.finishWriting()
+            arguments += ["-i", encodedVideo.path]
+        } else {
+            arguments += ["-f", "rawvideo", "-pixel_format", "rgb24", "-video_size",
+                          "\(standard.width)x\(standard.height)", "-framerate", rate, "-i", rgbURL.path]
+        }
         if withAudio { arguments += ["-f", "f32le", "-ar", "48000", "-ac", "1", "-i", pcmURL.path] }
-        arguments += ["-c:v", "png", "-pix_fmt", "rgb24", "-vf", standard == .pal ? "setsar=16/15" : "setsar=8/9"]
+        if display == nil {
+            arguments += ["-c:v", "png", "-pix_fmt", "rgb24", "-vf", "setsar=\(standard.pixelAspect)"]
+        } else {
+            arguments += ["-c:v", "copy"]
+        }
         if withAudio { arguments += ["-c:a", "pcm_f32le"] }
-        arguments += ["-frames:v", String(frameCount), "-t", String(Double(frameCount)/standard.frameRate), movie.path]
-        try await Self.runExportEncoder(ffmpeg, arguments, logDirectory: directory)
+        if display == nil || withAudio {
+            arguments += ["-frames:v", String(frameCount), "-t", seconds, movie.path]
+            try await Self.runExportEncoder(ffmpeg, arguments, logDirectory: directory)
+        }
         try Task.checkCancellation()
         if FileManager.default.fileExists(atPath: destination.path) {
             _ = try FileManager.default.replaceItemAt(destination, withItemAt: movie)

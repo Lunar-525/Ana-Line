@@ -1,4 +1,81 @@
 {
+  "cable" : {
+    "cableHealth" : 1,
+    "cableImpedance" : 75,
+    "interferences" : [
+
+    ],
+    "kind" : "component",
+    "lineConfigurations" : {
+      "av" : [
+        {
+          "bandwidthMHz" : 5.5,
+          "connected" : true,
+          "connectorHealth" : 1,
+          "connectorImpedance" : 75,
+          "delaySamples" : 0,
+          "tightness" : 1
+        }
+      ],
+      "bnc" : [
+        {
+          "bandwidthMHz" : 5.5,
+          "connected" : true,
+          "connectorHealth" : 1,
+          "connectorImpedance" : 75,
+          "delaySamples" : 0,
+          "tightness" : 1
+        }
+      ],
+      "off" : [
+
+      ],
+      "sVideo" : [
+        {
+          "bandwidthMHz" : 5.5,
+          "connected" : true,
+          "connectorHealth" : 1,
+          "connectorImpedance" : 75,
+          "delaySamples" : 0,
+          "tightness" : 1
+        },
+        {
+          "bandwidthMHz" : 5.5,
+          "connected" : true,
+          "connectorHealth" : 1,
+          "connectorImpedance" : 75,
+          "delaySamples" : 0,
+          "tightness" : 1
+        }
+      ]
+    },
+    "lines" : [
+      {
+        "bandwidthMHz" : 5.5,
+        "connected" : true,
+        "connectorHealth" : 1,
+        "connectorImpedance" : 75,
+        "delaySamples" : 0,
+        "tightness" : 1
+      },
+      {
+        "bandwidthMHz" : 5.5,
+        "connected" : true,
+        "connectorHealth" : 1,
+        "connectorImpedance" : 75,
+        "delaySamples" : 0,
+        "tightness" : 1
+      },
+      {
+        "bandwidthMHz" : 5.5,
+        "connected" : true,
+        "connectorHealth" : 1,
+        "connectorImpedance" : 75,
+        "delaySamples" : 0,
+        "tightness" : 1
+      }
+    ]
+  },
   "channel" : {
     "automaticFineTuning" : true,
     "automaticGain" : true,
@@ -54,8 +131,8 @@
       "receiverHeightM" : 20,
       "refractionK" : 1.3333334,
       "ridgeEnabled" : true,
-      "ridgeHeightM" : 92.60611,
-      "ridgePosition" : 0.4625924,
+      "ridgeHeightM" : 75.68662,
+      "ridgePosition" : 0.44021672,
       "transmitterHeightM" : 120,
       "weather" : {
         "clutter" : 0.5,
@@ -77,14 +154,14 @@
       "agcPictureSensitivity" : 0,
       "agcResponseMS" : 250,
       "horizontalDeadZoneUS" : 0,
-      "horizontalJitterUS" : 0.79704857,
+      "horizontalJitterUS" : 0.13003471,
       "horizontalOscillatorPPM" : 0,
       "horizontalResponseMS" : 1,
       "syncEnabled" : true,
       "verticalCaptureLines" : 8,
       "verticalHoldHz" : 0
     },
-    "rfBandwidthMHz" : 6,
+    "rfBandwidthMHz" : 8,
     "seed" : 42,
     "signalDB" : 0,
     "transmitter" : {
@@ -116,12 +193,12 @@
   },
   "format" : "AnaLine Terrestrial Session",
   "muted" : false,
-  "position" : 146.64649999999997,
-  "standard" : "ntsc",
+  "position" : 136.84,
+  "standard" : "pal",
   "version" : 1,
   "video" : {
-    "name" : "HandInHand.mp4",
-    "path" : "/Users/fanxuancheng/Documents/Ana-LIne/Assets/HandInHand.mp4",
-    "relativePath" : "HandInHand.mp4"
+    "name" : "VIRTUAL SELF - EON BREAK (merged).mp4",
+    "path" : "/Users/fanxuancheng/Documents/Ana-LIne/Assets/VIRTUAL SELF - EON BREAK (merged).mp4",
+    "relativePath" : "VIRTUAL SELF - EON BREAK (merged).mp4"
   }
 }

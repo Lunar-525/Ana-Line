@@ -6,6 +6,66 @@ import AnalogCore
 
 @MainActor
 final class TVSessionTests: XCTestCase {
+    func testCableSessionRestoresActiveAndInactiveCableSettings() async throws {
+        let model = PreviewModel(); model.started = true
+        let previousCable = model.cableSettings
+        defer { model.cableSettings = previousCable }
+        model.cableSettings = TVCableSettings(kind: .component)
+        model.cableSettings.lines[1].connected = false
+        model.cableSettings.lines[2].connectorHealth = 0.2
+        let component = model.cableSettings.lines
+        model.cableSettings.kind = .bnc
+        model.cableSettings.cableImpedance = 50
+        model.cableSettings.interferences = [.init(kind: .microwave)]
+        let expected = model.cableSettings
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("cable.analine")
+        try model.writeSession(to: url)
+        model.cableSettings = .off
+        try await model.restoreSession(TVSessionDocument.read(from: url), at: url, video: nil)
+        XCTAssertEqual(model.cableSettings, expected)
+        model.cableSettings.kind = .component
+        XCTAssertEqual(model.cableSettings.lines, component)
+    }
+
+    func testLegacySessionWithoutCableRestoresBypassInsteadOfGlobalPreference() async throws {
+        let model = PreviewModel(); model.started = true
+        let previousCable = model.cableSettings
+        defer { model.cableSettings = previousCable }
+        let url = URL(fileURLWithPath: "/tmp/legacy-cable.analine")
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(document(at: url))) as? [String: Any])
+        json.removeValue(forKey: "cable")
+        let legacy = try JSONDecoder().decode(TVSessionDocument.self,
+            from: JSONSerialization.data(withJSONObject: json))
+        model.cableSettings = TVCableSettings(kind: .component, cableHealth: 0.1)
+        try await model.restoreSession(legacy, at: url, video: nil)
+        XCTAssertEqual(model.cableSettings, .off)
+    }
+
+    func testSessionRestoresCPUAndGPUModesIndependentlyOfGlobalPreference() async throws {
+        let model = PreviewModel(); model.started = true
+        let previousCable = model.cableSettings, previousGPU = model.cableGPUEnabled
+        defer { model.cableSettings = previousCable; model.cableGPUEnabled = previousGPU }
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("backend.analine")
+        for enabled in [false, true] {
+            model.cableSettings = TVCableSettings(kind: .av)
+            model.cableGPUEnabled = enabled
+            try model.writeSession(to: url)
+            let saved = try TVSessionDocument.read(from: url)
+            XCTAssertEqual(saved.cableGPUEnabled, enabled)
+            model.cableGPUEnabled = !enabled
+            try await model.restoreSession(saved, at: url, video: nil)
+            XCTAssertEqual(model.cableGPUEnabled, enabled)
+        }
+        // Early GPU-era documents have a cable but no backend field.
+        var legacy = model.sessionSnapshot(at: url)
+        legacy.cableGPUEnabled = nil
+        model.cableGPUEnabled = true
+        try await model.restoreSession(legacy, at: url, video: nil)
+        XCTAssertFalse(model.cableGPUEnabled)
+    }
+
     private func folder() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("AnaLine-session-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: url,withIntermediateDirectories: true)

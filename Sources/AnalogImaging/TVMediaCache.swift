@@ -52,9 +52,10 @@ enum TVMediaCache {
         func video(_ standard: TVStandard) -> URL { directory.appendingPathComponent("\(standard.rawValue).mp4") }
         var audio: URL? { manifest.hasAudio ? directory.appendingPathComponent("audio.f32le") : nil }
     }
-    static func key(for source: URL) throws -> String {
+    static func key(for source: URL, fillFrame: Bool = false) throws -> String {
         let input = try FileHandle(forReadingFrom: source); defer { try? input.close() }
-        var hash = SHA256(); hash.update(data: Data("AnaLine dual-standard conversion v\(revision)".utf8))
+        let mode = fillFrame ? "center-crop dual-standard" : "dual-standard"
+        var hash = SHA256(); hash.update(data: Data("AnaLine \(mode) conversion v\(revision)".utf8))
         while let bytes = try input.read(upToCount: 1_048_576),!bytes.isEmpty {
             try Task.checkCancellation(); hash.update(data: bytes)
         }

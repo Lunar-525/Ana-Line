@@ -1,5 +1,6 @@
 import Foundation
 import AnalogCore
+import AnalogImaging
 
 struct TVSessionDocument: Codable, Equatable {
     var format = "AnaLine Terrestrial Session"
@@ -10,6 +11,9 @@ struct TVSessionDocument: Codable, Equatable {
     var position: Double
     var muted: Bool
     var bypassedEchoGain: Float?
+    // Optional for version 1 documents written before the cable stage existed.
+    var cable: TVCableSettings?
+    var cableGPUEnabled: Bool?
 
     struct VideoReference: Codable, Equatable {
         let path: String

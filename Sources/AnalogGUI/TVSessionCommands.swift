@@ -15,6 +15,8 @@ struct TVSessionCommands: Commands {
         CommandGroup(replacing: .saveItem) {
             Button(L("Render and Export…")) { model?.exportTVVideo() }
                 .disabled(model?.tool != .tv || model?.busy == true || (model?.tvDuration ?? 0) <= 0)
+            Button(L("Export Still Frame…")) { model?.exportTVStill() }
+                .disabled(model?.canExportTVStill != true)
             Button(L("Cancel Export")) { model?.cancelTVExport() }
                 .disabled(model?.tvExporting != true)
             Divider()

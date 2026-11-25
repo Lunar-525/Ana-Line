@@ -13,6 +13,7 @@ struct TVRotaryParameter: View {
     var percent = false
     var active = true
     var horizontal = false
+    var labelFontSize: CGFloat = 8
     var body: some View {
         VStack(spacing: 2) {
             if horizontal {
@@ -24,7 +25,7 @@ struct TVRotaryParameter: View {
                     }
                 }
             } else { knob }
-            Text(L(name)).font(.system(size: 8,weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
+            Text(L(name)).font(.system(size: labelFontSize,weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
             if !horizontal {
                 HStack(spacing: 1) {
                     readout

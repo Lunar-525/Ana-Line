@@ -107,4 +107,38 @@ final class TVMediaCacheTests: XCTestCase {
         await renderer.unloadVideo()
         XCTAssertFalse(FileManager.default.fileExists(atPath: scratch.path))
     }
+
+    func testFillFrameCenterCropsBothStandardsWithSeparateCache() async throws {
+        guard let ffmpeg = TVExecutableResolver.find("ffmpeg", path: "/usr/bin:/bin") else {
+            throw XCTSkip("FFmpeg unavailable")
+        }
+        let root = try folder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = TVMediaCacheConfiguration(directory: root.appendingPathComponent("cache"), maximumBytes: 50_000_000)
+        let url = root.appendingPathComponent("source.mp4")
+        let generate = try TVFFmpegProcess(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "color=red:size=160x90:rate=25",
+            "-frames:v", "3", "-c:v", "libx264", url.path])
+        defer { generate.close() }
+        try generate.finish()
+        let renderer = TVRenderer()
+        _ = try await renderer.loadVideo(url, cache: cache)
+        let fitted = await renderer.normalizedVideoURL(standard: .pal)
+        _ = try await renderer.loadVideo(url, cache: cache, fillFrame: true)
+        for standard in TVStandard.allCases {
+            let cropped = await renderer.normalizedVideoURL(standard: standard)
+            let output = try XCTUnwrap(cropped)
+            XCTAssertNotEqual(output.deletingLastPathComponent(), fitted?.deletingLastPathComponent())
+            let frame = try TVFFmpegProcess(ffmpeg, ["-v", "error", "-i", output.path, "-frames:v", "1",
+                "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"])
+            defer { frame.close() }
+            let rgb = try frame.readFrame(byteCount: standard.width * standard.height * 3)
+            try frame.finish()
+            for row in [0, standard.height - 1] {
+                let offset = (row * standard.width + standard.width / 2) * 3
+                XCTAssertGreaterThan(rgb[offset], 200)
+                XCTAssertLessThan(rgb[offset + 1], 25)
+            }
+        }
+        await renderer.unloadVideo()
+    }
 }

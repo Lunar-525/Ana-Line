@@ -1,222 +1,266 @@
 import SwiftUI
+import AppKit
 import AnalogImaging
 
-/// The cable stage as the third lower rack column: cabinet, condition, interference.
-/// The content is kept to roughly the height of the 01/03 rack columns.
+/// Cable controls share the lower rack's height; the column scrolls independently.
 struct TVCableColumn: View {
     @ObservedObject var model: PreviewModel
+    @State private var addedSourceID: UUID?
     private var settings: TVCableSettings { model.cableSettings }
+    private var bypassed: Bool { settings.kind == .off }
     private var accent: Color { Color(red: 0.82, green: 0.7, blue: 0.36) }
 
     var body: some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 6) {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(L("CABLE / SIGNAL PATH"))
                         .font(.system(size: 12, weight: .semibold))
-                    Spacer()
-                    Text(settings.kind == .off ? "BYPASS" : "LINKED")
-                        .font(.system(size: 8, weight: .medium, design: .monospaced))
-                        .foregroundStyle(settings.kind == .off ? .white.opacity(0.35) : .green)
+                    Spacer(minLength: 4)
+                    Button { model.cableGPUEnabled.toggle() } label: {
+                        Text(model.cableGPUEnabled ? "GPU" : "CPU")
+                            .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(model.cableGPUEnabled ? .green : .white.opacity(0.5))
+                            .padding(.horizontal, 5).frame(height: 16)
+                            .background(Color.white.opacity(0.05))
+                            .overlay(Rectangle().stroke(model.cableGPUEnabled
+                                ? Color.green.opacity(0.6) : Color.white.opacity(0.14), lineWidth: 0.5))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Metal cable path; falls back to CPU when unavailable")
+                    Text(L(settings.connectionStatus.title))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(statusColor)
+                        .fixedSize()
                 }
-                .foregroundStyle(.white.opacity(0.7))
+                .foregroundStyle(.white.opacity(0.8))
                 cabinet
                 condition
                 interference
             }
-            .padding(.bottom, 4)
+            .padding(.bottom, 6)
+            .padding(.trailing, 3)
         }
         .frame(maxWidth: .infinity, maxHeight: 370, alignment: .topLeading)
         .environment(\.colorScheme, .dark)
     }
 
+    private var statusColor: Color {
+        switch settings.connectionStatus {
+        case .bypassed: return .white.opacity(0.55)
+        case .connected: return .green
+        case .partial, .disconnected: return .orange
+        }
+    }
+
     private var cabinet: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            moduleHeader("A · CABLE CABINET", detail: settings.kind == .off ? "NO CABLE" : "\(settings.kind.lineCount) LINE")
+        VStack(alignment: .leading, spacing: 8) {
+            moduleHeader("A · CABLE CABINET")
             HStack(spacing: 3) {
                 ForEach(TVCableSettings.Kind.allCases, id: \.self) { kind in
                     Button { select(kind) } label: {
-                        Text(kind.shortTitle)
-                            .font(.system(size: 7, weight: .medium, design: .monospaced))
-                            .lineLimit(1).minimumScaleFactor(0.7)
-                            .foregroundStyle(kind == settings.kind ? .white : .white.opacity(0.55))
-                            .frame(maxWidth: .infinity).frame(height: 20)
+                        Text(L(kind.shortTitle))
+                            .font(.system(size: 10, weight: .medium))
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                            .foregroundStyle(kind == settings.kind ? .white : .white.opacity(0.7))
+                            .frame(maxWidth: .infinity).frame(height: 26)
                             .background(kind == settings.kind ? accent.opacity(0.22) : Color.white.opacity(0.035))
-                            .overlay(Rectangle().stroke(kind == settings.kind ? accent : Color.white.opacity(0.1),
+                            .overlay(Rectangle().stroke(kind == settings.kind ? accent : Color.white.opacity(0.15),
                                 lineWidth: kind == settings.kind ? 1 : 0.5))
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(L(kind.title))
+                    .accessibilityAddTraits(kind == settings.kind ? [.isSelected] : [])
+                    .help(L(kind.title))
                 }
             }
+            .disabled(model.busy)
             TVCableDiagram(settings: settings)
         }
-        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 23).padding(.vertical, 10)
         .background(TVRackHousing(finish: .filter))
     }
 
     private var condition: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            moduleHeader("B · CABLE CONDITION", detail: settings.kind == .off ? "—" : "75Ω")
-            if settings.kind == .off {
-                Text("Cable is bypassed.")
-                    .font(.system(size: 9)).foregroundStyle(.white.opacity(0.35))
-                    .frame(height: 54)
+        VStack(alignment: .leading, spacing: 8) {
+            moduleHeader("B · CABLE CONDITION")
+            if bypassed {
+                Text(L("Cable is bypassed. Connector settings are retained."))
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
-                HStack(alignment: .top, spacing: 4) {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 124), spacing: 6)], spacing: 6) {
                     cableCard
                     ForEach(0..<settings.kind.lineCount, id: \.self) { index in
                         lineCard(index)
                     }
                 }
+                .disabled(model.busy)
+                Text(L("Z: impedance · H: health · T: tightness"))
+                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.65))
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 23).padding(.vertical, 10)
         .background(TVRackHousing(finish: .transmitter))
     }
 
     private var cableCard: some View {
-        VStack(spacing: 2) {
-            Text("CABLE").font(.system(size: 6.5, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.55))
-            HStack(spacing: 2) {
-                verticalFader("Z", value: binding(\.cableImpedance), range: 50...100,
-                    format: { "\(Int($0.rounded()))" })
-                verticalFader("H", value: binding(\.cableHealth), range: 0...1,
-                    format: { "\(Int(($0 * 100).rounded()))" })
+        VStack(spacing: 6) {
+            Text(L("Cable"))
+                .font(.system(size: 11, weight: .semibold))
+                .frame(height: 22)
+            HStack(spacing: 4) {
+                fader("Z", name: "Cable impedance", value: binding(\.cableImpedance),
+                    range: 50...100, initial: 75, unit: "Ω")
+                fader("H", name: "Cable health", value: binding(\.cableHealth),
+                    range: 0...1, initial: 1, unit: "%", percent: true)
             }
         }
-        .padding(3)
-        .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.03))
+        .padding(6).frame(maxWidth: .infinity)
+        .background(Color.white.opacity(0.04))
     }
 
     private func lineCard(_ index: Int) -> some View {
         let name = settings.kind.lineNames[index]
         let line = settings.lines[index]
-        return VStack(spacing: 2) {
+        return VStack(spacing: 6) {
             HStack(spacing: 3) {
-                Circle().fill(lineColor(index, name)).frame(width: 4, height: 4)
-                Text(name).font(.system(size: 6.5, weight: .semibold, design: .monospaced))
+                Circle().fill(TVCableDiagram.lineColor(name)).frame(width: 5, height: 5)
+                    .accessibilityHidden(true)
+                Text(name).font(.system(size: 10, weight: .semibold))
                 Spacer(minLength: 0)
                 Button { lineBinding(index, \.connected).wrappedValue.toggle() } label: {
-                    Text(line.connected ? "CON" : "OPEN")
-                        .font(.system(size: 5.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(line.connected ? .white.opacity(0.55) : .orange)
-                }.buttonStyle(.plain)
+                    Text(L(line.connected ? "Connected" : "Open circuit"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(line.connected ? .white.opacity(0.8) : .orange)
+                        .frame(minHeight: 22)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(name) · \(L("Connector"))")
+                .accessibilityValue(L(line.connected ? "Connected" : "Open circuit"))
+                .help(L(line.connected ? "Click to unplug this line" : "Click to connect this line"))
             }
-            HStack(spacing: 2) {
-                verticalFader("Z", value: lineBinding(index, \.connectorImpedance),
-                    range: 50...100, format: { "\(Int($0.rounded()))" })
-                verticalFader("H", value: lineBinding(index, \.connectorHealth),
-                    range: 0...1, format: { "\(Int(($0 * 100).rounded()))" })
-                verticalFader("T", value: lineBinding(index, \.tightness),
-                    range: 0...1, format: { "\(Int(($0 * 100).rounded()))" })
+            HStack(spacing: 4) {
+                fader("Z", name: "Connector impedance", context: name,
+                    value: lineBinding(index, \.connectorImpedance), range: 50...100, initial: 75, unit: "Ω")
+                fader("H", name: "Connector health", context: name,
+                    value: lineBinding(index, \.connectorHealth), range: 0...1, initial: 1, unit: "%", percent: true)
+                fader("T", name: "Connector tightness", context: name,
+                    value: lineBinding(index, \.tightness), range: 0...1, initial: 1, unit: "%", percent: true)
             }
         }
-        .padding(3)
-        .frame(maxWidth: .infinity)
-        .background(Color.white.opacity(0.03))
+        .padding(6).frame(maxWidth: .infinity)
+        .background(Color.white.opacity(0.04))
     }
 
-    private func verticalFader(_ label: String, value: Binding<Double>,
-                                range: ClosedRange<Double>,
-                                format: @escaping (Double) -> String) -> some View {
-        TVCableFader(label: label, value: value, range: range, accent: accent, format: format)
-            .frame(width: 22, height: 64)
+    private func fader(_ symbol: String, name: String, context: String = "",
+                       value: Binding<Double>, range: ClosedRange<Double>,
+                       initial: Double, unit: String, percent: Bool = false) -> some View {
+        TVCableFader(symbol: symbol, name: context.isEmpty ? L(name) : "\(context) · \(L(name))",
+            value: value, range: range, initial: initial, unit: unit, percent: percent)
     }
 
     private var interference: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack {
                 moduleHeader("C · INTERFERENCE")
-                Spacer(minLength: 0)
+                Spacer(minLength: 2)
                 Menu {
                     ForEach(TVCableSettings.Interference.Kind.allCases, id: \.self) { kind in
-                        Button(kind.title) { addInterference(kind) }
+                        Button(L(kind.title)) { addInterference(kind) }
                     }
                 } label: {
-                    Text("+ ADD")
-                        .font(.system(size: 7, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.55))
+                    Label(L("Add"), systemImage: "plus")
+                        .font(.system(size: 11, weight: .medium))
                 }
                 .menuStyle(.borderlessButton).fixedSize()
+                .disabled(bypassed || model.busy)
+                .accessibilityLabel(L("Add interference source"))
+            }
+            if bypassed {
+                Text(L("Interference is bypassed. Select a cable to enable these sources."))
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if settings.interferences.isEmpty {
-                Text("No interference sources.")
-                    .font(.system(size: 9)).foregroundStyle(.white.opacity(0.35))
-                    .frame(height: 58)
+                Text(L("No interference sources."))
+                    .font(.system(size: 11)).foregroundStyle(.white.opacity(0.6))
+                    .frame(minHeight: 36)
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 5) {
-                        ForEach(Array(settings.interferences.enumerated()), id: \.element.id) { index, source in
-                            interferenceCard(index: index, source: source)
+                Text(String(format: L("%d sources · scroll horizontally"), settings.interferences.count))
+                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.65))
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        HStack(alignment: .top, spacing: 8) {
+                            ForEach(settings.interferences) { source in
+                                interferenceCard(source).id(source.id)
+                            }
+                        }
+                        .padding(.vertical, 4).padding(.bottom, 10)
+                    }
+                    .frame(height: 126)
+                    .onChange(of: settings.interferences.map(\.id)) { ids in
+                        guard let id = addedSourceID, ids.contains(id) else { return }
+                        withAnimation { proxy.scrollTo(id, anchor: .trailing) }
+                        addedSourceID = nil
+                    }
+                    // The first source creates this scroll view after the list changes.
+                    .onAppear {
+                        if let id = addedSourceID {
+                            proxy.scrollTo(id, anchor: .trailing)
+                            addedSourceID = nil
                         }
                     }
-                    .padding(.vertical, 1)
                 }
-                .frame(height: 88)
+                .disabled(bypassed || model.busy)
+                .opacity(bypassed ? 0.45 : 1)
             }
         }
-        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 23).padding(.vertical, 10)
         .background(TVRackHousing(finish: .encoder))
     }
 
-    private func interferenceCard(index: Int, source: TVCableSettings.Interference) -> some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 3) {
-                Circle().fill(source.enabled ? .orange : .white.opacity(0.2)).frame(width: 4, height: 4)
-                Text(shortTitle(source.kind)).font(.system(size: 6.5, weight: .medium, design: .monospaced))
+    private func interferenceCard(_ source: TVCableSettings.Interference) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Toggle(L(source.kind.title), isOn: interferenceBinding(source, \.enabled))
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 11, weight: .medium))
                 Spacer(minLength: 0)
-                Button { interferenceBinding(index, \.enabled).wrappedValue.toggle() } label: {
-                    Text(source.enabled ? "ON" : "OFF")
-                        .font(.system(size: 5.5, design: .monospaced))
-                        .foregroundStyle(source.enabled ? .orange : .white.opacity(0.35))
-                }.buttonStyle(.plain)
-                Button { removeInterference(index) } label: {
-                    Image(systemName: "minus.circle").font(.system(size: 7))
-                }.buttonStyle(.plain).foregroundStyle(.orange)
+                Button { removeInterference(source.id) } label: {
+                    Image(systemName: "minus.circle").frame(width: 22, height: 22)
+                }
+                .buttonStyle(.plain).foregroundStyle(.orange)
+                .accessibilityLabel("\(L("Remove interference source")) · \(L(source.kind.title))")
+                .help(L("Remove interference source"))
             }
-            HStack(spacing: 2) {
-                TVRotaryParameter(name: "Level", value: floatInterferenceBinding(index, \.intensity),
-                    range: 0...1, initial: 0.5, step: 0.01, digits: 0, percent: true, horizontal: true)
-                TVRotaryParameter(name: "Dist", value: floatInterferenceBinding(index, \.distance),
-                    range: 0...1, initial: 0.3, step: 0.01, digits: 0, percent: true, horizontal: true)
+            HStack(spacing: 8) {
+                TVRotaryParameter(name: "Interference intensity", value: floatInterferenceBinding(source, \.intensity),
+                    range: 0...1, initial: 0.5, step: 0.01, digits: 0, percent: true,
+                    active: source.enabled, horizontal: true, labelFontSize: 10)
+                TVRotaryParameter(name: "Distance", value: floatInterferenceBinding(source, \.distance),
+                    range: 0...1, initial: 0.3, step: 0.01, digits: 0, percent: true,
+                    active: source.enabled, horizontal: true, labelFontSize: 10)
+                    .help(L("Relative distance: 0% is nearest; 100% is farthest."))
             }
         }
-        .padding(4)
-        .frame(width: 150)
-        .background(Color.white.opacity(0.035))
+        .padding(8).frame(width: 230)
+        .background(Color.white.opacity(0.045))
     }
 
-    private func shortTitle(_ kind: TVCableSettings.Interference.Kind) -> String {
-        switch kind {
-        case .mains: return "220V"
-        case .microwave: return "MICRO"
-        case .compressor: return "COMP"
-        case .transformer: return "XFMR"
-        case .groundPotential: return "GND"
-        }
-    }
-
-    private func moduleHeader(_ title: String, detail: String? = nil) -> some View {
-        HStack(spacing: 5) {
-            Text(title)
-                .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                .tracking(0.5)
-                .foregroundStyle(.white.opacity(0.75))
-            if let detail {
-                Text(detail)
-                    .font(.system(size: 6, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.35))
-            }
-            Spacer(minLength: 0)
-        }
+    private func moduleHeader(_ title: String) -> some View {
+        Text(L(title))
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.85))
     }
 
     private func select(_ kind: TVCableSettings.Kind) {
         var value = model.cableSettings
         value.kind = kind
-        value.normalize()
         model.cableSettings = value
     }
 
@@ -229,209 +273,250 @@ struct TVCableColumn: View {
         })
     }
 
-    private func lineBinding(_ index: Int,
-                             _ path: WritableKeyPath<TVCableSettings.Line, Bool>) -> Binding<Bool> {
-        Binding(get: {
-            guard model.cableSettings.lines.indices.contains(index) else { return true }
+    private func lineBinding<T>(_ index: Int,
+                                _ path: WritableKeyPath<TVCableSettings.Line, T>) -> Binding<T> {
+        // A type change can leave a retiring SwiftUI control alive for one update.
+        let kind = settings.kind
+        return Binding(get: {
+            guard model.cableSettings.kind == kind, model.cableSettings.lines.indices.contains(index) else {
+                return TVCableSettings.Line()[keyPath: path]
+            }
             return model.cableSettings.lines[index][keyPath: path]
         }, set: { value in
             var settings = model.cableSettings
-            guard settings.lines.indices.contains(index) else { return }
-            settings.lines[index][keyPath: path] = value
-            model.cableSettings = settings
-        })
-    }
-
-    private func lineBinding(_ index: Int,
-                             _ path: WritableKeyPath<TVCableSettings.Line, Double>) -> Binding<Double> {
-        Binding(get: {
-            guard model.cableSettings.lines.indices.contains(index) else { return 75 }
-            return model.cableSettings.lines[index][keyPath: path]
-        }, set: { value in
-            var settings = model.cableSettings
-            guard settings.lines.indices.contains(index) else { return }
+            guard settings.kind == kind, settings.lines.indices.contains(index) else { return }
             settings.lines[index][keyPath: path] = value
             settings.normalize()
             model.cableSettings = settings
         })
     }
 
-    private func interferenceBinding<T>(_ index: Int,
+    private func interferenceBinding<T>(_ source: TVCableSettings.Interference,
                                         _ path: WritableKeyPath<TVCableSettings.Interference, T>) -> Binding<T> {
         Binding(get: {
-            guard model.cableSettings.interferences.indices.contains(index) else {
-                return TVCableSettings.Interference(kind: .mains)[keyPath: path]
-            }
-            return model.cableSettings.interferences[index][keyPath: path]
+            model.cableSettings.interferences.first { $0.id == source.id }?[keyPath: path]
+                ?? source[keyPath: path]
         }, set: { value in
             var settings = model.cableSettings
-            guard settings.interferences.indices.contains(index) else { return }
+            guard let index = settings.interferences.firstIndex(where: { $0.id == source.id }) else { return }
             settings.interferences[index][keyPath: path] = value
             settings.normalize()
             model.cableSettings = settings
         })
     }
 
-    private func floatInterferenceBinding(_ index: Int,
+    private func floatInterferenceBinding(_ source: TVCableSettings.Interference,
                                           _ path: WritableKeyPath<TVCableSettings.Interference, Double>) -> Binding<Float> {
-        Binding(get: {
-            guard model.cableSettings.interferences.indices.contains(index) else { return 0 }
-            return Float(model.cableSettings.interferences[index][keyPath: path])
-        }, set: { value in
-            var settings = model.cableSettings
-            guard settings.interferences.indices.contains(index) else { return }
-            settings.interferences[index][keyPath: path] = Double(value)
-            settings.normalize()
-            model.cableSettings = settings
-        })
+        let value = interferenceBinding(source, path)
+        return Binding(get: { Float(value.wrappedValue) }, set: { value.wrappedValue = Double($0) })
     }
 
     private func addInterference(_ kind: TVCableSettings.Interference.Kind) {
         var settings = model.cableSettings
-        settings.interferences.append(.init(kind: kind))
+        let source = TVCableSettings.Interference(kind: kind)
+        addedSourceID = source.id
+        settings.interferences.append(source)
         model.cableSettings = settings
     }
 
-    private func removeInterference(_ index: Int) {
+    private func removeInterference(_ id: UUID) {
         var settings = model.cableSettings
-        guard settings.interferences.indices.contains(index) else { return }
-        settings.interferences.remove(at: index)
+        settings.interferences.removeAll { $0.id == id }
         model.cableSettings = settings
-    }
-
-    private func lineColor(_ index: Int, _ name: String) -> Color {
-        switch name {
-        case "Y": return Color(red: 0.35, green: 0.9, blue: 0.45)
-        case "Pb": return Color(red: 0.35, green: 0.55, blue: 1)
-        case "Pr": return Color(red: 1, green: 0.35, blue: 0.35)
-        case "C": return Color(red: 0.3, green: 0.85, blue: 0.95)
-        default: return Color(red: 0.95, green: 0.82, blue: 0.35)
-        }
     }
 }
 
-private struct TVCableFader: View {
-    let label: String
+struct TVCableFader: View {
+    let symbol: String
+    let name: String
     @Binding var value: Double
     let range: ClosedRange<Double>
-    let accent: Color
-    let format: (Double) -> String
+    let initial: Double
+    let unit: String
+    var percent = false
+    private var floatValue: Binding<Float> {
+        Binding(get: { Float(value) }, set: { value = Double($0) })
+    }
 
     var body: some View {
-        VStack(spacing: 1) {
-            Text(format(value))
-                .font(.system(size: 5.5, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.7))
-                .fixedSize()
-            GeometryReader { geometry in
-                let height = max(1, geometry.size.height)
-                let fraction = min(1, max(0, (value - range.lowerBound) / (range.upperBound - range.lowerBound)))
-                ZStack(alignment: .bottom) {
-                    RoundedRectangle(cornerRadius: 2).fill(.black.opacity(0.55))
-                    RoundedRectangle(cornerRadius: 2).fill(accent.opacity(0.55))
-                        .frame(height: max(2, height * fraction))
-                    Rectangle().fill(.white.opacity(0.85))
-                        .frame(height: 1.5)
-                        .offset(y: -max(0, height * fraction - 0.75))
-                }
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-                    let f = min(1, max(0, 1 - drag.location.y / height))
-                    value = range.lowerBound + Double(f) * (range.upperBound - range.lowerBound)
-                })
-            }
-            Text(label)
-                .font(.system(size: 5.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(.white.opacity(0.45))
+        VStack(spacing: 3) {
+            TVSegmentValue(value: floatValue,
+                range: Float(range.lowerBound)...Float(range.upperBound), digits: 0,
+                percent: percent, label: "\(name) · \(unit)")
+            TVNativeCableFader(value: $value, range: range, initial: initial,
+                step: percent ? 0.01 : 1, label: name, unit: unit, percent: percent)
+                .frame(width: 28, height: 62)
+            Text("\(symbol) · \(unit)")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.75))
         }
+        .frame(maxWidth: .infinity)
+        .help("\(name) · \(unit)\n\(L("Scroll or drag to adjust · Shift for fine control · double-click to reset"))")
+    }
+}
+
+/// Native slider supplies focus, keyboard navigation and a real accessibility slider.
+struct TVNativeCableFader: NSViewRepresentable {
+    @Environment(\.isEnabled) private var enabled
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let initial: Double
+    let step: Double
+    let label: String
+    let unit: String
+    let percent: Bool
+
+    final class Fader: NSSlider {
+        var reset = 75.0, increment = 1.0
+        var wheelRemainder = 0.0
+        var percent = false
+        var unit = ""
+
+        func setPosition(_ next: Double) {
+            guard isEnabled, next.isFinite else { return }
+            let clipped = min(maxValue, max(minValue, next))
+            guard doubleValue != clipped else { return }
+            doubleValue = clipped
+            sendAction(action, to: target)
+        }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) {
+            guard isEnabled else { return }
+            window?.makeFirstResponder(self)
+            wheelRemainder = 0
+            if event.clickCount == 2 { setPosition(reset) }
+            else { super.mouseDown(with: event) }
+        }
+        override func scrollWheel(with event: NSEvent) {
+            guard isEnabled else { super.scrollWheel(with: event); return }
+            guard event.momentumPhase.isEmpty else { return }
+            if event.phase.contains(.began) { wheelRemainder = 0 }
+            let axis = event.scrollingDeltaY != 0 ? event.scrollingDeltaY :
+                (event.modifierFlags.contains(.shift) ? event.scrollingDeltaX : 0)
+            let delta = Double(axis) * (event.isDirectionInvertedFromDevice ? -1 : 1)
+            wheelRemainder += delta / (event.hasPreciseScrollingDeltas ? 8 : 1)
+            let steps = wheelRemainder.rounded(.towardZero)
+            wheelRemainder -= steps
+            setPosition(doubleValue + steps * increment * (event.modifierFlags.contains(.shift) ? 0.1 : 1))
+        }
+        override func keyDown(with event: NSEvent) {
+            let fine = event.modifierFlags.contains(.shift) ? 0.1 : 1.0
+            switch event.keyCode {
+            case 126, 124: setPosition(doubleValue + increment * fine)
+            case 125, 123: setPosition(doubleValue - increment * fine)
+            case 115: setPosition(reset)
+            default: super.keyDown(with: event)
+            }
+        }
+        override func accessibilityValueDescription() -> String? {
+            String(format: "%.0f %@", doubleValue * (percent ? 100 : 1), unit)
+        }
+        override func accessibilityPerformIncrement() -> Bool {
+            setPosition(doubleValue + increment); return isEnabled
+        }
+        override func accessibilityPerformDecrement() -> Bool {
+            setPosition(doubleValue - increment); return isEnabled
+        }
+    }
+    @MainActor final class Coordinator: NSObject {
+        var binding: Binding<Double>
+        init(_ binding: Binding<Double>) { self.binding = binding }
+        @objc func change(_ slider: Fader) { binding.wrappedValue = slider.doubleValue }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator($value) }
+    func makeNSView(context: Context) -> Fader {
+        let slider = Fader()
+        slider.target = context.coordinator; slider.action = #selector(Coordinator.change(_:))
+        slider.isContinuous = true
+        slider.isVertical = true
+        slider.controlSize = .small
+        slider.setAccessibilityHelp(L("Scroll or drag to adjust · Shift for fine control · double-click to reset"))
+        return slider
+    }
+    func updateNSView(_ slider: Fader, context: Context) {
+        context.coordinator.binding = $value
+        slider.minValue = range.lowerBound; slider.maxValue = range.upperBound
+        slider.doubleValue = value; slider.reset = initial; slider.increment = step
+        slider.isEnabled = enabled; slider.percent = percent; slider.unit = unit
+        slider.setAccessibilityLabel(label)
+    }
+}
+
+extension TVCableSettings {
+    enum ConnectionStatus {
+        case bypassed, connected, partial, disconnected
+        var title: String {
+            switch self {
+            case .bypassed: return "Bypass"
+            case .connected: return "Connected"
+            case .partial: return "Partial connection"
+            case .disconnected: return "Disconnected"
+            }
+        }
+    }
+    var connectionStatus: ConnectionStatus {
+        guard kind != .off else { return .bypassed }
+        guard lines.first?.connected == true else { return .disconnected }
+        return lines.prefix(kind.lineCount).allSatisfy(\.connected) ? .connected : .partial
     }
 }
 
 struct TVCableDiagram: View {
     let settings: TVCableSettings
-    private var names: [String] { settings.kind.lineNames }
 
     var body: some View {
-        HStack(spacing: 0) {
-            connector("RX", sub: "OUT")
-            VStack(spacing: 3) {
-                if names.isEmpty {
-                    Text("BYPASS")
-                        .font(.system(size: 7, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.35))
-                } else {
-                    ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-                        HStack(spacing: 3) {
-                            Circle().fill(lineColor(name)).frame(width: 3, height: 3)
-                            Text(name).font(.system(size: 5.5, weight: .medium, design: .monospaced))
-                                .frame(width: 16, alignment: .leading)
-                            line(name: name, index: index)
-                            Text(settings.lines.indices.contains(index) && settings.lines[index].connected
-                                ? "75Ω" : "OPEN")
-                                .font(.system(size: 5, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.35))
-                                .frame(width: 20, alignment: .trailing)
-                        }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(L("Receiver output"))
+                Spacer(minLength: 4)
+                Text(L("CRT input"))
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.white.opacity(0.7))
+            if settings.kind == .off {
+                Text(L("Bypass"))
+                    .font(.system(size: 11))
+                    .frame(maxWidth: .infinity, minHeight: 26)
+            } else {
+                ForEach(Array(settings.kind.lineNames.enumerated()), id: \.offset) { index, name in
+                    let line = settings.lines[index]
+                    HStack(spacing: 6) {
+                        Circle().fill(Self.lineColor(name)).frame(width: 5, height: 5)
+                        Text(name).frame(width: 30, alignment: .leading)
+                        Rectangle().fill(Self.lineColor(name).opacity(line.connected ? 0.8 : 0.2))
+                            .frame(maxWidth: .infinity).frame(height: 2)
+                            .overlay {
+                                if !line.connected {
+                                    Image(systemName: "xmark").foregroundStyle(.orange)
+                                        .padding(.horizontal, 4).background(Color(white: 0.10))
+                                }
+                            }
+                        Text(line.connected ? String(format: "%.0f Ω", line.connectorImpedance) : L("Open circuit"))
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                            .frame(width: 54, alignment: .trailing)
+                            .foregroundStyle(line.connected ? .white.opacity(0.8) : .orange)
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(name) · \(L("Connector impedance"))")
+                    .accessibilityValue(line.connected ? String(format: "%.0f Ω", line.connectorImpedance) : L("Open circuit"))
+                }
+                HStack {
+                    Text("\(L("Cable impedance")): \(Int(settings.cableImpedance.rounded())) Ω")
+                    Spacer(minLength: 0)
+                    let count = settings.interferences.filter(\.enabled).count
+                    if count > 0 {
+                        Text(String(format: L("%d active sources"), count)).foregroundStyle(.orange)
                     }
                 }
+                .font(.system(size: 10)).foregroundStyle(.white.opacity(0.65))
             }
-            .padding(.horizontal, 5)
-            connector("CRT", sub: "IN")
         }
-        .padding(4)
-        .frame(height: names.isEmpty ? 38 : CGFloat(18 + names.count * 12))
+        .padding(8)
         .background(RoundedRectangle(cornerRadius: 3).fill(Color(white: 0.10)))
-        .overlay(alignment: .topTrailing) {
-            HStack(spacing: 2) {
-                ForEach(settings.interferences.filter(\.enabled)) { source in
-                    Text(badge(source.kind))
-                        .font(.system(size: 4.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.orange)
-                        .padding(.horizontal, 1.5).padding(.vertical, 0.5)
-                        .background(RoundedRectangle(cornerRadius: 1).stroke(.orange.opacity(0.45)))
-                }
-            }.padding(3)
-        }
     }
 
-    private func badge(_ kind: TVCableSettings.Interference.Kind) -> String {
-        switch kind {
-        case .mains: return "220V"
-        case .microwave: return "MICRO"
-        case .compressor: return "COMP"
-        case .transformer: return "XFMR"
-        case .groundPotential: return "GND"
-        }
-    }
-
-    private func line(name: String, index: Int) -> some View {
-        let connected = settings.lines.indices.contains(index) && settings.lines[index].connected
-        let color = lineColor(name)
-        return ZStack {
-            Rectangle().fill(color.opacity(connected ? 0.7 : 0.1))
-                .frame(maxWidth: .infinity).frame(height: 1.5)
-            if !connected {
-                Rectangle().fill(Color(white: 0.10)).frame(width: 9, height: 4)
-                Text("OPEN").font(.system(size: 4.5, design: .monospaced)).foregroundStyle(.orange)
-            }
-        }.frame(height: 4)
-    }
-
-    private func connector(_ title: String, sub: String) -> some View {
-        VStack(spacing: 0) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(LinearGradient(colors: [Color(white: 0.34), Color(white: 0.17)],
-                    startPoint: .top, endPoint: .bottom))
-                .frame(width: 22, height: 17)
-                .overlay(RoundedRectangle(cornerRadius: 2).stroke(.black.opacity(0.7)))
-                .overlay(Text("◉").font(.system(size: 7)).foregroundStyle(.white.opacity(0.45)))
-            Text(title).font(.system(size: 4.5, weight: .medium, design: .monospaced))
-            Text(sub).font(.system(size: 4, design: .monospaced)).foregroundStyle(.white.opacity(0.3))
-        }
-        .foregroundStyle(.white.opacity(0.55))
-    }
-
-    private func lineColor(_ name: String) -> Color {
+    static func lineColor(_ name: String) -> Color {
         switch name {
         case "Y": return Color(red: 0.35, green: 0.9, blue: 0.45)
         case "Pb": return Color(red: 0.35, green: 0.55, blue: 1)

@@ -73,11 +73,13 @@ final class TVPlaybackBuffer: @unchecked Sendable {
     private var timings = TVPlaybackMetrics()
     private var channel: TerrestrialSettings
     private var cableSetting: TVCableSettings
+    private var gpuCableEnabled: Bool
     private let frameRate: Double
     let capacity: Int
     init(settings: TerrestrialSettings, cable: TVCableSettings = .off,
+         useGPUCable: Bool = false,
          capacity: Int = 8, firstFrame: Int64 = 0, frameRate: Double = 25) {
-        channel = settings; cableSetting = cable
+        channel = settings; cableSetting = cable; gpuCableEnabled = useGPUCable
         self.capacity = max(1,capacity); self.frameRate = frameRate
         timings = TVPlaybackMetrics(firstFrame: firstFrame)
     }
@@ -88,6 +90,10 @@ final class TVPlaybackBuffer: @unchecked Sendable {
     var cable: TVCableSettings {
         get { lock.withLock { cableSetting } }
         set { lock.withLock { cableSetting = newValue } }
+    }
+    var useGPUCable: Bool {
+        get { lock.withLock { gpuCableEnabled } }
+        set { lock.withLock { gpuCableEnabled = newValue } }
     }
     var metrics: TVPlaybackMetrics { lock.withLock { timings } }
     var lastPreview: TVRenderer.Preview? { lock.withLock { latest } }

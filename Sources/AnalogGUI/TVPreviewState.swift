@@ -11,6 +11,7 @@ final class TVTXInstrumentState: ObservableObject {
 /// They must not invalidate the entire workspace, its layout and configuration.
 @MainActor
 final class TVPreviewState: ObservableObject {
+    weak var crtRenderer: TVCRTDisplay.Renderer?
     @Published var crtHistoryID: UInt64 = 0
     @Published var crtBrightness: TVCRTBrightnessReading?
     @Published var crtDrawableSize: CGSize = .zero
@@ -87,6 +88,7 @@ struct PreviewCanvasView: View {
                     crtHistoryID: tvState.crtHistoryID,
                     onCRTBrightness: { tvState.crtBrightness = $0 },
                     onCRTDrawableSize: { tvState.crtDrawableSize = $0 },
+                    crtPreviewState: model.tool == .tv ? tvState : nil,
                     pasteImage: { model.pasteImage() },pasteEnabled: !model.busy).padding(model.tool == .tv ? 0 : 12)
             } else if model.tool == .tv {
                 TVNoSignalView(standard: model.tvStandard,preparing: model.busy || model.rendering)

@@ -18,9 +18,18 @@ final class PreviewModel: ObservableObject {
     let tvReceptionState = TVReceptionState()
     let tvTXInstrumentState = TVTXInstrumentState()
     private var tvTelemetryBucket: Int?
+    @Published private(set) var tvHasPreviewFrame = false
     var processed: NSImage? {
         get { tool == .tv ? tvPreviewState.processed : stillProcessed }
-        set { if tool == .tv { tvPreviewState.processed = newValue } else { stillProcessed = newValue } }
+        set {
+            if tool == .tv {
+                tvPreviewState.processed = newValue
+                let hasFrame = newValue != nil
+                if tvHasPreviewFrame != hasFrame { tvHasPreviewFrame = hasFrame }
+            } else {
+                stillProcessed = newValue
+            }
+        }
     }
     @Published var sstvOriginal: NSImage?
     var tvOriginal: NSImage? {
@@ -47,6 +56,17 @@ final class PreviewModel: ObservableObject {
     @Published var cableSettings: TVCableSettings = TVCableSettings.load() { didSet {
         cableSettings.save()
         tvPlaybackBuffer?.cable = cableSettings
+        if tool == .tv && tvDuration > 0 && !tvPlaying { updateSelection(immediate: true) }
+    } }
+    @Published var cableGPUEnabled: Bool = {
+        let defaults = UserDefaults.standard
+        if defaults.object(forKey: "tvCableGPUEnabled") == nil {
+            return TVCableGPURenderer().available
+        }
+        return defaults.bool(forKey: "tvCableGPUEnabled")
+    }() { didSet {
+        UserDefaults.standard.set(cableGPUEnabled, forKey: "tvCableGPUEnabled")
+        tvPlaybackBuffer?.useGPUCable = cableGPUEnabled
         if tool == .tv && tvDuration > 0 && !tvPlaying { updateSelection(immediate: true) }
     } }
     @Published var tvChannel: TerrestrialSettings = {
@@ -114,19 +134,23 @@ final class PreviewModel: ObservableObject {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.quickTimeMovie]
         panel.nameFieldStringValue = source.deletingPathExtension().lastPathComponent + "-AnaLine.mov"
+        let options = TVMovieExportOptions()
+        panel.accessoryView = options.view
         guard panel.runModal() == .OK, let output = panel.url else { return }
         // Export always uses its own renderer so preview/seek state cannot affect it.
         pauseTVPlayback()
         renderTask?.cancel(); renderTask = nil; renderRun += 1
         let standard = tvStandard, channel = tvChannel
+        let crt = options.crt.state == .on ? TVCRTMovieSettings(standard: standard, hdr: options.hdr.state == .on) : nil
         tvExporting = true; busy = true; tvExportProgress = 0; tvExportSpeed = 0; tvExportMessage = ""
         tvExportTask = Task { [self] in
             let exporter = TVRenderer()
             do {
+                let display = try crt?.makeDisplayExport()
                 _ = try await exporter.loadVideo(source, standard: standard,
-                    cache: tvPreferences.configuration)
+                    cache: tvPreferences.configuration, fillFrame: true)
                 let result = try await exporter.exportVideo(to: output, channel: channel,
-                    cable: cableSettings) { progress in
+                    cable: cableSettings, useGPUCable: cableGPUEnabled, display: display) { progress in
                     Task { @MainActor [weak self] in
                         guard let self, self.tvExporting else { return }
                         self.tvExportProgress = progress.fraction
@@ -275,7 +299,7 @@ final class PreviewModel: ObservableObject {
                     // Coalesce rapid slider changes before starting the CPU-heavy CVBS pass.
                     if !immediate { try await Task.sleep(for: .milliseconds(90)) }
                     let result = try await tvRenderer.render(time: time, channel: channel,
-                        cable: cableSettings)
+                        cable: cableSettings, useGPUCable: cableGPUEnabled)
                     guard run == renderRun, !Task.isCancelled else { return }
                     presentTVPreview(result)
                 } catch {
@@ -353,7 +377,8 @@ final class PreviewModel: ObservableObject {
     func sessionSnapshot(at url: URL) -> TVSessionDocument {
         TVSessionDocument(video: tvSourceURL.map { .init(video: $0,session: url) },
             standard: tvStandard,channel: tvChannel,position: tvTime,muted: tvMuted,
-            bypassedEchoGain: tvControlState.bypassedSceneEchoGain)
+            bypassedEchoGain: tvControlState.bypassedSceneEchoGain,cable: cableSettings,
+            cableGPUEnabled: cableGPUEnabled)
     }
     func writeSession(to url: URL) throws {
         guard !busy else { throw TVSessionDocument.SessionError.busy }
@@ -415,6 +440,9 @@ final class PreviewModel: ObservableObject {
         if let video { duration = try await prepareTVVideo(video,standard: document.standard) }
         else { await tvRenderer.unloadVideo(); duration = 0 }
         tool = .tv; tvStandard = document.standard; tvChannel = document.channel
+        cableSettings = document.cable ?? .off
+        // Legacy sessions used the fast CPU model. Ignore the global preference.
+        cableGPUEnabled = document.cableGPUEnabled ?? false
         tvControlState.restoreSceneEcho(document.bypassedEchoGain)
         tvSourceURL = video; tvDuration = duration; tvMuted = document.muted
         tvHasAudio = video != nil ? await tvRenderer.hasAudioTrack() : false
@@ -469,6 +497,22 @@ final class PreviewModel: ObservableObject {
                 self.tvPreparationProgress = progress.fraction
             }
         }
+    }
+
+    /// Internal headless-loader used by acceptance tests; the production path
+    /// still enters through openSession/document restore.
+    @MainActor
+    func loadTVForTesting(_ url: URL, standard: TVStandard = .pal) async throws {
+        tool = .tv
+        tvStandard = standard
+        busy = false
+        let duration = try await prepareTVVideo(url, standard: standard)
+        tvSourceURL = url
+        tvDuration = duration
+        tvOriginal = nil
+        processed = nil
+        tvTime = 0
+        updateSelection(immediate: true)
     }
 
     private func presentTVPreview(_ result: TVRenderer.Preview) {
@@ -526,6 +570,7 @@ final class PreviewModel: ObservableObject {
                 let firstFrame = Int64((startTime*standard.frameRate).rounded())
                 let startSample = TVSoundClock.offset(frame: firstFrame,standard: standard)
                 let buffer = TVPlaybackBuffer(settings: tvChannel, cable: cableSettings,
+                    useGPUCable: cableGPUEnabled,
                     capacity: capacity, firstFrame: firstFrame, frameRate: standard.frameRate)
                 tvPlaybackBuffer = buffer
                 let pcmQueue = tvAudio.pcmQueue, renderer = tvRenderer, hook = tvPlaybackRenderHook
@@ -548,7 +593,8 @@ final class PreviewModel: ObservableObject {
                             let productionStart = ContinuousClock.now
                             try await hook?(Int64((time*standard.frameRate).rounded()))
                             let result = try await renderer.render(time: time, channel: buffer.settings,
-                                settleAfterSeek: !outputStarted, cable: buffer.cable)
+                                settleAfterSeek: !outputStarted, cable: buffer.cable,
+                                useGPUCable: buffer.useGPUCable)
                             try Task.checkCancellation()
                             let pcm = result.reception.audio.isEmpty
                                 ? [Float](repeating: 0,count: TVSoundClock.count(frame: result.frameIndex,standard: standard))
@@ -884,6 +930,7 @@ struct ComparisonView: View {
     var crtHistoryID: UInt64 = 0
     var onCRTBrightness: ((TVCRTBrightnessReading) -> Void)? = nil
     var onCRTDrawableSize: ((CGSize) -> Void)? = nil
+    var crtPreviewState: TVPreviewState? = nil
     var pasteImage: () -> Void = {}
     var pasteEnabled = true
     @State private var split: CGFloat = 0.5
@@ -905,7 +952,7 @@ struct ComparisonView: View {
             let w = before.size.width*scale, h = before.size.height*scale
             ZStack(alignment: .topLeading) {
                 if crtEnabled, TVCRTDisplay.isAvailable {
-                    TVCRTDisplay(image: after, hdr: crtHDR, brightness: crtBrightness, crtLines: crtLines, maskStrength: crtMaskStrength, scanlines: crtScanlines, maxLines: crtMaxLines, maskType: crtMaskType, osd: osdOverlay, historyID: crtHistoryID, onBrightness: onCRTBrightness, onDrawableSize: onCRTDrawableSize)
+                    TVCRTDisplay(image: after, hdr: crtHDR, brightness: crtBrightness, crtLines: crtLines, maskStrength: crtMaskStrength, scanlines: crtScanlines, maxLines: crtMaxLines, maskType: crtMaskType, osd: osdOverlay, historyID: crtHistoryID, onBrightness: onCRTBrightness, onDrawableSize: onCRTDrawableSize, previewState: crtPreviewState)
                         .frame(width: w, height: h).allowsHitTesting(false)
                 } else {
                     Image(nsImage: after).resizable().frame(width: w,height: h)

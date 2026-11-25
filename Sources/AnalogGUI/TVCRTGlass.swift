@@ -89,7 +89,7 @@ final class TVCRTGlassRenderer {
         return texture
     }
     func encode(command: MTLCommandBuffer, target: MTLTexture, settings: TVCRTGlassSettings,
-                peak: Double, cameraFrame: TVCRTCameraFrames.Frame? = nil) throws {
+                peak: Double, cameraFrame: TVCRTCameraFrames.Frame? = nil, clipFace: Bool = true) throws {
         guard let scene, let highlights else { return }
         func encoder(target: MTLTexture) throws -> MTLRenderCommandEncoder {
             let pass = MTLRenderPassDescriptor()
@@ -117,7 +117,7 @@ final class TVCRTGlassRenderer {
         let e = try encoder(target: target)
         var u = SIMD4<Float>(Float(settings.scatter), Float(settings.halo), Float(settings.radius), Float(peak))
         var r = SIMD4<Float>(Float(settings.reflection), reflected == nil ? 0 : 1,
-            Float(settings.curvature), 0)
+            Float(settings.curvature), clipFace ? 0 : 1)
         e.setRenderPipelineState(glassPipeline)
         e.setFragmentTexture(scene, index: 0)
         e.setFragmentTexture(settings.halo > 0 ? highlights : black, index: 1)

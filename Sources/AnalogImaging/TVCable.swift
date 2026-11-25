@@ -1,10 +1,11 @@
 import Foundation
+import AnalogCore
 
 /// Signal path between the terrestrial receiver and the CRT.
 ///
-/// AV/BNC carry one CVBS line; Component carries Y/Pb/Pr; S-Video carries Y/C.
-/// One line can be unplugged independently, and every line has its own
-/// connector impedance, health and tightness.
+/// AV/BNC carry one CVBS waveform; S-Video carries a baseband Y line and a
+/// modulated C line; Component carries three baseband Y/Pb/Pr lines. The
+/// electrical channel model is shared, but the encoding/decoding is not.
 public struct TVCableSettings: Codable, Equatable, Sendable {
     public enum Kind: String, Codable, CaseIterable, Sendable {
         case off, av, bnc, component, sVideo
@@ -50,14 +51,42 @@ public struct TVCableSettings: Codable, Equatable, Sendable {
         public var connectorImpedance: Double
         public var connectorHealth: Double
         public var tightness: Double
+        /// Channel skew in 4fsc samples. Positive delays this line.
+        public var delaySamples: Double
+        /// Channel bandwidth in MHz. Independent of the other lines.
+        public var bandwidthMHz: Double
 
         public init(connected: Bool = true, connectorImpedance: Double = 75,
-                    connectorHealth: Double = 1, tightness: Double = 1) {
+                    connectorHealth: Double = 1, tightness: Double = 1,
+                    delaySamples: Double = 0, bandwidthMHz: Double = 5.5) {
             self.connected = connected
             self.connectorImpedance = Self.clamp(connectorImpedance, 50, 100)
             self.connectorHealth = Self.clamp(connectorHealth, 0, 1)
             self.tightness = Self.clamp(tightness, 0, 1)
+            self.delaySamples = Self.clamp(delaySamples, -8, 8)
+            self.bandwidthMHz = Self.clamp(bandwidthMHz, 0.5, 8)
         }
+
+        private enum CodingKeys: String, CodingKey {
+            case connected, connectorImpedance, connectorHealth, tightness
+            case delaySamples, bandwidthMHz
+        }
+
+        public init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            connected = try values.decodeIfPresent(Bool.self, forKey: .connected) ?? true
+            connectorImpedance = Self.clamp(try values.decodeIfPresent(Double.self,
+                forKey: .connectorImpedance) ?? 75, 50, 100)
+            connectorHealth = Self.clamp(try values.decodeIfPresent(Double.self,
+                forKey: .connectorHealth) ?? 1, 0, 1)
+            tightness = Self.clamp(try values.decodeIfPresent(Double.self,
+                forKey: .tightness) ?? 1, 0, 1)
+            delaySamples = Self.clamp(try values.decodeIfPresent(Double.self,
+                forKey: .delaySamples) ?? 0, -8, 8)
+            bandwidthMHz = Self.clamp(try values.decodeIfPresent(Double.self,
+                forKey: .bandwidthMHz) ?? 5.5, 0.5, 8)
+        }
+
         static func clamp(_ value: Double, _ low: Double, _ high: Double) -> Double {
             min(high, max(low, value.isFinite ? value : low))
         }
@@ -92,8 +121,16 @@ public struct TVCableSettings: Codable, Equatable, Sendable {
         }
     }
 
-    public var kind: Kind
+    public var kind: Kind {
+        didSet {
+            guard kind != oldValue else { return }
+            lineConfigurations[oldValue.rawValue] = lines
+            lines = lineConfigurations[kind.rawValue] ?? []
+            normalize()
+        }
+    }
     public var lines: [Line]
+    private var lineConfigurations: [String: [Line]] = [:]
     public var cableImpedance: Double
     public var cableHealth: Double
     public var interferences: [Interference]
@@ -111,17 +148,35 @@ public struct TVCableSettings: Codable, Equatable, Sendable {
 
     public static let off = TVCableSettings()
 
+    private enum CodingKeys: String, CodingKey {
+        case kind, lines, cableImpedance, cableHealth, interferences, lineConfigurations
+    }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try values.decode(Kind.self, forKey: .kind)
+        lines = try values.decode([Line].self, forKey: .lines)
+        cableImpedance = try values.decode(Double.self, forKey: .cableImpedance)
+        cableHealth = try values.decode(Double.self, forKey: .cableHealth)
+        interferences = try values.decode([Interference].self, forKey: .interferences)
+        lineConfigurations = try values.decodeIfPresent([String: [Line]].self,
+            forKey: .lineConfigurations) ?? [:]
+        normalize()
+    }
+
     public mutating func normalize() {
         cableImpedance = Line.clamp(cableImpedance, 50, 100)
         cableHealth = Line.clamp(cableHealth, 0, 1)
+        lineConfigurations.removeValue(forKey: kind.rawValue)
         let count = kind.lineCount
-        if count == 0 { lines = []; return }
         while lines.count < count { lines.append(Line()) }
         if lines.count > count { lines.removeLast(lines.count - count) }
         for index in lines.indices {
             lines[index].connectorImpedance = Line.clamp(lines[index].connectorImpedance, 50, 100)
             lines[index].connectorHealth = Line.clamp(lines[index].connectorHealth, 0, 1)
             lines[index].tightness = Line.clamp(lines[index].tightness, 0, 1)
+            lines[index].delaySamples = Line.clamp(lines[index].delaySamples, -8, 8)
+            lines[index].bandwidthMHz = Line.clamp(lines[index].bandwidthMHz, 0.5, 8)
         }
         for index in interferences.indices {
             interferences[index].intensity = Line.clamp(interferences[index].intensity, 0, 1)
@@ -145,6 +200,11 @@ public struct TVCableSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// CPU reference implementation of the cable stage.
+///
+/// Air-path processing happens at the standard's 4fsc rate. The channel model
+/// (loss, reflection, noise, contact gating, interference) is shared; CVBS,
+/// S-Video and YPbPr have separate encode/decode paths.
 public enum TVCableProcessor {
     private static func hash(_ index: Int, _ frame: Int64) -> Float {
         var x = UInt64(bitPattern: Int64(index) &* 2_654_435_761)
@@ -227,10 +287,13 @@ public enum TVCableProcessor {
             for y in 0..<height {
                 let hum = interference(settings, y: y, height: height, index: 0,
                     frame: frameIndex, noise: 0)
+                let interferenceNoiseGain = interference(settings, y: y, height: height,
+                    index: 0, frame: frameIndex, noise: 1) - hum
                 for x in 0..<width {
                     let i = y * width + x
                     let noise = (hash(i, frameIndex) - 0.5) * (1 - Float(settings.cableHealth)) * 0.22
-                    var value = rgb[i] * gain + SIMD3<Float>(repeating: hum + noise)
+                    let interferenceNoise = (hash(i + 17, frameIndex) - 0.5) * interferenceNoiseGain
+                    var value = rgb[i] * gain + SIMD3<Float>(repeating: hum + interferenceNoise + noise)
                     if x > 0, ghost > 0 { value = value * (1 - ghost) + result[i - 1] * ghost }
                     result[i] = SIMD3(min(1, max(0, value.x)), min(1, max(0, value.y)), min(1, max(0, value.z)))
                 }

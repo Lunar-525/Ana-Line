@@ -115,6 +115,190 @@ L_best   = floor(cap / k)                // 标准内最大的全幅行数
 
 Retina 屏幕上表要使用 drawable 物理像素，而不是窗口 point 尺寸。CRT 面板会显示当前预览的最佳全幅值，并提供「使用」按钮。
 
+## CVBS / S-Video / YPbPr CPU 参考
+
+线缆模型现在有三条独立信号路径，共用电气 channel：
+
+- **AV / BNC**：RGB → 4fsc CVBS（Y + 调制 C + 同步/色同步时间轴）→ 单通道损伤 → CVBS 解码 → RGB
+- **S-Video**：Y 基带 + C 调制；两根线分别经过通道（独立延迟、带宽、健康度/松紧度）→ C 解调 → Y/C 对齐 → RGB
+- **Component (Y/Pb/Pr)**：Y/Pb/Pr 三路基带；不经过彩色副载波；三路分别损伤 → YPbPr → RGB
+
+共用 channel：高频损耗、阻抗失配反射、接触噪声/间歇断路、外部干扰、每通道延迟和带宽。噪声/门控按绝对帧/样本序号计算。
+
+CPU 参考实现为 `TVCableReferenceProcessor`，采样率为 `TVStandard.sampleRate`（4fsc），用于验证彩条、细节、动态素材和通道延迟/带宽差异。它不是当前实时路径：应用仍使用较快的 `TVCableProcessor`，等 Metal 原型通过性能与一致性验收后再替换。
+
+CPU 参考在 debug 构建下 720×576 单帧约 0.84 秒，不能用于 25fps 播放；这是下一步做 Metal channel 的原因，而不是把参考实现直接接进实时预览。
+
+## Metal 线缆 channel 原型
+
+`TVCableMetalChannel` 原型只搬共用 channel 的后半段：
+
+- 三抽头 FIR 高频损耗
+- 每通道延迟
+- 阻抗失配反射
+- 确定性噪声
+- 接触不良门控
+- 通道增益
+
+编码/解码仍留在 CPU。一个 command buffer、一次 dispatch、一次 wait；输入/输出缓冲复用，参数一次上传。数据布局为 `[channel][row][sample]`，三通道一次提交。
+
+`TVCableChannelCPU` 是同一套参数的 CPU 对照实现，用于一致性测试。当前测试在 Apple M3 Max 上：
+
+- CPU/Metal 最大误差 < 1e-4
+- 3 × 576 × 922 样本、含上传/等待/读回：
+  - 标量 CPU：约 282 ms/帧
+  - Metal：约 1.43 ms/帧
+
+注意：这是 **channel 级**结果，不含 CPU 编解码；CPU 基线目前是标量实现，不是 Accelerate/vDSP。下一步需要用 vDSP 基线再比较，避免高估 Metal 收益；完整 CVBS 路径的收益还要把 CPU 编解码计入。
+
+应用实时路径仍未接入 Metal；当前 release 使用原来的快速 `TVCableProcessor`，CPU 参考和 Metal 原型只用于验证。
+
+### 完整帧 CVBS 对照
+
+`TVCableMetalReference` 把同一帧的 CPU 编码/解码保留，只替换 channel 后端：
+
+- CPU channel：`TVCableChannelCPU`
+- Metal channel：`TVCableMetalChannel`
+- 输出最大误差 < 1e-3（测试用 32×8）
+
+Apple M3 Max、720×576、debug：
+
+| 完整 CVBS 帧 | 耗时 |
+|---|---:|
+| CPU channel | 约 **690 ms** |
+| Metal channel | 约 **590 ms** |
+
+结论：channel 本身已经很快，但完整帧只省约 100 ms；约 590 ms 仍在 CPU 的 4fsc 编码、同步/PLL 和解码。下一步必须决定是否把 CVBS 编码/解码也搬到 GPU，或先优化 CPU 编解码；只搬 channel 不足以进入实时。
+
+### 全 GPU CVBS 原型
+
+`TVCableMetalFullCVBS` 把 CVBS 编码、channel、解码放进一个 command buffer：
+
+- encode：RGB → 4fsc composite
+- channel：三抽头 FIR、延迟反射、噪声/门控
+- decode：五抽头亮度和色度解调 → RGB
+- 一次提交、一次等待
+
+Apple M3 Max、720×576、包含上传和读回：约 **1.2–1.3 ms/帧**。
+
+CPU 对照现在也改用同一套五抽头 FIR 解码：
+
+- 完整 CPU CVBS：约 **2.0–2.1 秒/帧**
+- 完整 GPU CVBS：约 **1.2 ms/帧**
+- 内部区域 CPU/GPU 最大误差 < 0.002
+- 左右各两像素边界仍有差异，边界 FIR/解码处理还未完全对齐
+
+限制：
+
+- 暂未包含外部干扰、完整 sync/PLL、S-Video 和 YPbPr 全 GPU 路径
+- 边界像素尚未逐点一致，不能直接宣称完整画质验收通过
+- 当前结果说明“编解码搬到 GPU 可以进入实时”，但仍需完成一致性、路径完整性和播放验收
+
+### 全 GPU S-Video / YPbPr 原型
+
+`TVCableMetalFullColor` 把两条彩色路径也放进单个 command buffer：
+
+- **S-Video**：Y 基带 + C 调制，两通道分别编码、损伤、解码
+- **YPbPr**：Y/Pb/Pr 三路基带，无副载波调制
+- 编码、批量 channel、解码一次提交
+- 支持拔线：Y 断开黑屏；C/Pb/Pr 断开时对应通道置零
+- 三通道共用批量 channel kernel；Component 因为省掉副载波，实测比 S-Video 更快
+
+Apple M3 Max、720×576：
+
+- S-Video GPU：约 **1.5–1.6 ms/帧**
+- YPbPr GPU：约 **1.0–1.5 ms/帧**
+
+这些仍是原型：外部干扰、sync/PLL、CVBS 边界对齐、显示纹理边界和应用接入都还没完成。
+
+### GPU 外部干扰
+
+`TVCableMetalFullCVBS` 在 channel 之后增加一个 `cableInterference` kernel，支持：
+
+- 220V 市电线
+- 微波炉
+- 压缩机
+- 变压器
+- 地电位差
+
+多个干扰源一次提交，和 channel 共用同一个 command buffer。CVBS、S-Video、YPbPr 三条完整 GPU 路径现在都包含外部干扰。
+
+### Sync / PLL 行状态
+
+`TVCableSyncPLL` 是 CPU 侧的跨帧同步模型：
+
+- 由线缆健康度、接头健康度、松紧度和阻抗计算 lock
+- lock 有恢复/失锁惯性，不是每帧随机
+- 失锁时输出每行水平偏移和垂直滚动量
+- `TVCableSyncRenderer` 只消费每行偏移和垂直偏移，图像处理仍是数据并行
+
+CPU 参考与 GPU 电缆后端都已接入：`TVCableGPURenderer` 在每个 GPU 帧之后消费 CPU PLL 的每行偏移/垂直偏移，因此 GPU 图像路径也能出现行抖动和滚动。测试覆盖健康锁定、坏线失锁、锁恢复、图像位移和弱线 GPU 行状态变化。
+
+### CVBS 边界与显示上传
+
+CVBS 完整帧在 FIR 解码的左右两像素使用 guard band：重复内侧像素，避免 clamped FIR 边缘造成的大幅色偏。CPU/GPU 完整帧现在包含边界也能通过一致性测试（<0.002）。
+
+显示端实测（720×576，M3 Max）：
+
+- NSImage 创建/取回 CGImage：约 1.8 ms
+- sRGB 归一化：约 0.16 ms
+- MTKTextureLoader + mipmaps：约 2.1 ms
+- 直接纹理上传（无 mipmaps）：约 0.18 ms
+
+边界总成本约 4 ms/帧，暂时不替换：mipmaps 对 CRT 磷光点平均仍有用。等 GPU 路径接入后再决定是否改用共享纹理并显式生成 mipmap。
+
+### 应用接入与回退
+
+CABLE 列标题栏新增 `CPU / GPU` 开关：
+
+- **CPU**：原来的快速 `TVCableProcessor`，默认值
+- **GPU**：`TVCableGPURenderer`，按类型选择 CVBS 或彩色全 GPU 原型
+- Metal 不可用、类型不支持或 kernel 失败时自动回退 CPU
+- 预览、暂停/跳转后的单帧、Clean Feed（使用 processed 图像）和导出共用同一开关
+
+测试覆盖：
+
+- GPU 路径四种类型输出
+- Y 断开黑屏
+- GPU 预览/跳转
+- GPU 导出文件
+
+当前 GPU 路径还不含 sync/PLL 行偏移，且画面与 CPU 路径不完全一致；因此默认仍是 CPU，等完整播放验收后再考虑默认 GPU。
+
+### 播放验收
+
+新增 headless 播放验收：
+
+- GPU 电缆路径加载真实视频
+- 播放、暂停、跳转
+- 暂停后 Clean Feed 帧存在
+- GPU 导出 MOV 文件
+
+headless XCTest 没有可用音频设备时，音频时钟不会推进；`TVAudioOutputTests` 单独验证了原生音频回调、PCM 消费和欠载补零。应用内音频路径未改变。
+
+### CVBS 串扰与细节损失
+
+完整 CVBS 路径在编码后增加五抽头复合低通（0.0625/0.25/0.375/0.25/0.0625），CPU 参考、CPU 完整帧和 GPU CVBS kernel 使用同一组系数。它让：
+
+- 高频亮度细节变软
+- 亮度边缘泄漏到色度解调，产生 cross-colour
+- 解码端仍是五抽头 FIR，没有完整 PAL 1H 延迟线/梳状或 NTSC comb；这是下一层的工作
+
+新增测试用中性高频亮度图案验证：
+
+- 输出亮度对比度低于源
+- 输出出现非零色度（亮度→色度串扰）
+
+GPU 首次启动在 Metal 可用且没有历史偏好时默认开启；CABLE 标题栏可随时切回 CPU。
+
+### 2026-10-27 稳定性修复
+
+- 载波相位按周期约简：PAL 使用每行 1879/2500 周期、NTSC 使用 1/2 周期，CPU 用整数模运算得到帧初相位，GPU 仅计算有界相位及 4fsc 的四个采样相位。长视频与跳转不再把巨大的 Float 角度传给三角函数。CPU 参考采用同一时基。
+- GPU 同步近似模型按媒体帧号更新，同帧重复处理保持幂等；暂停修改参数会替换当前帧的更新。连续帧保留恢复惯性；跳转以当前参数重建可复现状态，通过闭式计算避免随视频时长增长的预卷。重新加载、结束播放及 CPU 回退会清理历史。它仍是基于参数的同步近似，未升级为波形同步检测器。
+- 导出只处理一次线缆，避免重复推进同步状态；弱线逐帧预览与导出的 RGB 数据纳入回归对照。
+- 外部干扰不再静默截断为 8 个；可复用的 Metal buffer 承载全部源，也避免超过 `setBytes` 的 4 KB 上限。
+- 工程新增可选 `cableGPUEnabled` 字段，同时保存线缆参数与 CPU/GPU 模式；旧工程缺少该字段时使用 CPU，不受当前全局偏好影响。
+
 ## 接收机到 CRT 的线缆阶段
 
 接收机解码之后、CRT 之前新增 `TVCableStage`。它只处理处理后信号，因此预览、Clean Feed 和导出视频都包含线缆效果；OSD 仍然是显示端叠加，不经过线缆。
@@ -129,13 +313,17 @@ Retina 屏幕上表要使用 drawable 物理像素，而不是窗口 point 尺�
 
 线缆级参数：线缆阻抗 50–100Ω、线缆健康度。每根线独立：连接/拔出、接头阻抗、接头健康度、松紧度。阻抗失配会产生重影，健康度和松紧下降会增加衰减与噪声。
 
-干扰源可在面板中添加：220V 电源线（hum 横条）和微波炉（高频噪声/横向干扰），各自有强度与距离。任一根 Component/S-Video 线拔出都有明确结果：Y 拔出黑屏；Pb/Pr 或 C 拔出后失去对应色度。
+干扰源可在面板中添加：220V 电源线（hum 横条）、微波炉（高频噪声/横向干扰）、压缩机、变压器和地电位差，各自有强度与相对距离（0% 最近，100% 最远）。所有线缆类型均应用这些干扰。任一根 Component/S-Video 线拔出都有明确结果：Y 拔出黑屏；Pb/Pr 或 C 拔出后失去对应色度。
+
+每种线缆分别保留各接头的参数与拔插状态，切换类型和 Off 旁路不会清除。工程文件保存当前线缆参数、干扰源及其他类型的接头设置；打开不含线缆字段的旧工程时使用 Off，避免全局偏好改变旧工程画面。全局偏好仍用于新启动时的默认线缆状态。
 
 线缆不是一个弹出面板，而是下方三个并列区域之一：`01 · Encoding / transmitter`、`03 · Receiver / reconstruction`、`CABLE / SIGNAL PATH` 各占 1/3。Cable 列的外层高度限制在约 370 点，与 01/03 机架列对齐；内容超出时在列内滚动。三个机架模块：
 
-- **A · Cable Cabinet**：柜内一排选择 AV / BNC / Component (Y/Pb/Pr) / S-Video / Off，并显示 RECEIVER/CRT 接口与线缆走向；
-- **B · Cable Condition**：线缆阻抗/健康度，以及每根线的接头阻抗/健康度/松紧度和拔插状态。参数用纵向推子（Z/H/T）排列，Component 的 Y/Pb/Pr 三张卡横向并排，避免把列拉长；
-- **C · Interference**：220V 市电线、微波炉、压缩机、变压器、地电位差；每个源有开关、强度和距离，可添加/删除。多个干扰源用横向卡片排列，强度和距离使用旋钮而不是水平滑条。
+- **A · Cable Cabinet**：柜内一排选择 AV / BNC / Component (Y/Pb/Pr) / S-Video / Off，并显示接收机/CRT 接口与线缆走向。顶部区分旁路、已连接、部分连接和未连接；示意图分别显示实际接头阻抗、线缆阻抗和启用的干扰源数量；
+- **B · Cable Condition**：线缆阻抗/健康度，以及每根线的接头阻抗/健康度/松紧度和拔插状态。卡片随列宽自动换行。原生纵向推子支持滚轮、方向键、Shift 精调、双击或 Home 复位、无障碍增减；点击数值直接输入。Z/H/T 下方标明 Ω/% 单位，附缩写图例与完整参数提示；
+- **C · Interference**：每个源有开关、强度和距离，可添加/删除。多个干扰源用横向卡片排列，显示滚动条和数量提示，添加后自动滚动到新卡片。Off 时明确显示旁路说明并禁用干扰控件，保留已有设置。
+
+三个模块均为机架安装边留出 23 点水平空间；标题、状态、按钮和说明支持中英文。
 
 Phase 1 为电气/线缆健康模型；Composite 的彩色副载波、dot crawl、cross-color 等更细的调制/解调留到 Phase 2。
 
