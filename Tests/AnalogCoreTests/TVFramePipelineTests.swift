@@ -3,7 +3,7 @@ import XCTest
 
 /// P2 acceptance: the two-thread pipeline must produce exactly the signal the
 /// sequential engine produces, must demonstrably overlap the halves, and must
-/// refuse the one combination that would change the hardware model.
+/// overlap the shared-gain coupling too without the AGC loop drifting.
 final class TVFramePipelineTests: XCTestCase {
     private func cvbs(_ system: TerrestrialSystem, frame: Int64) throws -> CompositeVideo {
         try TVEngine.encode(TVFrame.colorBars(system.video), frameIndex: frame)
@@ -140,9 +140,12 @@ final class TVFramePipelineTests: XCTestCase {
         }
     }
 
-    /// The shared front-end gain is measured by the receiver and consumed by the
-    /// next frame's transmitter, so that combination cannot be overlapped.
-    func testSharedGainCouplingRefusesOverlap() throws {
+    /// The shared front-end gain used to be the one combination the pipeline
+    /// refused to overlap, because frame N+1 consumed a gain only frame N's
+    /// detection measured. It is now resolved where it is consumed — inside the
+    /// front-end pass — so a coupled frame in flight must leave the lookahead
+    /// open, and the AGC loop must still land on the sequential engine's samples.
+    func testSharedGainCouplingAllowsLookaheadAndStaysExact() throws {
         for system in TerrestrialSystem.allCases {
             var settings = damaged(system)
             settings.frontEnd.agcEnabled = true
@@ -155,29 +158,38 @@ final class TVFramePipelineTests: XCTestCase {
             for n in 0..<count { expected.append(try sequential.process(frames[n],settings: settings,audio: audio[n])) }
 
             let pipeline = TVFramePipeline(system: system)
+            try pipeline.submit(frames[0],settings: settings,audio: audio[0])
             for n in 0..<count {
-                try pipeline.submit(frames[n],settings: settings,audio: audio[n])
-                XCTAssertFalse(pipeline.allowsLookahead,
-                               "\(system): a coupled frame in flight must stop the lookahead")
+                if n+1 < count {
+                    XCTAssertTrue(pipeline.allowsLookahead,
+                                  "\(system): a coupled frame in flight must not stop the lookahead")
+                    try pipeline.submit(frames[n+1],settings: settings,audio: audio[n+1])
+                }
                 let actual = try pipeline.receive()
                 assertSameSignal(actual,expected[n],"\(system) coupled frame \(n)")
             }
-            XCTAssertEqual(pipeline.overlapped,0,"A coupled pipeline must not overlap any transmit")
+            XCTAssertEqual(pipeline.pendingFrames,0)
+            XCTAssertGreaterThan(pipeline.overlapped,0,
+                "\(system): a coupled pipeline must still overlap the transmit half")
         }
     }
 
-    func testCoupledFrameIsRefusedWhileAnotherIsInFlight() throws {
+    /// The refusal behind `TVError.pipelineCoupling` is gone: a coupled frame
+    /// submitted while another is in flight is queued like any other and both
+    /// frames still resolve, in submission order.
+    func testCoupledFrameIsAcceptedWhileAnotherIsInFlight() throws {
         let system = TerrestrialSystem.palDK
         var coupled = damaged(system)
         coupled.frontEnd.agcEnabled = true
+        coupled.automaticGain = true
         let pipeline = TVFramePipeline(system: system)
         try pipeline.submit(try cvbs(system,frame: 0),settings: damaged(system),audio: tone(system,frame: 0))
-        XCTAssertThrowsError(try pipeline.submit(try cvbs(system,frame: 1),settings: coupled,
-                                                 audio: tone(system,frame: 1))) { error in
-            guard case TVError.pipelineCoupling = error else {
-                return XCTFail("Expected pipelineCoupling, got \(error)")
-            }
-        }
-        _ = try pipeline.receive()
+        try pipeline.submit(try cvbs(system,frame: 1),settings: coupled,audio: tone(system,frame: 1))
+        XCTAssertEqual(pipeline.pendingFrames,2)
+        let first = try pipeline.receive()
+        let second = try pipeline.receive()
+        XCTAssertEqual(first.frameIdentity?.frameIndex,0)
+        XCTAssertEqual(second.frameIdentity?.frameIndex,1)
+        XCTAssertEqual(pipeline.pendingFrames,0)
     }
 }

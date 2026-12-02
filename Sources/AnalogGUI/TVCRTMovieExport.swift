@@ -85,15 +85,20 @@ struct TVCRTMovieSettings {
             pixelPerfectStripes: pixelPerfect, beam: beam, glass: glass)
         try renderer.prepareMovie(width: width, height: height)
         let sharedFrame: TVVideoDisplayExport.HDRFrameRenderer?
+        let sharedTexture: TVVideoDisplayExport.HDRTextureRenderer?
         if hdr {
             sharedFrame = { image, time, output in
                 try await renderer.renderHDRMovieFrame(image, into: output, peak: peak, time: time)
             }
+            sharedTexture = { texture, time, output in
+                try await renderer.renderHDRMovieFrame(texture, into: output, peak: peak, time: time)
+            }
         } else {
             sharedFrame = nil
+            sharedTexture = nil
         }
         return TVVideoDisplayExport(width: width, height: height, format: hdr ? .hdrPQ : .sdr,
-            renderHDRFrame: sharedFrame) { image, time in
+            renderHDRFrame: sharedFrame, renderHDRTexture: sharedTexture) { image, time in
             try await renderer.renderMovieFrame(image, peak: peak, hdr: hdr, time: time)
         }
     }

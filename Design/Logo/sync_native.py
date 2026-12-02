@@ -67,7 +67,7 @@ if __name__ == '__main__':
     target = ROOT.parents[1] / 'Sources/AnalogGUI/AnaLineLogo.swift'
     source = target.read_text()
     for mode in sys.argv[1:] or ['film', 'tv']:
-        assert mode in ('master', 'film', 'sstv', 'tv')
+        assert mode in ('master', 'film', 'sstv', 'tv', 'jpeg', 'threegp')
         pattern = rf'    static let {mode}: \[Path\] = \[.*?\n    \]'
         source, count = re.subn(pattern, lambda _: native_variant(mode), source, flags=re.S)
         assert count == 1, f'Expected one native variant for {mode}'

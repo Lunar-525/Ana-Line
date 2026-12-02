@@ -6,7 +6,7 @@
 
 所有参数滑块支持双击恢复该参数的初始默认值。
 
-顶部可切换 **Film Damage / SSTV / Terrestrial**，各模式参数独立。SSTV 实现选型见 [调研记录](SSTV-research.md)。
+顶部可切换 **Film Damage / SSTV / Terrestrial / Radio / Tape / JPEG Damage / 3GP Damage**，各模式参数独立。SSTV 实现选型见 [调研记录](SSTV-research.md)。
 
 ```sh
 swift run -c release AnaLine
@@ -29,6 +29,28 @@ GUI 为 CPU 预览将输入最长边限制为 1400 像素，窗口缩放不会�
 使用 `sh Scripts/build-app.sh` 可构建 Release App 并复制样图、LUT 与许可证。
 Film-Luts 来源与许可说明见 `Assets/FilmLuts/ATTRIBUTION.md`。
 完整资源目录、色彩空间声明和许可说明见 `Assets/LUTLibrary/ATTRIBUTION.md`。
+
+## JPEG Damage
+
+顶部切到 **JPEG Damage** 后，“选择图片”或按 ⌘V 载入一张图。图源与其它模式共享：在任何模式换图，JPEG 面板都会跟着换，不会留在上一张。
+
+- **转存预设**：聊天小图（3 手，质量 72、保留 96%、不偏绿）、论坛转载（6 手，质量 45、保留 92%、偏绿）、老安卓相册（12 手，质量 75、保留 100%、偏绿）。
+- **转存代数**：01–12。每一手先解码上一手的 JPEG，再按“保留边长”缩放、逐手叠加旧安卓色度取整误差和水印，然后重新编码；来回切换代次直接复用已缓存的压缩结果。
+- **每次转存**：JPEG 质量、保留边长（50–100%）、老安卓偏绿、可选水印。水印每手重新盖一次，并在左右下角交替。
+- 输出面板显示当前代的实际像素尺寸与文件大小；导出写入所选代的 JPEG 字节（`名称-G06.jpg`），不是重新编码。
+- 输入与其他模式共用同一张工作图，按 EXIF 方向读取且最长边不超过 1400 像素。
+- 转存流程与色偏模型分别参考 [itorr/patina](https://github.com/itorr/patina) 和 [m13253/JPEGreen](https://github.com/m13253/JPEGreen)。
+
+## 3GP Damage
+
+顶部切到 **3GP Damage** 后，用“选择视频”或 ⌘V／拖放载入一段视频。首代转码期间播放器先播放原片，完成后自动切到压好的 3GP；左上角可在 **Original / 3GP** 之间切换，右上角是静音。
+
+- **手机预设**：彩信 2004（QCIF、15 fps、50 kbps、2 代）、街拍 2010（QVGA、15 fps、80 kbps、1 代）、论坛五连（QVGA、20 fps、60 kbps、5 代、H.264）。
+- **每次转存**：分辨率（QCIF 176×144／QVGA 320×240／CIF 352×288）、帧率（15／20／25）、视频码率（40–120 kbps）、对比度、饱和度、白平衡（不偏色／偏绿／偏黄／偏品红）、偏色强度、锐化、动态模糊、音频码率（12–24 kbps）、麦克风削波、压成 4:3、时间戳、编码器（MPEG-4 SP／H.264 baseline）。
+- **转码代数 01–05**：每一代都重新解码上一代的结果并重跑整条链，色块、蚊式噪声、色带与涂抹感逐代累积；来回切换代数直接复用已缓存的结果。
+- 时间戳不是字库滤镜，而是按目标分辨率用 Core Graphics 画成 PNG 后叠加，所以会跟着压缩一起变糊、出锯齿。
+- 导出写入所选代的 `.3gp`（`名称-G01.3gp`），不会再次编码。转码依赖 `ffmpeg`／`ffprobe`（PATH、Homebrew 或 MacPorts）；缺失时状态栏会报错。
+- 画面是创意近似：4:3 挤压是强行缩放，动态模糊来自相邻帧混合，不是逐行读出的真实果冻效应。
 
 ## 统一 LUT 工序
 

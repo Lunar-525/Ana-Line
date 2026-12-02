@@ -1,5 +1,6 @@
 import XCTest
-import AnalogImaging
+import Metal
+@testable import AnalogImaging
 import AnalogCore
 
 final class TVCableGPURendererTests: XCTestCase {
@@ -36,6 +37,64 @@ final class TVCableGPURendererTests: XCTestCase {
             if output != rgb { changed = true }
         }
         XCTAssertTrue(changed, "weak cable must move the line state")
+    }
+
+    func testFusedGPUSyncMatchesCPUCoordinatesAndTextureBytes() throws {
+        let renderer = TVCableGPURenderer()
+        guard renderer.available, let cvbs = TVCableMetalFullCVBS(),
+              let color = TVCableMetalFullColor() else { throw XCTSkip("Metal is not available") }
+        let width = 32, height = 16
+        let rgb: [SIMD3<Float>] = (0..<width * height).map { i in
+            SIMD3(Float(i % width) / 32, Float(i / width) / 16, Float(i % 7) / 7)
+        }
+        for standard in TVStandard.allCases {
+            for kind in [TVCableSettings.Kind.av, .bnc, .sVideo, .component] {
+                var settings = TVCableSettings(kind: kind)
+                settings.cableHealth = 0.08
+                settings.lines[0].tightness = 0.2
+                let frameIndex: Int64 = 121
+                let state = TVCableSyncPLL().update(settings: settings, height: height,
+                    standard: standard, frameIndex: frameIndex)
+                XCTAssertTrue(state.verticalOffset != 0 || state.rowOffsets.contains(where: { $0 != 0 }))
+                let decoded = kind == .av || kind == .bnc
+                    ? try cvbs.process(rgb, width: width, height: height, settings: settings,
+                        frameIndex: frameIndex, standard: standard)
+                    : try color.process(rgb, width: width, height: height, settings: settings,
+                        frameIndex: frameIndex, standard: standard)
+                let expected = TVCableSyncRenderer.apply(decoded, width: width, height: height, state: state)
+                renderer.reset()
+                let array = try XCTUnwrap(renderer.process(rgb, width: width, height: height,
+                    settings: settings, frameIndex: frameIndex, standard: standard))
+                XCTAssertEqual(array, expected)
+                let frame = try XCTUnwrap(renderer.processTexture(rgb, width: width, height: height,
+                    settings: settings, frameIndex: frameIndex, standard: standard))
+                XCTAssertTrue([MTLPixelFormat.rgba8Unorm, .rgba8Unorm_srgb].contains(frame.texture.pixelFormat))
+                XCTAssertGreaterThan(frame.texture.mipmapLevelCount, 1)
+                let bytesPerRow = 256
+                let readback = try XCTUnwrap(frame.texture.device.makeBuffer(
+                    length: bytesPerRow * height, options: .storageModeShared))
+                let queue = try XCTUnwrap(frame.texture.device.makeCommandQueue())
+                let command = try XCTUnwrap(queue.makeCommandBuffer())
+                let blit = try XCTUnwrap(command.makeBlitCommandEncoder())
+                blit.copy(from: frame.texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: .init(),
+                    sourceSize: MTLSize(width: width, height: height, depth: 1), to: readback,
+                    destinationOffset: 0, destinationBytesPerRow: bytesPerRow,
+                    destinationBytesPerImage: bytesPerRow * height)
+                blit.endEncoding()
+                command.commit()
+                command.waitUntilCompleted()
+                XCTAssertEqual(command.status, .completed)
+                let bytes = readback.contents().assumingMemoryBound(to: UInt8.self)
+                var errors = 0
+                for i in expected.indices {
+                    let offset = (i / width) * bytesPerRow + (i % width) * 4
+                    for channel in 0..<3 where bytes[offset + channel] != UInt8((expected[i][channel] * 255).rounded()) {
+                        errors += 1
+                    }
+                }
+                XCTAssertEqual(errors, 0, "\(standard) \(kind)")
+            }
+        }
     }
 
     func testOffAndUnpluggedYFallBackToBlack() throws {

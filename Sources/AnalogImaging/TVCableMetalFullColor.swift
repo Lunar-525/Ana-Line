@@ -30,6 +30,7 @@ private struct TVCableColorTiming {
 
 public final class TVCableMetalFullColor: @unchecked Sendable {
     private let device: MTLDevice
+    private let raster: TVCableMetalRaster
     private let queue: MTLCommandQueue
     private let encodePipeline: MTLComputePipelineState
     private let channelPipeline: MTLComputePipelineState
@@ -50,6 +51,7 @@ public final class TVCableMetalFullColor: @unchecked Sendable {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let library = try? device.makeLibrary(source: Self.source, options: nil),
+              let raster = TVCableMetalRaster(device: device, library: library),
               let encode = library.makeFunction(name: "colorEncode"),
               let channel = library.makeFunction(name: "colorChannel"),
               let decode = library.makeFunction(name: "colorDecode"),
@@ -61,6 +63,7 @@ public final class TVCableMetalFullColor: @unchecked Sendable {
             return nil
         }
         self.device = device
+        self.raster = raster
         self.queue = queue
         self.encodePipeline = encodePipeline
         self.channelPipeline = channelPipeline
@@ -87,7 +90,27 @@ public final class TVCableMetalFullColor: @unchecked Sendable {
 
     public func process(_ rgb: [SIMD3<Float>], width: Int, height: Int,
                         settings: TVCableSettings, frameIndex: Int64,
-                        standard: TVStandard) throws -> [SIMD3<Float>] {
+                        standard: TVStandard, sync: TVCableSyncState? = nil) throws -> [SIMD3<Float>] {
+        if (settings.kind == .sVideo || settings.kind == .component), rgb.count == width * height,
+           settings.lines.first?.connected == false {
+            return [SIMD3<Float>](repeating: .zero, count: rgb.count)
+        }
+        _ = try render(rgb, width: width, height: height, settings: settings, frameIndex: frameIndex,
+            standard: standard, sync: sync, textureOutput: false)
+        guard let outputBuffer else { throw TVCableMetalReferenceError.invalidOutput }
+        let pointer = outputBuffer.contents().bindMemory(to: SIMD3<Float>.self, capacity: rgb.count)
+        return Array(UnsafeBufferPointer(start: pointer, count: rgb.count))
+    }
+
+    func processTexture(_ rgb: [SIMD3<Float>], width: Int, height: Int, settings: TVCableSettings,
+                        frameIndex: Int64, standard: TVStandard, sync: TVCableSyncState) throws -> MTLTexture? {
+        try render(rgb, width: width, height: height, settings: settings, frameIndex: frameIndex,
+            standard: standard, sync: sync, textureOutput: true)
+    }
+
+    private func render(_ rgb: [SIMD3<Float>], width: Int, height: Int,
+                        settings: TVCableSettings, frameIndex: Int64, standard: TVStandard,
+                        sync: TVCableSyncState?, textureOutput: Bool) throws -> MTLTexture? {
         var settings = settings
         settings.normalize()
         let path: UInt32
@@ -96,11 +119,8 @@ public final class TVCableMetalFullColor: @unchecked Sendable {
         case .component: path = 1
         default: throw TVCableMetalReferenceError.invalidOutput
         }
-        guard rgb.count == width * height else {
+        guard width > 0, height > 0, rgb.count == width * height, settings.lines[0].connected else {
             throw TVCableMetalReferenceError.invalidOutput
-        }
-        guard settings.lines[0].connected else {
-            return [SIMD3<Float>](repeating: .zero, count: rgb.count)
         }
         let channels = settings.kind.lineCount
         let length = max(64, Int((standard.activeDuration * standard.sampleRate).rounded()))
@@ -156,60 +176,62 @@ public final class TVCableMetalFullColor: @unchecked Sendable {
             parameters[index].w0 = 1
             parameters[index].w1 = 0
         }
-        let command = queue.makeCommandBuffer()
-        let encoder = command?.makeComputeCommandEncoder()
+        guard let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else {
+            throw TVCableMetalError.commandFailed
+        }
         let threads = min(256, encodePipeline.maxTotalThreadsPerThreadgroup)
 
-        encoder?.setComputePipelineState(encodePipeline)
-        encoder?.setBuffer(inputBuffer, offset: 0, index: 0)
-        encoder?.setBuffer(encodedBuffer, offset: 0, index: 1)
-        encoder?.setBytes(&timing, length: MemoryLayout<TVCableColorTiming>.stride, index: 2)
-        encoder?.dispatchThreads(MTLSize(width: total, height: 1, depth: 1),
+        encoder.setComputePipelineState(encodePipeline)
+        encoder.setBuffer(inputBuffer, offset: 0, index: 0)
+        encoder.setBuffer(encodedBuffer, offset: 0, index: 1)
+        encoder.setBytes(&timing, length: MemoryLayout<TVCableColorTiming>.stride, index: 2)
+        encoder.dispatchThreads(MTLSize(width: total, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
 
-        encoder?.memoryBarrier(scope: .buffers)
-        encoder?.setComputePipelineState(channelPipeline)
-        encoder?.setBuffer(encodedBuffer, offset: 0, index: 0)
-        encoder?.setBuffer(damagedBuffer, offset: 0, index: 1)
+        encoder.memoryBarrier(scope: .buffers)
+        encoder.setComputePipelineState(channelPipeline)
+        encoder.setBuffer(encodedBuffer, offset: 0, index: 0)
+        encoder.setBuffer(damagedBuffer, offset: 0, index: 1)
         parameters.withUnsafeBytes { bytes in
-            encoder?.setBytes(bytes.baseAddress!, length: bytes.count, index: 2)
+            encoder.setBytes(bytes.baseAddress!, length: bytes.count, index: 2)
         }
-        encoder?.setBytes(&timing, length: MemoryLayout<TVCableColorTiming>.stride, index: 3)
-        encoder?.dispatchThreads(MTLSize(width: total, height: 1, depth: 1),
+        encoder.setBytes(&timing, length: MemoryLayout<TVCableColorTiming>.stride, index: 3)
+        encoder.dispatchThreads(MTLSize(width: total, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
 
         if !sources.isEmpty {
-            encoder?.memoryBarrier(scope: .buffers)
-            encoder?.setComputePipelineState(interferencePipeline)
-            encoder?.setBuffer(damagedBuffer, offset: 0, index: 0)
-            encoder?.setBuffer(damagedBuffer, offset: 0, index: 1)
-            encoder?.setBuffer(interferenceBuffer, offset: 0, index: 2)
-            encoder?.setBytes(&sourceCount, length: 4, index: 3)
-            encoder?.setBytes(&timing, length: MemoryLayout<TVCableColorTiming>.stride, index: 4)
-            encoder?.dispatchThreads(MTLSize(width: total, height: 1, depth: 1),
+            encoder.memoryBarrier(scope: .buffers)
+            encoder.setComputePipelineState(interferencePipeline)
+            encoder.setBuffer(damagedBuffer, offset: 0, index: 0)
+            encoder.setBuffer(damagedBuffer, offset: 0, index: 1)
+            encoder.setBuffer(interferenceBuffer, offset: 0, index: 2)
+            encoder.setBytes(&sourceCount, length: 4, index: 3)
+            encoder.setBytes(&timing, length: MemoryLayout<TVCableColorTiming>.stride, index: 4)
+            encoder.dispatchThreads(MTLSize(width: total, height: 1, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
         }
 
-        encoder?.memoryBarrier(scope: .buffers)
-        encoder?.setComputePipelineState(decodePipeline)
-        encoder?.setBuffer(damagedBuffer, offset: 0, index: 0)
-        encoder?.setBuffer(outputBuffer, offset: 0, index: 1)
-        encoder?.setBytes(&timing, length: MemoryLayout<TVCableColorTiming>.stride, index: 2)
-        encoder?.setBytes(&parameters, length: MemoryLayout<TVCableChannelParameters>.stride * channels, index: 3)
-        encoder?.dispatchThreads(MTLSize(width: width * height, height: 1, depth: 1),
+        encoder.memoryBarrier(scope: .buffers)
+        encoder.setComputePipelineState(decodePipeline)
+        encoder.setBuffer(damagedBuffer, offset: 0, index: 0)
+        encoder.setBuffer(outputBuffer, offset: 0, index: 1)
+        encoder.setBytes(&timing, length: MemoryLayout<TVCableColorTiming>.stride, index: 2)
+        encoder.setBytes(&parameters, length: MemoryLayout<TVCableChannelParameters>.stride * channels, index: 3)
+        try raster.bindSync(sync, width: width, height: height, encoder: encoder)
+        encoder.dispatchThreads(MTLSize(width: width * height, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
-        encoder?.endEncoding()
-        command?.commit()
-        command?.waitUntilCompleted()
-        if command?.status == .error { throw TVCableMetalError.commandFailed }
-        let pointer = outputBuffer.contents().bindMemory(to: SIMD3<Float>.self,
-            capacity: width * height)
-        return Array(UnsafeBufferPointer(start: pointer, count: width * height))
+        encoder.endEncoding()
+        let texture = textureOutput ? try raster.encodeTexture(from: outputBuffer, width: width, height: height, command: command) : nil
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else { throw TVCableMetalError.commandFailed }
+        return texture
     }
 
     private static let source = """
     #include <metal_stdlib>
     using namespace metal;
+    \(TVCableMetalRaster.shader)
 
     struct ColorTiming {
         uint width;
@@ -371,10 +393,13 @@ public final class TVCableMetalFullColor: @unchecked Sendable {
                             device float* output [[buffer(1)]],
                             constant ColorTiming& t [[buffer(2)]],
                             constant CableParams* params [[buffer(3)]],
+                            constant uint* offsets [[buffer(4)]],
+                            constant uint2& sync [[buffer(5)]],
                             uint id [[thread_position_in_grid]]) {
         if (id >= t.width * t.height) { return; }
-        uint row = id / t.width;
-        uint x = id % t.width;
+        uint2 source = cableSourcePixel(id, t.width, t.height, offsets, sync);
+        uint row = source.y;
+        uint x = source.x;
         uint samples = t.height * t.length;
         float position = float(x) * float(t.length - 1) / float(max(1u, t.width - 1));
         int center = int(position);

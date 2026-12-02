@@ -88,6 +88,10 @@ struct WorkspaceHeader: View {
             } else {
                 TVStatusText(state: model.tvPreviewState)
             }
+        } else if model.tool == .jpegDamage {
+            JPEGDamageStatus(damage: model.jpegDamage)
+        } else if model.tool == .threeGP {
+            ThreeGPDamageStatus(damage: model.threeGP)
         } else if model.tool == .tape {
             Text("CHF60 · " + L("Real-time tape processing")).font(.caption)
                 .foregroundStyle(EditingTool.tape.logoAccentColor).lineLimit(1)
@@ -108,7 +112,9 @@ struct WorkspaceHeader: View {
             Color.clear.frame(width: Self.actionWidth, height: Self.actionHeight)
         } else {
             Button { model.choose() } label: {
-                Text(model.tool == .tape ? L("Choose Audio…") : model.tool == .tv ? L("Choose Video…") : L("Choose Image…"))
+                Text(model.tool == .tape ? L("Choose Audio…")
+                     : model.tool == .tv || model.tool == .threeGP ? L("Choose Video…")
+                     : L("Choose Image…"))
                     .font(.system(size: 13, weight: .medium))
                     .frame(width: Self.actionWidth, height: Self.actionHeight)
             }

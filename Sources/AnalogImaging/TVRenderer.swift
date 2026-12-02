@@ -11,6 +11,21 @@ public struct TVPreparationProgress: Sendable {
 /// Normalizes arbitrary movie inputs with the user's PATH ffmpeg, then runs
 /// selected frames through CVBS, VSB RF, a terrestrial channel and receiver.
 public actor TVRenderer {
+    /// When the next frame is handed to the pipeline. The two caller rhythms want
+    /// opposite choices and the gain is only visible when the submit point matches
+    /// the rhythm, so the caller states its rhythm instead of the renderer guessing.
+    public enum Schedule: Sendable {
+        /// Submit the next frame once this one's picture is ready. A paced player
+        /// is idle between calls, and that gap is exactly the next transmit and
+        /// front end; the call itself never pays for them.
+        case paced
+        /// Submit the next frame before receiving this one, so its transmit runs
+        /// while this frame is detected. A caller with no gap between calls — an
+        /// offline export, or a buffer refilling after a stall — has nothing to
+        /// hide the transmit in, so overlapping is the only way to shorten a frame.
+        case throughput
+    }
+
     public struct Preview: @unchecked Sendable {
         public let original: CGImage
         public let image: CGImage
@@ -20,7 +35,13 @@ public actor TVRenderer {
         public let decodeSeconds: Double
         public let sourceSeconds: Double
         public let outputSeconds: Double
+        public let cableSeconds: Double
         public let prerollSeconds: Double
+        /// Transmits that provably ran while an earlier frame was still being
+        /// received, cumulative since the pipeline started. A flat count for a
+        /// whole run means the stages never actually overlapped, whatever the
+        /// wall-clock timing says.
+        public let overlappedTransmits: Int
         public let reception: TerrestrialReception
         public var totalSeconds: Double { sourceSeconds + encodeSeconds + decodeSeconds + outputSeconds + prerollSeconds }
     }
@@ -45,10 +66,12 @@ public actor TVRenderer {
     // interactive QoS across the job and its concurrent filter/sample workers.
     // No process-wide priority or system power setting is changed.
     private let frameQueue = DispatchQueue(label: "AnaLine.TV.Frame",qos: .userInteractive)
-    /// Streaming engine. Its transmit stage runs on its own thread at the same QoS
-    /// as this queue, so the frame that follows the one being received is built
-    /// and transmitted during the gap between render calls instead of on the
-    /// call's critical path.
+    /// Streaming engine. Its transmit and front-end stages run on their own
+    /// threads at the same QoS as this queue, so the frame that follows the one
+    /// being received is built, transmitted and tuned while this frame is
+    /// detected. Both stages stay off the caller: measured on this machine, the
+    /// call-thread front end cost more tail latency than the extra hand-off saved,
+    /// in paced and back-to-back playback alike.
     private var pipeline: TVFramePipeline?
     /// The next playback frame, already handed to the pipeline and not yet
     /// received: its source pixels are cached too, so the next call neither reads
@@ -250,17 +273,18 @@ public actor TVRenderer {
 
     public func render(time: Double, channel settings: TerrestrialSettings? = nil,
                        settleAfterSeek: Bool = true, cable: TVCableSettings = .off,
-                       useGPUCable: Bool = false) throws -> Preview {
+                       useGPUCable: Bool = false, schedule: Schedule = .paced) throws -> Preview {
         try Task.checkCancellation()
         let result = try frameQueue.sync { try renderFrame(time: time,channel: settings,
-            settleAfterSeek: settleAfterSeek, cable: cable, useGPUCable: useGPUCable) }
+            settleAfterSeek: settleAfterSeek, cable: cable, useGPUCable: useGPUCable,
+            schedule: schedule) }
         try Task.checkCancellation()
         return result
     }
 
     private func renderFrame(time: Double, channel settings: TerrestrialSettings?,
                              settleAfterSeek: Bool, cable: TVCableSettings,
-                             useGPUCable: Bool) throws -> Preview {
+                             useGPUCable: Bool, schedule: Schedule) throws -> Preview {
         let started = ContinuousClock.now
         try Task.checkCancellation()
         let settings = settings ?? TerrestrialSettings(system: TerrestrialSystem(video: standard))
@@ -280,9 +304,6 @@ public actor TVRenderer {
             // under load the frames then arrive late.
             let fresh = TVFramePipeline(system: TerrestrialSystem(video: standard), seed: settings.seed,
                                         qos: DispatchQoS(qosClass: .userInteractive,relativePriority: 0))
-            // The caller runs the shared front end itself and waits only for the
-            // transmit hand-off: one cross-thread hop per frame instead of two.
-            fresh.frontEndOnCaller = true
             pipeline = fresh
             prepared = nil
         }
@@ -327,6 +348,15 @@ public actor TVRenderer {
                 return (composite,audio)
             })
         }
+        // Back-to-back callers have no gap to hide the next transmit in, so hand
+        // that frame over now and let its transmit run against this frame's
+        // detection. A frame after a discontinuity is not prepared either way: the
+        // stream is dropping or jumping, so it would very likely be discarded and
+        // its read, conversion and transmit wasted on an already-behind producer.
+        if schedule == .throughput, !discontinuity {
+            prepared = prepareLookahead(after: frameIndex,ffmpeg: ffmpeg,normalizedURL: normalizedURL,
+                                        settings: settings)
+        }
         let acquiredAt = ContinuousClock.now
         let decoded = try pipeline.receive()
         simulationSeed = settings.seed
@@ -335,31 +365,35 @@ public actor TVRenderer {
         try Task.checkCancellation()
         let decodedAt = ContinuousClock.now
         let image: CGImage
+        let cableSeconds: Double
         if cable.kind == .off {
+            cableSeconds = 0
             image = try Self.image(decoded.frame)
         } else {
             let cableRGB = cablePixels(decoded.frame.rgb, settings: cable,
                 frameIndex: frameIndex, standard: standard, useGPU: useGPUCable)
+            cableSeconds = Self.seconds(decodedAt.duration(to: .now))
             image = try Self.image(try TVFrame(standard: standard, rgb: cableRGB))
         }
         let finished = ContinuousClock.now
-        // Hand the next playback frame over now, so its construction, transmit and
-        // front end run during the gap before the next call and that call is left
-        // with detection and this image conversion only. A call that just went
-        // through a discontinuity does not: the stream is dropping or jumping
-        // frames, so the prepared frame would very likely be discarded and its
-        // source read, conversion and transmit wasted, slowing a producer that is
-        // already behind.
-        prepared = discontinuity ? nil
-            : prepareLookahead(after: frameIndex,ffmpeg: ffmpeg,normalizedURL: normalizedURL,
-                               settings: settings)
+        // Paced callers hand the next playback frame over here, so its
+        // construction, transmit and front end run during the gap before the next
+        // call and that call is left with detection and this image conversion only.
+        // A call that just went through a discontinuity does not prepare anything.
+        if schedule == .paced {
+            prepared = discontinuity ? nil
+                : prepareLookahead(after: frameIndex,ffmpeg: ffmpeg,normalizedURL: normalizedURL,
+                                   settings: settings)
+        }
         return Preview(original: original, image: image, duration: duration,
             frameIndex: frameIndex, encodeSeconds: Self.seconds(timing.duration),
             decodeSeconds: Self.seconds(acquiredAt.duration(to: decodedAt)),
             sourceSeconds: Self.seconds(started.duration(to: sourceDone)),
             outputSeconds: Self.seconds(decodedAt.duration(to: finished)),
+            cableSeconds: cableSeconds,
             prerollSeconds: discontinuity && !reusedPrepared
-                ? Self.seconds(sourceDone.duration(to: acquiredAt)) : 0, reception: decoded)
+                ? Self.seconds(sourceDone.duration(to: acquiredAt)) : 0,
+            overlappedTransmits: pipeline.overlapped, reception: decoded)
     }
 
     /// Read one frame's pixels from the decoder pipe, restarting it for large or
@@ -384,7 +418,14 @@ public actor TVRenderer {
                 bytes = try reader!.readFrame(byteCount: expectedBytes)
                 nextFrameIndex += 1
             }
-        } catch { endPlayback(); throw error }
+        } catch {
+            // A failed read leaves the pipe at an unknown position, so the reader has
+            // to go. The frame stages do not: they hold the receiver, the cable sync
+            // history and the pipeline, and a speculative read at the end of a clip
+            // must not reset them out from under a frame that is still arriving.
+            reader?.close(); reader = nil
+            throw error
+        }
         return bytes
     }
 
@@ -410,12 +451,16 @@ public actor TVRenderer {
     /// Prepare and submit the frame the playback clock is expected to ask for
     /// next. Anything that fails here — the end of the clip, a cancellation, a
     /// reader error — leaves nothing in flight, so the next call simply acquires
-    /// its frame the ordinary way.
+    /// its frame the ordinary way. The pipeline is asked first: a stage set that
+    /// cannot accept another frame would only waste the source read.
     private func prepareLookahead(after frameIndex: Int64, ffmpeg: URL, normalizedURL: URL,
                                   settings: TerrestrialSettings) -> PreparedFrame? {
-        guard let pipeline else { return nil }
+        guard let pipeline, pipeline.allowsLookahead else { return nil }
         let next = frameIndex+1
-        guard Double(next) <= duration*standard.frameRate else { return nil }
+        // The container's duration rounds up to a whole frame, so "next is within
+        // the duration" still asks the decoder for a frame that does not exist and
+        // pays for a failed read at the end of every clip.
+        guard Double(next) < duration*standard.frameRate-1e-6 else { return nil }
         do {
             let bytes = try readSourceFrame(next,ffmpeg: ffmpeg,normalizedURL: normalizedURL,
                                             expectedBytes: standard.width*standard.height*3)
@@ -479,17 +524,28 @@ public actor TVRenderer {
     private func cablePixels(_ rgb: [SIMD3<Float>], settings: TVCableSettings,
                              frameIndex: Int64, standard: TVStandard,
                              useGPU: Bool) -> [SIMD3<Float>] {
+        // Settings keep their kind through normalization, so this is the same guard
+        // the shared body makes, only in time to avoid building an unused backend.
+        if useGPU, settings.kind != .off, gpuCable == nil { gpuCable = TVCableGPURenderer() }
+        return Self.cablePixels(rgb, settings: settings, frameIndex: frameIndex, standard: standard,
+            useGPU: useGPU, gpu: gpuCable)
+    }
+
+    /// The cable stage without the actor. The offline export runs it on its writer
+    /// task so it overlaps the next frame's simulation instead of waiting for this
+    /// actor; both callers share one body so a preview and an export cannot drift
+    /// into different cable results.
+    private nonisolated static func cablePixels(_ rgb: [SIMD3<Float>], settings: TVCableSettings,
+                                                frameIndex: Int64, standard: TVStandard,
+                                                useGPU: Bool, gpu: TVCableGPURenderer?) -> [SIMD3<Float>] {
         var settings = settings
         settings.normalize()
         guard settings.kind != .off else { return rgb }
-        if useGPU {
-            if gpuCable == nil { gpuCable = TVCableGPURenderer() }
-            if let result = gpuCable?.process(rgb, width: standard.width, height: standard.height,
-                settings: settings, frameIndex: frameIndex, standard: standard) {
-                return result
-            }
+        if useGPU, let result = gpu?.process(rgb, width: standard.width, height: standard.height,
+            settings: settings, frameIndex: frameIndex, standard: standard) {
+            return result
         }
-        gpuCable?.reset()
+        gpu?.reset()
         return TVCableProcessor.apply(rgb, width: standard.width, height: standard.height,
             settings: settings, frameIndex: frameIndex)
     }
@@ -551,23 +607,27 @@ public struct TVExportProgress: Sendable {
 public struct TVVideoDisplayExport: Sendable {
     public enum Format: Sendable { case sdr, hdrPQ }
     public typealias HDRFrameRenderer = @Sendable (CGImage, Double, TVHDRPixelBuffer) async throws -> Void
+    public typealias HDRTextureRenderer = @Sendable (TVCableGPUFrame, Double, TVHDRPixelBuffer) async throws -> Void
     private static let masteringDisplay = "G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,1)"
     public let width: Int
     public let height: Int
     public let format: Format
     let renderFrame: @Sendable (CGImage, Double) async throws -> Data
     let renderHDRFrame: HDRFrameRenderer?
+    let renderHDRTexture: HDRTextureRenderer?
 
     /// Returns packed RGBA8 (SDR) or little-endian RGBA16 (BT.2020 PQ).
     /// A retry starts at time zero so the renderer can reset its history.
     public init(width: Int, height: Int, format: Format,
                 renderHDRFrame: HDRFrameRenderer? = nil,
+                renderHDRTexture: HDRTextureRenderer? = nil,
                 renderFrame: @escaping @Sendable (CGImage, Double) async throws -> Data) {
         self.width = width
         self.height = height
         self.format = format
         self.renderFrame = renderFrame
         self.renderHDRFrame = renderHDRFrame
+        self.renderHDRTexture = renderHDRTexture
     }
 
     var pixelFormat: String { format == .hdrPQ ? "rgba64le" : "rgba" }
@@ -691,61 +751,32 @@ extension TVRenderer {
         defer { try? audio.close() }
         endPlayback()
         let start = ContinuousClock.now
-        var lastUpdate = start
-        for index in 0..<frameCount {
-            try Task.checkCancellation()
-            // Decode RF once, then run the cable exactly once for the exported pixels.
-            let preview = try render(time: Double(index)/standard.frameRate, channel: channel,
-                settleAfterSeek: false, cable: .off, useGPUCable: false)
-            let pixels = cable.kind == .off ? preview.reception.frame.rgb
-                : cablePixels(preview.reception.frame.rgb, settings: cable,
-                    frameIndex: preview.frameIndex, standard: standard, useGPU: useGPUCable)
-            if let display {
-                let image = cable.kind == .off ? preview.image
-                    : try Self.image(Self.rgbBytes(pixels), width: standard.width, height: standard.height)
-                let time = Double(index)/standard.frameRate
-                if let native, let render = display.renderHDRFrame {
-                    do {
-                        let acquisitionDeadline = ContinuousClock.now + .seconds(5)
-                        var buffer = try native.acquireBuffer()
-                        while buffer == nil {
-                            guard ContinuousClock.now < acquisitionDeadline else { throw HardwareEncoderFailed() }
-                            try await Task.sleep(for: .milliseconds(1))
-                            buffer = try native.acquireBuffer()
-                        }
-                        guard let buffer else { throw TVVideoError.invalidFrame }
-                        try await render(image, time, buffer)
-                        try Task.checkCancellation()
-                        let appendDeadline = ContinuousClock.now + .seconds(5)
-                        while try !native.appendIfReady(buffer) {
-                            guard ContinuousClock.now < appendDeadline else { throw HardwareEncoderFailed() }
-                            try await Task.sleep(for: .milliseconds(1))
-                        }
-                    } catch is CancellationError {
-                        throw CancellationError()
-                    } catch {
-                        throw HardwareEncoderFailed()
-                    }
-                } else if let encoder {
-                    let bytes = try await display.renderFrame(image, time)
-                    guard bytes.count == displayByteCount else { throw TVVideoError.invalidFrame }
-                    try Task.checkCancellation()
-                    try encoder.writeFrame(bytes)
-                }
-            } else if let video {
-                try video.write(contentsOf: Self.rgbBytes(pixels))
+        // The receiver chain and the write side share nothing but the finished
+        // preview: `render` keeps every bit of receiver state to itself, and the
+        // writer only touches the frame it was handed. Splitting them across two
+        // tasks hides the cable, display and encoder time behind the next frame's
+        // simulation, which is otherwise the export's whole critical path. The
+        // hand-off is a rendezvous, so the cost is one frame of look-ahead and never
+        // more than two live previews.
+        if useGPUCable, cable.kind != .off, gpuCable == nil { gpuCable = TVCableGPURenderer() }
+        let handoff = TVExportHandoff()
+        let sink = ExportSink(native: native, encoder: encoder, video: video, audio: audio)
+        let gpu = gpuCable
+        let standard = self.standard
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask {
+                try await self.renderExportFrames(into: handoff, frameCount: frameCount,
+                    channel: channel)
             }
-            if withAudio {
-                try preview.reception.audio.withUnsafeBytes { try audio.write(contentsOf: $0) }
+            group.addTask {
+                try await self.writeExportFrames(from: handoff, sink: sink, display: display,
+                    cable: cable, useGPUCable: useGPUCable, gpu: gpu,
+                    frameCount: frameCount, displayByteCount: displayByteCount,
+                    withAudio: withAudio, standard: standard, start: start, progress: progress)
             }
-            let now = ContinuousClock.now
-            if Self.seconds(lastUpdate.duration(to: now)) >= 0.25 || index == frameCount-1 {
-                let elapsed = max(1e-9, Self.seconds(start.duration(to: now)))
-                progress(TVExportProgress(fraction: Double(index+1)/Double(frameCount),
-                    speed: (Double(index+1)/standard.frameRate)/elapsed))
-                lastUpdate = now
-            }
-            await Task.yield()
+            // Propagate the first failure immediately so the group cancels a
+            // sibling parked at the handoff, then joins it before an encoder retry.
+            while let _ = try await group.next() {}
         }
         try video?.close(); try audio.close()
         try Task.checkCancellation()
@@ -786,5 +817,117 @@ extension TVRenderer {
             / max(1e-9, Self.seconds(start.duration(to: .now))))
         progress(result)
         return result
+    }
+
+    /// The export's write side. Only the writer task touches these handles while it
+    /// runs, and the export only after the group has joined it; the box exists purely
+    /// to carry Foundation/AV objects that are not Sendable across that task boundary.
+    private struct ExportSink: @unchecked Sendable {
+        let native: TVHDRMovieWriter?
+        let encoder: TVFFmpegProcess?
+        let video: FileHandle?
+        let audio: FileHandle
+    }
+
+    /// Simulate frames in the order the export will write them. The actor's serial
+    /// frame queue already keeps one simulation at a time; this task is what lets the
+    /// writer run beside it instead of after it.
+    private func renderExportFrames(into handoff: TVExportHandoff, frameCount: Int,
+                                    channel: TerrestrialSettings) async throws {
+        do {
+            for index in 0..<frameCount {
+                try Task.checkCancellation()
+                // Decode RF once, then run the cable exactly once for the exported pixels.
+                let preview = try render(time: Double(index)/standard.frameRate, channel: channel,
+                    settleAfterSeek: false, cable: .off, useGPUCable: false,
+                    schedule: .throughput)
+                try await handoff.send(preview)
+            }
+        } catch {
+            // Wake the writer with the real error instead of making it wait for the
+            // group's cancellation to arrive.
+            handoff.fail(error)
+            throw error
+        }
+        handoff.finish()
+    }
+
+    /// Cable, display, encoder and audio for the frame the renderer just finished.
+    /// Deliberately non-isolated: it has to keep running while the actor is inside
+    /// the next frame's simulation, and it touches no renderer state.
+    private nonisolated func writeExportFrames(from handoff: TVExportHandoff, sink: ExportSink,
+        display: TVVideoDisplayExport?, cable: TVCableSettings, useGPUCable: Bool,
+        gpu: TVCableGPURenderer?, frameCount: Int, displayByteCount: Int?,
+        withAudio: Bool, standard: TVStandard, start: ContinuousClock.Instant,
+        progress: @escaping @Sendable (TVExportProgress) -> Void) async throws {
+        let native = sink.native, encoder = sink.encoder, video = sink.video, audio = sink.audio
+        var lastUpdate = start
+        for index in 0..<frameCount {
+            try Task.checkCancellation()
+            let preview = try await handoff.receive()
+            let received = preview.reception.frame.rgb
+            let cableFrame: TVCableGPUFrame?
+            if native != nil, display?.renderHDRTexture != nil, useGPUCable, cable.kind != .off {
+                cableFrame = try? gpu?.processTexture(received, width: standard.width, height: standard.height,
+                    settings: cable, frameIndex: preview.frameIndex, standard: standard)
+            } else {
+                cableFrame = nil
+            }
+            let pixels = cable.kind == .off || cableFrame != nil ? received
+                : Self.cablePixels(received, settings: cable,
+                    frameIndex: preview.frameIndex, standard: standard, useGPU: useGPUCable, gpu: gpu)
+            if let display {
+                let image = cableFrame != nil ? nil : (cable.kind == .off ? preview.image
+                    : try Self.image(Self.rgbBytes(pixels), width: standard.width, height: standard.height))
+                let time = Double(index)/standard.frameRate
+                if let native, let render = display.renderHDRFrame {
+                    do {
+                        let acquisitionDeadline = ContinuousClock.now + .seconds(5)
+                        var buffer = try native.acquireBuffer()
+                        while buffer == nil {
+                            guard ContinuousClock.now < acquisitionDeadline else { throw HardwareEncoderFailed() }
+                            try await Task.sleep(for: .milliseconds(1))
+                            buffer = try native.acquireBuffer()
+                        }
+                        guard let buffer else { throw TVVideoError.invalidFrame }
+                        if let cableFrame, let renderTexture = display.renderHDRTexture {
+                            try await renderTexture(cableFrame, time, buffer)
+                        } else if let image {
+                            try await render(image, time, buffer)
+                        } else {
+                            throw TVVideoError.invalidFrame
+                        }
+                        try Task.checkCancellation()
+                        let appendDeadline = ContinuousClock.now + .seconds(5)
+                        while try !native.appendIfReady(buffer) {
+                            guard ContinuousClock.now < appendDeadline else { throw HardwareEncoderFailed() }
+                            try await Task.sleep(for: .milliseconds(1))
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        throw HardwareEncoderFailed()
+                    }
+                } else if let encoder, let image {
+                    let bytes = try await display.renderFrame(image, time)
+                    guard bytes.count == displayByteCount else { throw TVVideoError.invalidFrame }
+                    try Task.checkCancellation()
+                    try encoder.writeFrame(bytes)
+                }
+            } else if let video {
+                try video.write(contentsOf: Self.rgbBytes(pixels))
+            }
+            if withAudio {
+                try preview.reception.audio.withUnsafeBytes { try audio.write(contentsOf: $0) }
+            }
+            let now = ContinuousClock.now
+            if Self.seconds(lastUpdate.duration(to: now)) >= 0.25 || index == frameCount-1 {
+                let elapsed = max(1e-9, Self.seconds(start.duration(to: now)))
+                progress(TVExportProgress(fraction: Double(index+1)/Double(frameCount),
+                    speed: (Double(index+1)/standard.frameRate)/elapsed))
+                lastUpdate = now
+            }
+            await Task.yield()
+        }
     }
 }

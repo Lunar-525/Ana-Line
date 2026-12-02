@@ -1,0 +1,15 @@
+{
+  "mode": "3GP Damage",
+  "label": "3GP DAMAGE",
+  "accent": "#F2878B",
+  "accentRGB": [242, 135, 139],
+  "activeButtonForeground": "#000000",
+  "svg": "ana-line-threegp.svg",
+  "letterDetails": {
+    "A": "Stepped pixel counters in both A letters",
+    "E": "One square step in the middle stroke",
+    "ligatures": "Preserve the original A–N and L–I connections"
+  },
+  "separator": "Upright early mobile phone with a displaced screen block",
+  "separatorSlant": 0
+}

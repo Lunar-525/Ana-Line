@@ -1,0 +1,15 @@
+{
+  "mode": "JPEG Damage",
+  "label": "JPEG DAMAGE",
+  "accent": "#7EEB66",
+  "accentRGB": [126, 235, 102],
+  "activeButtonForeground": "#000000",
+  "svg": "ana-line-jpeg.svg",
+  "letterDetails": {
+    "N": "One missing 8-unit square at the upper-right corner",
+    "E": "Matching missing 8-unit square; other strokes remain solid",
+    "ligatures": "Preserve the original A–N and L–I connections"
+  },
+  "separator": "Four upright square blocks; lower-right block displaced by 6 units",
+  "separatorSlant": 0
+}

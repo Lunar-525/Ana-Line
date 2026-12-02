@@ -24,6 +24,8 @@ final class TVPCMQueue: @unchecked Sendable {
     private let readCount: UnsafeMutablePointer<Int64>      // consumer-owned, ring index
     private let consumedCount: UnsafeMutablePointer<Int64>  // consumer-owned, timeline
     private let missingCount: UnsafeMutablePointer<Int64>   // consumer-owned
+    private let underrunCount: UnsafeMutablePointer<Int64>  // consumer-owned
+    private var wasUnderrunning = false                    // consumer-owned
     let capacity: Int
     init(capacity: Int = 48_000) {
         self.capacity = capacity
@@ -33,10 +35,12 @@ final class TVPCMQueue: @unchecked Sendable {
         readCount = .allocate(capacity: 1); readCount.initialize(to: 0)
         consumedCount = .allocate(capacity: 1); consumedCount.initialize(to: 0)
         missingCount = .allocate(capacity: 1); missingCount.initialize(to: 0)
+        underrunCount = .allocate(capacity: 1); underrunCount.initialize(to: 0)
     }
     deinit {
         storage.deallocate(); writeCount.deallocate(); readCount.deallocate()
         consumedCount.deallocate(); missingCount.deallocate()
+        underrunCount.deallocate()
     }
     private var writePosition: Int64 { ring_load_relaxed(writeCount) }
     private var readPosition: Int64 { ring_load_acquire(readCount) }
@@ -77,7 +81,11 @@ final class TVPCMQueue: @unchecked Sendable {
         ring_store_release(readCount,read+Int64(actual))
         ring_store_relaxed(consumedCount,timelinePosition+Int64(count))
         ring_fetch_add_relaxed(missingCount,Int64(count-actual))
+        let underrunning = actual < count
+        if underrunning && !wasUnderrunning { ring_fetch_add_relaxed(underrunCount, 1) }
+        wasUnderrunning = underrunning
     }
+    var underrunEvents: Int64 { ring_load_relaxed(underrunCount) }
     var snapshot: (pending: Int, consumed: Int64, underrun: Int64) {
         let pending = Int(ring_load_acquire(writeCount)-ring_load_acquire(readCount))
         return (pending,ring_load_relaxed(consumedCount),ring_load_relaxed(missingCount))

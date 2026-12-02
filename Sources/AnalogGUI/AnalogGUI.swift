@@ -5,10 +5,12 @@ import AnalogCore
 import AnalogImaging
 import UniformTypeIdentifiers
 
-enum EditingTool: String, CaseIterable { case film = "Film Damage", sstv = "SSTV", tv = "Terrestrial", radio = "Radio", tape = "Tape" }
+enum EditingTool: String, CaseIterable { case film = "Film Damage", sstv = "SSTV", tv = "Terrestrial", radio = "Radio", tape = "Tape", jpegDamage = "JPEG Damage", threeGP = "3GP Damage" }
 
 @MainActor
 final class PreviewModel: ObservableObject {
+    let jpegDamage = JPEGDamageModel()
+    let threeGP = ThreeGPDamageModel()
     let tape = TapeModel()
     let filmLab = FilmLabController()
     @Published var original: NSImage?
@@ -184,11 +186,31 @@ final class PreviewModel: ObservableObject {
     private var tvPlaybackBuffer: TVPlaybackBuffer?
     private var tvLastPlaybackMetrics = TVPlaybackMetrics()
     var tvPlaybackMetrics: TVPlaybackMetrics { tvPlaybackBuffer?.metrics ?? tvLastPlaybackMetrics }
+    private var tvLastAudioUnderruns = (samples: Int64(0), events: Int64(0))
+    private var tvPerformanceFrameDuration: Double?
+
+    var tvPerformanceSnapshot: TVPerformanceSnapshot {
+        let active = tvPlaybackBuffer?.diagnostics
+        let audio = tvAudio.pcmQueue
+        let pcm = audio.snapshot
+        return TVPerformanceSnapshot(
+            playing: tvPlaying, frameDuration: tvPerformanceFrameDuration ?? tvStandard.frameDuration,
+            metrics: active?.metrics ?? tvLastPlaybackMetrics, queuedFrames: active?.queued ?? 0,
+            bufferCapacity: tvPlaybackBuffer?.capacity ?? tvPreferences.bufferFrames,
+            audioPending: active == nil ? 0 : max(0, pcm.pending),
+            underrunSamples: active == nil ? tvLastAudioUnderruns.samples : pcm.underrun,
+            underrunEvents: active == nil ? tvLastAudioUnderruns.events : audio.underrunEvents
+        )
+    }
     // Test harness can suspend production without changing any RF/DSP output.
     var tvPlaybackRenderHook: (@Sendable (Int64) async throws -> Void)?
     private var tvPlaybackRun = 0
     private var tvResumeAfterScrub = false
     @Published var tool: EditingTool = .film { didSet {
+        if oldValue == .jpegDamage { jpegDamage.deactivate() }
+        if tool == .jpegDamage { jpegDamage.activate() }
+        if oldValue == .threeGP { threeGP.deactivate() }
+        if tool == .threeGP { threeGP.activate() }
         if oldValue == .film { filmLab.pause() }
         if oldValue == .tape { tape.pause() }
         pauseTVPlayback()
@@ -223,8 +245,13 @@ final class PreviewModel: ObservableObject {
     private var microphoneRequest = 0
     @Published private var stillStatus = L("Loading Bliss…")
     var status: String {
-        get { tool == .tv ? tvPreviewState.status : stillStatus }
-        set { if tool == .tv { tvPreviewState.status = newValue } else { stillStatus = newValue } }
+        get { tool == .threeGP ? threeGP.status : tool == .jpegDamage ? jpegDamage.status : tool == .tv ? tvPreviewState.status : stillStatus }
+        set {
+            if tool == .threeGP { threeGP.status = newValue }
+            else if tool == .jpegDamage { jpegDamage.status = newValue }
+            else if tool == .tv { tvPreviewState.status = newValue }
+            else { stillStatus = newValue }
+        }
     }
     let tvControlState = TVControlState()
     @Published var busy = false { didSet {
@@ -279,7 +306,7 @@ final class PreviewModel: ObservableObject {
     }
     func updateSelection(immediate: Bool = false) {
         guard !restoringSession else { return }
-        if tool == .radio || tool == .tape { rendering = false; return }
+        if tool == .radio || tool == .tape || tool == .jpegDamage || tool == .threeGP { rendering = false; return }
         request += 1
         if tool == .tv {
             guard !busy, !tvPlaying else { return }
@@ -364,7 +391,7 @@ final class PreviewModel: ObservableObject {
         if tool == .tape { tape.choose(); return }
         let panel = NSOpenPanel()
         // FFmpeg supports containers which macOS may not classify as UTType.movie.
-        if tool != .tv { panel.allowedContentTypes = [.image] }
+        if tool != .tv && tool != .threeGP { panel.allowedContentTypes = [.image] }
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url { load(url) }
     }
@@ -539,6 +566,9 @@ final class PreviewModel: ObservableObject {
             result.decodeSeconds * 1000,L("Frame total"),(result.totalSeconds-result.prerollSeconds)*1000)
         if tvPlaying {
             status += String(format: " · %@ %.0f ms",L("Peak"),tvPlaybackMetrics.maximumProductionSeconds*1000)
+            if tvPlaybackMetrics.overlappedTransmits > 0 {
+                status += String(format: " · %@ %d",L("Overlap"),tvPlaybackMetrics.overlappedTransmits)
+            }
         }
     }
 
@@ -555,6 +585,8 @@ final class PreviewModel: ObservableObject {
         tvPlaybackRun += 1
         let run = tvPlaybackRun
         tvLastPlaybackMetrics = TVPlaybackMetrics()
+        tvLastAudioUnderruns = (0, 0)
+        tvPerformanceFrameDuration = standard.frameDuration
         tvPreviewState.droppedFrames = 0; tvPreviewState.playbackRate = 1
         tvTelemetryBucket = nil
         tvPlaybackActivity = ProcessInfo.processInfo.beginActivity(
@@ -592,9 +624,15 @@ final class PreviewModel: ObservableObject {
                             }
                             let productionStart = ContinuousClock.now
                             try await hook?(Int64((time*standard.frameRate).rounded()))
+                            // A producer that is behind has no gap between calls
+                            // to hide the next transmit in, so it packs the frame
+                            // chain instead; one that is comfortably ahead lets the
+                            // gap do that work and keeps the call short.
+                            let schedule: TVRenderer.Schedule =
+                                !outputStarted || buffer.queuedFrames < max(1,capacity/2) ? .throughput : .paced
                             let result = try await renderer.render(time: time, channel: buffer.settings,
                                 settleAfterSeek: !outputStarted, cable: buffer.cable,
-                                useGPUCable: buffer.useGPUCable)
+                                useGPUCable: buffer.useGPUCable, schedule: schedule)
                             try Task.checkCancellation()
                             let pcm = result.reception.audio.isEmpty
                                 ? [Float](repeating: 0,count: TVSoundClock.count(frame: result.frameIndex,standard: standard))
@@ -607,7 +645,7 @@ final class PreviewModel: ObservableObject {
                             if recentCosts.count > 8 { recentCosts.removeFirst() }
                             if outputStarted {
                                 buffer.produced(seconds: wallCost,frameDuration: standard.frameDuration,
-                                    preview: result)
+                                    preview: result, schedule: schedule)
                             }
                             exhausted = time >= lastTime
                             time = min(lastTime,Double(result.frameIndex+1)/standard.frameRate)
@@ -640,7 +678,7 @@ final class PreviewModel: ObservableObject {
             }
             if run == tvPlaybackRun {
                 tvPresentationTask?.cancel(); tvPresentationTask = nil
-                tvLastPlaybackMetrics = tvPlaybackMetrics; tvPlaybackBuffer = nil
+                saveTVPlaybackMetrics()
                 tvAudio.stop(); tvPlaying = false; rendering = false; tvPlaybackTask = nil
                 endTVPlaybackActivity()
                 await tvRenderer.endPlayback()
@@ -669,7 +707,7 @@ final class PreviewModel: ObservableObject {
         if let visible = buffer.visible(at: startTime+audioTime) { presentTVPreview(visible) }
         let currentFrame = floor(min(tvDuration,startTime+audioTime)*tvStandard.frameRate+1e-7)
         if floor(tvTime*tvStandard.frameRate+1e-7) != currentFrame { tvTime = currentFrame/tvStandard.frameRate }
-        let drops = buffer.metrics.skippedFrames
+        let drops = buffer.skippedFrames
         if tvPreviewState.droppedFrames != drops { tvPreviewState.droppedFrames = drops }
         if tvPreviewState.playbackRate != tvAudio.rate { tvPreviewState.playbackRate = tvAudio.rate }
     }
@@ -678,10 +716,17 @@ final class PreviewModel: ObservableObject {
         let wasPlaying = tvPlaying
         tvPlaybackRun += 1; tvPlaybackTask?.cancel(); tvPlaybackTask = nil
         tvPresentationTask?.cancel(); tvPresentationTask = nil
-        tvLastPlaybackMetrics = tvPlaybackMetrics; tvPlaybackBuffer = nil
+        saveTVPlaybackMetrics()
         tvAudio.stop(); tvPlaying = false
         endTVPlaybackActivity()
         if wasPlaying { rendering = false }
+    }
+
+    private func saveTVPlaybackMetrics() {
+        guard let buffer = tvPlaybackBuffer else { return }
+        tvLastPlaybackMetrics = buffer.metrics
+        tvLastAudioUnderruns = (tvAudio.underrunSamples, tvAudio.pcmQueue.underrunEvents)
+        tvPlaybackBuffer = nil
     }
 
     private func endTVPlaybackActivity() {
@@ -715,9 +760,10 @@ final class PreviewModel: ObservableObject {
     func pasteImage() {
         guard !busy else { return }
         let board = NSPasteboard.general
+        let types: [UTType] = (tool == .tv || tool == .threeGP) ? [.movie, .image] : [.image]
         if let url = board.readObjects(forClasses: [NSURL.self], options: [
             .urlReadingFileURLsOnly: true,
-            .urlReadingContentsConformToTypes: [UTType.image.identifier]
+            .urlReadingContentsConformToTypes: types.map(\.identifier)
         ])?.first as? URL {
             load(url)
             return
@@ -774,7 +820,25 @@ final class PreviewModel: ObservableObject {
         guard !busy else { return }
         if url.pathExtension.lowercased() == "analine" { openSession(url); return }
         pauseTVPlayback(); tvResumeAfterScrub = false
-        let isVideo = tool == .tv || UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true
+        let isVideo = tool == .tv || tool == .threeGP || UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true
+        if tool == .threeGP {
+            guard isVideo else {
+                status = L("3GP Damage needs a video")
+                NSSound.beep()
+                return
+            }
+            busy = true
+            status = L("Reading video…")
+            Task {
+                defer {
+                    busy = false
+                    if removeAfterRead { try? FileManager.default.removeItem(at: url) }
+                }
+                do { try await threeGP.load(url, name: name ?? url.lastPathComponent, copySource: removeAfterRead) }
+                catch { status = L("Could not read video:") + " " + error.localizedDescription }
+            }
+            return
+        }
         if isVideo && tool != .tv { tool = .tv }
         stopTransmission()
         request += 1; renderTask?.cancel(); renderTask = nil; renderRun += 1; rendering = false
@@ -803,6 +867,7 @@ final class PreviewModel: ObservableObject {
                 let prepared = try await sstvRenderer.render(bypass)
                 sstvOriginal = NSImage(cgImage: prepared.original,size: NSSize(width: prepared.original.width,height: prepared.original.height))
                 guard let image = NSImage(data: result.original) else { throw CocoaError(.fileReadCorruptFile) }
+                jpegDamage.useSharedSource(image, name: name ?? url.lastPathComponent)
                 filmLab.loaded(url)
                 settings.laboratory = filmLab.session
                 original = image; processed = tool == .sstv ? sstvOriginal : image; renderedPreset = nil
@@ -1069,6 +1134,10 @@ struct ContentView: View {
                         }
                     }.padding(.bottom,8).padding(.horizontal,6)
                 }.padding(.horizontal,-6)
+            } else if model.tool == .jpegDamage {
+                JPEGDamageView(damage: model.jpegDamage, busy: model.busy, paste: model.pasteImage, drop: model.dropImages)
+            } else if model.tool == .threeGP {
+                ThreeGPDamageView(damage: model.threeGP, busy: model.busy, paste: model.pasteImage, drop: model.dropImages)
             } else if model.tool == .radio {
                 RadioView()
             } else if model.tool == .tape {
@@ -1160,6 +1229,10 @@ struct AnaLineApp: App {
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
+        Window(L("Performance"), id: "tv-performance") {
+            TVPerformanceView(model: model)
+        }
+        .defaultSize(width: 720, height: 710)
         Settings {
             AnaLineSettingsView(languageStore: languageStore)
         }

@@ -28,6 +28,7 @@ private struct TVCableCVBSTiming {
 
 public final class TVCableMetalFullCVBS: @unchecked Sendable {
     private let device: MTLDevice
+    private let raster: TVCableMetalRaster
     private let queue: MTLCommandQueue
     private let encodePipeline: MTLComputePipelineState
     private let channelPipeline: MTLComputePipelineState
@@ -50,6 +51,7 @@ public final class TVCableMetalFullCVBS: @unchecked Sendable {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue(),
               let library = try? device.makeLibrary(source: Self.source, options: nil),
+              let raster = TVCableMetalRaster(device: device, library: library),
               let encode = library.makeFunction(name: "cableEncode"),
               let channel = library.makeFunction(name: "cableChannelFull"),
               let prefilter = library.makeFunction(name: "cablePrefilter"),
@@ -63,6 +65,7 @@ public final class TVCableMetalFullCVBS: @unchecked Sendable {
             return nil
         }
         self.device = device
+        self.raster = raster
         self.queue = queue
         self.encodePipeline = encodePipeline
         self.channelPipeline = channelPipeline
@@ -91,12 +94,28 @@ public final class TVCableMetalFullCVBS: @unchecked Sendable {
 
     public func process(_ rgb: [SIMD3<Float>], width: Int, height: Int,
                         settings: TVCableSettings, frameIndex: Int64,
-                        standard: TVStandard) throws -> [SIMD3<Float>] {
+                        standard: TVStandard, sync: TVCableSyncState? = nil) throws -> [SIMD3<Float>] {
+        _ = try render(rgb, width: width, height: height, settings: settings, frameIndex: frameIndex,
+            standard: standard, sync: sync, textureOutput: false)
+        guard let outputBuffer else { throw TVCableMetalReferenceError.invalidOutput }
+        let pointer = outputBuffer.contents().bindMemory(to: SIMD3<Float>.self, capacity: rgb.count)
+        return Array(UnsafeBufferPointer(start: pointer, count: rgb.count))
+    }
+
+    func processTexture(_ rgb: [SIMD3<Float>], width: Int, height: Int, settings: TVCableSettings,
+                        frameIndex: Int64, standard: TVStandard, sync: TVCableSyncState) throws -> MTLTexture? {
+        try render(rgb, width: width, height: height, settings: settings, frameIndex: frameIndex,
+            standard: standard, sync: sync, textureOutput: true)
+    }
+
+    private func render(_ rgb: [SIMD3<Float>], width: Int, height: Int,
+                        settings: TVCableSettings, frameIndex: Int64, standard: TVStandard,
+                        sync: TVCableSyncState?, textureOutput: Bool) throws -> MTLTexture? {
         var settings = settings
         settings.normalize()
         guard settings.kind == .av || settings.kind == .bnc,
               settings.lines[0].connected,
-              rgb.count == width * height else {
+              width > 0, height > 0, rgb.count == width * height else {
             throw TVCableMetalReferenceError.invalidOutput
         }
         let length = max(64, Int((standard.activeDuration * standard.sampleRate).rounded()))
@@ -143,62 +162,62 @@ public final class TVCableMetalFullCVBS: @unchecked Sendable {
             }
         }
         var sourceCount = UInt32(sources.count)
-        let command = queue.makeCommandBuffer()
-        let encoder = command?.makeComputeCommandEncoder()
+        guard let command = queue.makeCommandBuffer(), let encoder = command.makeComputeCommandEncoder() else {
+            throw TVCableMetalError.commandFailed
+        }
         let threads = min(256, encodePipeline.maxTotalThreadsPerThreadgroup)
 
-        encoder?.setComputePipelineState(encodePipeline)
-        encoder?.setBuffer(inputBuffer, offset: 0, index: 0)
-        encoder?.setBuffer(compositeBuffer, offset: 0, index: 1)
-        encoder?.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 2)
-        encoder?.dispatchThreads(MTLSize(width: samples, height: 1, depth: 1),
+        encoder.setComputePipelineState(encodePipeline)
+        encoder.setBuffer(inputBuffer, offset: 0, index: 0)
+        encoder.setBuffer(compositeBuffer, offset: 0, index: 1)
+        encoder.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 2)
+        encoder.dispatchThreads(MTLSize(width: samples, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
 
-        encoder?.memoryBarrier(scope: .buffers)
-        encoder?.setComputePipelineState(prefilterPipeline)
-        encoder?.setBuffer(compositeBuffer, offset: 0, index: 0)
-        encoder?.setBuffer(prefilterBuffer, offset: 0, index: 1)
-        encoder?.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 2)
-        encoder?.dispatchThreads(MTLSize(width: samples, height: 1, depth: 1),
+        encoder.memoryBarrier(scope: .buffers)
+        encoder.setComputePipelineState(prefilterPipeline)
+        encoder.setBuffer(compositeBuffer, offset: 0, index: 0)
+        encoder.setBuffer(prefilterBuffer, offset: 0, index: 1)
+        encoder.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 2)
+        encoder.dispatchThreads(MTLSize(width: samples, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
 
-        encoder?.memoryBarrier(scope: .buffers)
-        encoder?.setComputePipelineState(channelPipeline)
-        encoder?.setBuffer(prefilterBuffer, offset: 0, index: 0)
-        encoder?.setBuffer(channelBuffer, offset: 0, index: 1)
-        encoder?.setBytes(&parameters, length: MemoryLayout<TVCableChannelParameters>.stride, index: 2)
-        encoder?.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 3)
-        encoder?.dispatchThreads(MTLSize(width: samples, height: 1, depth: 1),
+        encoder.memoryBarrier(scope: .buffers)
+        encoder.setComputePipelineState(channelPipeline)
+        encoder.setBuffer(prefilterBuffer, offset: 0, index: 0)
+        encoder.setBuffer(channelBuffer, offset: 0, index: 1)
+        encoder.setBytes(&parameters, length: MemoryLayout<TVCableChannelParameters>.stride, index: 2)
+        encoder.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 3)
+        encoder.dispatchThreads(MTLSize(width: samples, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
 
         if !sources.isEmpty {
-            encoder?.memoryBarrier(scope: .buffers)
-            encoder?.setComputePipelineState(interferencePipeline)
-            encoder?.setBuffer(channelBuffer, offset: 0, index: 0)
-            encoder?.setBuffer(channelBuffer, offset: 0, index: 1)
-            encoder?.setBuffer(interferenceBuffer, offset: 0, index: 2)
-            encoder?.setBytes(&sourceCount, length: 4, index: 3)
-            encoder?.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 4)
-            encoder?.dispatchThreads(MTLSize(width: samples, height: 1, depth: 1),
+            encoder.memoryBarrier(scope: .buffers)
+            encoder.setComputePipelineState(interferencePipeline)
+            encoder.setBuffer(channelBuffer, offset: 0, index: 0)
+            encoder.setBuffer(channelBuffer, offset: 0, index: 1)
+            encoder.setBuffer(interferenceBuffer, offset: 0, index: 2)
+            encoder.setBytes(&sourceCount, length: 4, index: 3)
+            encoder.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 4)
+            encoder.dispatchThreads(MTLSize(width: samples, height: 1, depth: 1),
                 threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
         }
 
-        encoder?.memoryBarrier(scope: .buffers)
-        encoder?.setComputePipelineState(decodePipeline)
-        encoder?.setBuffer(channelBuffer, offset: 0, index: 0)
-        encoder?.setBuffer(outputBuffer, offset: 0, index: 1)
-        encoder?.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 2)
-        encoder?.setBytes(&parameters, length: MemoryLayout<TVCableChannelParameters>.stride, index: 3)
-        encoder?.dispatchThreads(MTLSize(width: width * height, height: 1, depth: 1),
+        encoder.memoryBarrier(scope: .buffers)
+        encoder.setComputePipelineState(decodePipeline)
+        encoder.setBuffer(channelBuffer, offset: 0, index: 0)
+        encoder.setBuffer(outputBuffer, offset: 0, index: 1)
+        encoder.setBytes(&timing, length: MemoryLayout<TVCableCVBSTiming>.stride, index: 2)
+        encoder.setBytes(&parameters, length: MemoryLayout<TVCableChannelParameters>.stride, index: 3)
+        try raster.bindSync(sync, width: width, height: height, encoder: encoder)
+        encoder.dispatchThreads(MTLSize(width: width * height, height: 1, depth: 1),
             threadsPerThreadgroup: MTLSize(width: threads, height: 1, depth: 1))
-        encoder?.endEncoding()
-        command?.commit()
-        command?.waitUntilCompleted()
-        if command?.status == .error { throw TVCableMetalError.commandFailed }
-        let pointer = outputBuffer.contents().bindMemory(to: SIMD3<Float>.self,
-            capacity: width * height)
-        let raw = Array(UnsafeBufferPointer(start: pointer, count: width * height))
-        return TVCableEdgeGuard.apply(raw, width: width, height: height)
+        encoder.endEncoding()
+        let texture = textureOutput ? try raster.encodeTexture(from: outputBuffer, width: width, height: height, command: command) : nil
+        command.commit()
+        command.waitUntilCompleted()
+        guard command.status == .completed else { throw TVCableMetalError.commandFailed }
+        return texture
     }
 
 
@@ -244,6 +263,7 @@ public final class TVCableMetalFullCVBS: @unchecked Sendable {
     private static let source = """
     #include <metal_stdlib>
     using namespace metal;
+    \(TVCableMetalRaster.shader)
 
     struct CableTiming {
         uint width;
@@ -413,11 +433,15 @@ public final class TVCableMetalFullCVBS: @unchecked Sendable {
                             device float* output [[buffer(1)]],
                             constant CableTiming& timing [[buffer(2)]],
                             constant CableParams& p [[buffer(3)]],
+                            constant uint* offsets [[buffer(4)]],
+                            constant uint2& sync [[buffer(5)]],
                             uint id [[thread_position_in_grid]]) {
         uint width = timing.width, height = timing.height, length = timing.length;
         if (id >= width * height) { return; }
-        uint row = id / width;
-        uint x = id % width;
+        uint2 source = cableSourcePixel(id, width, height, offsets, sync);
+        uint row = source.y;
+        // Apply the FIR edge guard before moving the decoded line.
+        uint x = width > 4u ? clamp(source.x, 2u, width - 3u) : source.x;
         float position = float(x) * float(length - 1) / float(max(1u, width - 1));
         int center = int(position);
         int base = int(row * length);

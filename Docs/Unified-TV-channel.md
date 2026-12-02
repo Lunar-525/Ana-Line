@@ -156,6 +156,8 @@ flowchart TD
 
 需要增加共同前端输出／遥测：滤波后 IQ、使用的增益、过载状态、实际通带与分阶段耗时。
 
+实现补充（2026-11）：跨帧反馈现在按用途收窄。增益只被前端那一趟消费，发射链不读它，所以第 N+1 帧可以照常编码、调制、传播，只有前端那一趟等第 N 帧检测出增益（`TVFramePipeline.GainGate`）。提交时写入的 `gainDB` 只是占位，前端运行前会用实际值覆盖，检测时以 `TVFrontEndOutput.gainDB` 为准。这样 AGC 场景不再退化成顺序执行，逐帧增益序列与顺序引擎一致，由 `TVFramePipelineOverlapTests` 逐位校验。
+
 ## 7. 图像载波恢复与共同检波
 
 现有：`TerrestrialReceiver` 中的 AFC、`carrierPhase`／PLL、`demod` 生成。

@@ -6,7 +6,7 @@ import re
 import xml.etree.ElementTree as ET
 
 root = Path(__file__).resolve().parent
-colors = {'master': '#d5ed79', 'film': '#efaa71', 'sstv': '#8ddcdb', 'tv': '#ead477', 'radio': '#b8a1f2', 'tape': '#82a8f5'}
+colors = {'master': '#d5ed79', 'film': '#efaa71', 'sstv': '#8ddcdb', 'tv': '#ead477', 'radio': '#b8a1f2', 'tape': '#82a8f5', 'jpeg': '#7eeb66', 'threegp': '#f2878b'}
 # Only two ligatures: the first A grows into N; L shares its foot with I.
 # Joins are part of the outlines and use the same 18-unit stroke as the letters.
 base_a = 'M0 80 23 0H47L70 80H50L46 62H23L19 80ZM27 46H42L35 18Z'
@@ -36,6 +36,23 @@ tape_contours = [
 signals['tape'] = ''.join('M' + 'L'.join(
     f'{x + math.tan(math.radians(13)) * (y - 40):.4f} {y}' for x, y in contour) + 'Z'
     for contour in tape_contours)
+# A square block grid with the lower-right tile displaced, kept upright.
+jpeg_tiles = [(0, 16), (24, 16), (0, 40), (30, 46)]
+signals['jpeg'] = ''.join('M' + 'L'.join(
+    f'{px + math.tan(math.radians(13)) * (py - 40):.4f} {py}'
+    for px, py in [(x, y), (x + 18, y), (x + 18, y + 18), (x, y + 18)]) + 'Z'
+    for x, y in jpeg_tiles)
+# Upright feature-phone silhouette, with a displaced screen block and reversed
+# screen/keypad counters. Broad edges remain visible at toolbar scale.
+threegp_contours = [
+    [(10, 12), (34, 12), (40, 18), (40, 36), (50, 36), (50, 48),
+     (40, 48), (40, 62), (34, 68), (10, 68), (4, 62), (4, 18)],
+    [(12, 24), (12, 44), (24, 44), (24, 34), (32, 34), (32, 24)],
+    [(17, 54), (17, 60), (27, 60), (27, 54)],
+]
+signals['threegp'] = ''.join('M' + 'L'.join(
+    f'{x + math.tan(math.radians(13)) * (y - 40):.4f} {y}' for x, y in contour) + 'Z'
+    for contour in threegp_contours)
 def make_svg(mode):
     a, first_a, n, e = base_a, joined_a, base_n, base_e
     l = 'M0 0H20V62H91V80H0Z'
@@ -65,6 +82,16 @@ def make_svg(mode):
         # A single broad mitered bend suggests tape turning around a guide.
         # Keep N, I and E solid so the right-hand word remains quiet.
         l = 'M0 0H20V50L32 62H91V80H18L0 62Z'
+    elif mode == 'jpeg':
+        # Repeat one missing 8-unit corner instead of adding many glitch details.
+        n = 'M0 80V0H20L48 48V0H58V8H66V80H46L18 32V80Z'
+        e = 'M0 0H52V8H60V17H20V31H54V48H20V63H60V80H0Z'
+    elif mode == 'threegp':
+        # Pixel-stepped A counters and one block step in E suggest low-res video.
+        counter = 'M27 46H43V38H39V30H35V22H31V38H27Z'
+        a = base_a.split('ZM')[0] + 'Z' + counter
+        first_a = joined_a.split('ZM')[0] + 'Z' + counter
+        e = 'M0 0H60V17H20V31H46V39H54V48H20V63H60V80H0Z'
     groups = [
         [(25, first_a), (104, n)],
         [(179, a)],
@@ -73,13 +100,13 @@ def make_svg(mode):
         [(498, e)],
     ]
     letters = ''.join('<g class="letter-motion">' + ''.join(f'<path transform="translate({x} 0)" fill-rule="evenodd" d="{d}"/>' for x,d in group) + '</g>' for group in groups)
-    signal_rule = ' fill-rule="evenodd"' if mode in ('tv', 'tape') else ''
+    signal_rule = ' fill-rule="evenodd"' if mode in ('tv', 'tape', 'threegp') else ''
     return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 605 132" role="img" aria-label="Ana-Line · {mode} · ligature wordmark"><title>Ana-Line — 粗笔画连字</title><g fill="currentColor" transform="translate(27 24) skewX(-13)">{letters}<g class="connections"/><g class="signal-motion"><path transform="translate(258 0)" fill="{colors[mode]}"{signal_rule} d="{signals[mode]}"/></g></g></svg>'''
 marks = {mode: make_svg(mode) for mode in colors}
 for mode, svg in marks.items():
     ET.fromstring(svg)
     (root / f'ana-line-{mode}.svg').write_text(svg)
-for mode in ('film', 'tv', 'radio', 'tape'):
+for mode in ('film', 'tv', 'radio', 'tape', 'jpeg', 'threegp'):
     preview = marks[mode].replace('<g fill="currentColor"',
         '<rect width="605" height="132" fill="#171a18"/><g color="#f1eee4" fill="currentColor"', 1)
     (root / f'ana-line-{mode}-preview.svg').write_text(preview)
@@ -91,6 +118,10 @@ if 'data-mode="radio"' not in s:
     s = s.replace('>地面模拟无线电视</button>', '>地面模拟无线电视</button><button data-mode="radio" aria-pressed="false">RADIO · AM / FM</button>')
 if 'data-mode="tape"' not in s:
     s = s.replace('>RADIO · AM / FM</button>', '>RADIO · AM / FM</button><button data-mode="tape" aria-pressed="false">TAPE</button>')
+if 'data-mode="jpeg"' not in s:
+    s = s.replace('>TAPE</button>', '>TAPE</button><button data-mode="jpeg" aria-pressed="false">JPEG Damage</button>')
+if 'data-mode="threegp"' not in s:
+    s = s.replace('>JPEG Damage</button>', '>JPEG Damage</button><button data-mode="threegp" aria-pressed="false">3GP Damage</button>')
 s = re.sub(r'const marks=.*?;\nconst config=', 'const marks=' + json.dumps(marks, ensure_ascii=False) + ';\nconst config=', s, flags=re.S)
 s = re.sub(r'<span>(?:CONCEPT|CONNECTED|LIGATURE).*?</span></header>', '<span>LIGATURE · C</span></header>', s)
 s = re.sub(r'<h1>.*?</h1>', '<h1>两处连笔，笔画同重。</h1>', s)
@@ -101,6 +132,8 @@ config = {
     'tv': [colors['tv'], 'TERRESTRIAL ANALOG TELEVISION', 'AL / AIR', '两个 N 像电视画面失去行同步一样横向断开，下半部分向右偏移；E 的中横向右探出，呼应错行与重影。保留 A 的 CRT 弧面内孔，以及中间的八木天线。'],
     'radio': [colors['radio'], 'BROADCAST RADIO / AM · FM', 'AL / RADIO', '中间波形摆正并加粗，只保留两次宽折返，使视觉重量接近其他模式。I 和 E 恢复完整笔画，N 仅保留一处肩部切角；两处粗连笔与电子紫 #B8A1F2 保持一致。'],
     'tape': [colors['tape'], 'MAGNETIC TAPE / RECORD · PLAY', 'AL / TAPE', '中间是一枚摆正的双卷轴符号，采用切角轮廓与粗实笔画，底部带有简化的走带路径。L 的转角像磁带经过导轮后的折向，其余字母保持干净。主色选磁带蓝 #82A8F5，与 SSTV 的青色、RADIO 的紫色区分。'],
+    'jpeg': [colors['jpeg'], 'JPEG DAMAGE / BLOCK · SHIFT', 'AL / JPEG', '图都绿了。中间四块方格中，右下角的一块偏离网格，呼应压缩块错位。两个 N 和 E 的右上角各缺一块 8 单位方角，保留粗字干与原有连笔。主色选故障绿 #7EEB66，比默认品牌绿更鲜亮、更偏纯绿。'],
+    'threegp': [colors['threegp'], '3GP DAMAGE / LOW RES · FRAME SHIFT', 'AL / 3GP', '中间是一枚摆正的早期手机轮廓，屏幕中的方块侵入边框并向右错出，呼应低清手机视频的压缩与画面错位。A 的内孔变成像素台阶，E 的中横只留一处方块折口，其他笔画保持完整。主色为珊瑚红 #F2878B，与 JPEG 故障绿和 Film 杏色区分。'],
 }
 s = re.sub(r'const config=.*?;let activeMode=', 'const config=' + json.dumps(config, ensure_ascii=False) + ';let activeMode=', s, flags=re.S)
 start = s.index("let activeMode='master'")

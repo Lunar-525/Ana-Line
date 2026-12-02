@@ -463,10 +463,10 @@ struct TVCRTDisplay: NSViewRepresentable {
             movieTarget = try makeOffscreenTarget(width: width, height: height)
         }
 
-        private func movieCommand(_ image: CGImage, target: MTLTexture, peak: Double, time: Double, hdr: Bool) throws -> MTLCommandBuffer {
+        private func movieCommand(source: MTLTexture, target: MTLTexture, peak: Double, time: Double, hdr: Bool) throws -> MTLCommandBuffer {
             if time == 0 { resetHistory() }
             guard let command = queue?.makeCommandBuffer() else { throw TVStillExportError.rendering }
-            try encodeOffscreen(command: command, source: sourceTexture(for: image),
+            try encodeOffscreen(command: command, source: source,
                 target: target, peak: peak, time: time, hdrMovie: hdr)
             return command
         }
@@ -480,7 +480,7 @@ struct TVCRTDisplay: NSViewRepresentable {
             if moviePacking == nil, let function = library?.makeFunction(name: "crtPackMovie") {
                 moviePacking = try await device.makeComputePipelineState(function: function)
             }
-            let command = try movieCommand(image, target: target, peak: peak, time: time, hdr: hdr)
+            let command = try movieCommand(source: sourceTexture(for: image), target: target, peak: peak, time: time, hdr: hdr)
             guard let packing = moviePacking, let bytes = movieBytes,
                   let encoder = command.makeComputeCommandEncoder() else { throw TVStillExportError.rendering }
             var usePQ: UInt32 = hdr ? 1 : 0
@@ -497,6 +497,14 @@ struct TVCRTDisplay: NSViewRepresentable {
         }
 
         func renderHDRMovieFrame(_ image: CGImage, into output: TVHDRPixelBuffer, peak: Double, time: Double) async throws {
+            try await renderHDRMovieFrame(source: sourceTexture(for: image), into: output, peak: peak, time: time)
+        }
+
+        func renderHDRMovieFrame(_ frame: TVCableGPUFrame, into output: TVHDRPixelBuffer, peak: Double, time: Double) async throws {
+            try await renderHDRMovieFrame(source: frame.texture, into: output, peak: peak, time: time)
+        }
+
+        private func renderHDRMovieFrame(source: MTLTexture, into output: TVHDRPixelBuffer, peak: Double, time: Double) async throws {
             try Task.checkCancellation()
             guard let target = movieTarget, let device else { throw TVStillExportError.rendering }
             if hdrTextureCache == nil {
@@ -518,7 +526,7 @@ struct TVCRTDisplay: NSViewRepresentable {
             let luma = try mapPlane(0, format: .r16Unorm)
             let chroma = try mapPlane(1, format: .rg16Unorm)
             defer { withExtendedLifetime((luma, chroma)) {} }
-            let command = try movieCommand(image, target: target, peak: peak, time: time, hdr: true)
+            let command = try movieCommand(source: source, target: target, peak: peak, time: time, hdr: true)
             guard let y = CVMetalTextureGetTexture(luma), let uv = CVMetalTextureGetTexture(chroma),
                   let encoder = command.makeComputeCommandEncoder() else { throw TVStillExportError.rendering }
             encoder.setComputePipelineState(packing)

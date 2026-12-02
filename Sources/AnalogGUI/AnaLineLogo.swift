@@ -4,6 +4,8 @@ extension EditingTool {
     var logoAccentColor: Color {
         switch self {
         case .tape: Color(red: 130/255, green: 168/255, blue: 245/255)
+        case .jpegDamage: Color(red: 126/255, green: 235/255, blue: 102/255)
+        case .threeGP: Color(red: 242/255, green: 135/255, blue: 139/255)
         case .film: Color(red: 239/255, green: 170/255, blue: 113/255)
         case .tv: Color(red: 234/255, green: 212/255, blue: 119/255)
         case .radio: Color(red: 184/255, green: 161/255, blue: 242/255)
@@ -12,8 +14,7 @@ extension EditingTool {
     }
 }
 
-/// Native vector rendering of Design/Logo/ana-line-{master,film,sstv,tv,radio}.svg.
-/// Ligatures move as units; the separator keeps the approved first-version artwork.
+/// Native vector rendering of the wordmarks in Design/Logo. Ligatures animate as units.
 struct AnaLineLogo: View {
     var tool: EditingTool? = nil
     var width: CGFloat = 174
@@ -43,6 +44,8 @@ struct AnaLineLogo: View {
         case .tv: LogoPaths.tv
         case .radio: LogoPaths.radio
         case .tape: LogoPaths.tape
+        case .jpegDamage: LogoPaths.jpeg
+        case .threeGP: LogoPaths.threegp
         case nil: LogoPaths.master
         }
     }
@@ -84,6 +87,253 @@ private struct LogoStroke: View {
 }
 
 private enum LogoPaths {
+    static let threegp: [Path] = [
+        Path { p in
+            p.move(to: CGPoint(x: 25, y: 80))
+            p.addLine(to: CGPoint(x: 48, y: 0))
+            p.addLine(to: CGPoint(x: 72, y: 0))
+            p.addLine(to: CGPoint(x: 90, y: 62))
+            p.addLine(to: CGPoint(x: 124, y: 62))
+            p.addLine(to: CGPoint(x: 124, y: 80))
+            p.addLine(to: CGPoint(x: 75, y: 80))
+            p.addLine(to: CGPoint(x: 71, y: 62))
+            p.addLine(to: CGPoint(x: 48, y: 62))
+            p.addLine(to: CGPoint(x: 44, y: 80))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 52, y: 46))
+            p.addLine(to: CGPoint(x: 68, y: 46))
+            p.addLine(to: CGPoint(x: 68, y: 38))
+            p.addLine(to: CGPoint(x: 64, y: 38))
+            p.addLine(to: CGPoint(x: 64, y: 30))
+            p.addLine(to: CGPoint(x: 60, y: 30))
+            p.addLine(to: CGPoint(x: 60, y: 22))
+            p.addLine(to: CGPoint(x: 56, y: 22))
+            p.addLine(to: CGPoint(x: 56, y: 38))
+            p.addLine(to: CGPoint(x: 52, y: 38))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 104, y: 80))
+            p.addLine(to: CGPoint(x: 104, y: 0))
+            p.addLine(to: CGPoint(x: 124, y: 0))
+            p.addLine(to: CGPoint(x: 152, y: 48))
+            p.addLine(to: CGPoint(x: 152, y: 0))
+            p.addLine(to: CGPoint(x: 170, y: 0))
+            p.addLine(to: CGPoint(x: 170, y: 80))
+            p.addLine(to: CGPoint(x: 150, y: 80))
+            p.addLine(to: CGPoint(x: 122, y: 32))
+            p.addLine(to: CGPoint(x: 122, y: 80))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 179, y: 80))
+            p.addLine(to: CGPoint(x: 202, y: 0))
+            p.addLine(to: CGPoint(x: 226, y: 0))
+            p.addLine(to: CGPoint(x: 249, y: 80))
+            p.addLine(to: CGPoint(x: 229, y: 80))
+            p.addLine(to: CGPoint(x: 225, y: 62))
+            p.addLine(to: CGPoint(x: 202, y: 62))
+            p.addLine(to: CGPoint(x: 198, y: 80))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 206, y: 46))
+            p.addLine(to: CGPoint(x: 222, y: 46))
+            p.addLine(to: CGPoint(x: 222, y: 38))
+            p.addLine(to: CGPoint(x: 218, y: 38))
+            p.addLine(to: CGPoint(x: 218, y: 30))
+            p.addLine(to: CGPoint(x: 214, y: 30))
+            p.addLine(to: CGPoint(x: 214, y: 22))
+            p.addLine(to: CGPoint(x: 210, y: 22))
+            p.addLine(to: CGPoint(x: 210, y: 38))
+            p.addLine(to: CGPoint(x: 206, y: 38))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 323, y: 0))
+            p.addLine(to: CGPoint(x: 343, y: 0))
+            p.addLine(to: CGPoint(x: 343, y: 62))
+            p.addLine(to: CGPoint(x: 414, y: 62))
+            p.addLine(to: CGPoint(x: 414, y: 80))
+            p.addLine(to: CGPoint(x: 323, y: 80))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 394, y: 0))
+            p.addLine(to: CGPoint(x: 414, y: 0))
+            p.addLine(to: CGPoint(x: 414, y: 80))
+            p.addLine(to: CGPoint(x: 394, y: 80))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 423, y: 80))
+            p.addLine(to: CGPoint(x: 423, y: 0))
+            p.addLine(to: CGPoint(x: 443, y: 0))
+            p.addLine(to: CGPoint(x: 471, y: 48))
+            p.addLine(to: CGPoint(x: 471, y: 0))
+            p.addLine(to: CGPoint(x: 489, y: 0))
+            p.addLine(to: CGPoint(x: 489, y: 80))
+            p.addLine(to: CGPoint(x: 469, y: 80))
+            p.addLine(to: CGPoint(x: 441, y: 32))
+            p.addLine(to: CGPoint(x: 441, y: 80))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 498, y: 0))
+            p.addLine(to: CGPoint(x: 558, y: 0))
+            p.addLine(to: CGPoint(x: 558, y: 17))
+            p.addLine(to: CGPoint(x: 518, y: 17))
+            p.addLine(to: CGPoint(x: 518, y: 31))
+            p.addLine(to: CGPoint(x: 544, y: 31))
+            p.addLine(to: CGPoint(x: 544, y: 39))
+            p.addLine(to: CGPoint(x: 552, y: 39))
+            p.addLine(to: CGPoint(x: 552, y: 48))
+            p.addLine(to: CGPoint(x: 518, y: 48))
+            p.addLine(to: CGPoint(x: 518, y: 63))
+            p.addLine(to: CGPoint(x: 558, y: 63))
+            p.addLine(to: CGPoint(x: 558, y: 80))
+            p.addLine(to: CGPoint(x: 498, y: 80))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 261.536, y: 12))
+            p.addLine(to: CGPoint(x: 285.536, y: 12))
+            p.addLine(to: CGPoint(x: 292.921, y: 18))
+            p.addLine(to: CGPoint(x: 297.077, y: 36))
+            p.addLine(to: CGPoint(x: 307.077, y: 36))
+            p.addLine(to: CGPoint(x: 309.847, y: 48))
+            p.addLine(to: CGPoint(x: 299.847, y: 48))
+            p.addLine(to: CGPoint(x: 303.079, y: 62))
+            p.addLine(to: CGPoint(x: 298.464, y: 68))
+            p.addLine(to: CGPoint(x: 274.464, y: 68))
+            p.addLine(to: CGPoint(x: 267.079, y: 62))
+            p.addLine(to: CGPoint(x: 256.921, y: 18))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 266.306, y: 24))
+            p.addLine(to: CGPoint(x: 270.923, y: 44))
+            p.addLine(to: CGPoint(x: 282.923, y: 44))
+            p.addLine(to: CGPoint(x: 280.615, y: 34))
+            p.addLine(to: CGPoint(x: 288.615, y: 34))
+            p.addLine(to: CGPoint(x: 286.306, y: 24))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 278.232, y: 54))
+            p.addLine(to: CGPoint(x: 279.617, y: 60))
+            p.addLine(to: CGPoint(x: 289.617, y: 60))
+            p.addLine(to: CGPoint(x: 288.232, y: 54))
+            p.closeSubpath()
+        }.applying(slant),
+    ]
+
+    static let jpeg: [Path] = [
+        Path { p in
+            p.move(to: CGPoint(x: 25, y: 80))
+            p.addLine(to: CGPoint(x: 48, y: 0))
+            p.addLine(to: CGPoint(x: 72, y: 0))
+            p.addLine(to: CGPoint(x: 90, y: 62))
+            p.addLine(to: CGPoint(x: 124, y: 62))
+            p.addLine(to: CGPoint(x: 124, y: 80))
+            p.addLine(to: CGPoint(x: 75, y: 80))
+            p.addLine(to: CGPoint(x: 71, y: 62))
+            p.addLine(to: CGPoint(x: 48, y: 62))
+            p.addLine(to: CGPoint(x: 44, y: 80))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 52, y: 46))
+            p.addLine(to: CGPoint(x: 67, y: 46))
+            p.addLine(to: CGPoint(x: 60, y: 18))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 104, y: 80))
+            p.addLine(to: CGPoint(x: 104, y: 0))
+            p.addLine(to: CGPoint(x: 124, y: 0))
+            p.addLine(to: CGPoint(x: 152, y: 48))
+            p.addLine(to: CGPoint(x: 152, y: 0))
+            p.addLine(to: CGPoint(x: 162, y: 0))
+            p.addLine(to: CGPoint(x: 162, y: 8))
+            p.addLine(to: CGPoint(x: 170, y: 8))
+            p.addLine(to: CGPoint(x: 170, y: 80))
+            p.addLine(to: CGPoint(x: 150, y: 80))
+            p.addLine(to: CGPoint(x: 122, y: 32))
+            p.addLine(to: CGPoint(x: 122, y: 80))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 179, y: 80))
+            p.addLine(to: CGPoint(x: 202, y: 0))
+            p.addLine(to: CGPoint(x: 226, y: 0))
+            p.addLine(to: CGPoint(x: 249, y: 80))
+            p.addLine(to: CGPoint(x: 229, y: 80))
+            p.addLine(to: CGPoint(x: 225, y: 62))
+            p.addLine(to: CGPoint(x: 202, y: 62))
+            p.addLine(to: CGPoint(x: 198, y: 80))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 206, y: 46))
+            p.addLine(to: CGPoint(x: 221, y: 46))
+            p.addLine(to: CGPoint(x: 214, y: 18))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 323, y: 0))
+            p.addLine(to: CGPoint(x: 343, y: 0))
+            p.addLine(to: CGPoint(x: 343, y: 62))
+            p.addLine(to: CGPoint(x: 414, y: 62))
+            p.addLine(to: CGPoint(x: 414, y: 80))
+            p.addLine(to: CGPoint(x: 323, y: 80))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 394, y: 0))
+            p.addLine(to: CGPoint(x: 414, y: 0))
+            p.addLine(to: CGPoint(x: 414, y: 80))
+            p.addLine(to: CGPoint(x: 394, y: 80))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 423, y: 80))
+            p.addLine(to: CGPoint(x: 423, y: 0))
+            p.addLine(to: CGPoint(x: 443, y: 0))
+            p.addLine(to: CGPoint(x: 471, y: 48))
+            p.addLine(to: CGPoint(x: 471, y: 0))
+            p.addLine(to: CGPoint(x: 481, y: 0))
+            p.addLine(to: CGPoint(x: 481, y: 8))
+            p.addLine(to: CGPoint(x: 489, y: 8))
+            p.addLine(to: CGPoint(x: 489, y: 80))
+            p.addLine(to: CGPoint(x: 469, y: 80))
+            p.addLine(to: CGPoint(x: 441, y: 32))
+            p.addLine(to: CGPoint(x: 441, y: 80))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 498, y: 0))
+            p.addLine(to: CGPoint(x: 550, y: 0))
+            p.addLine(to: CGPoint(x: 550, y: 8))
+            p.addLine(to: CGPoint(x: 558, y: 8))
+            p.addLine(to: CGPoint(x: 558, y: 17))
+            p.addLine(to: CGPoint(x: 518, y: 17))
+            p.addLine(to: CGPoint(x: 518, y: 31))
+            p.addLine(to: CGPoint(x: 552, y: 31))
+            p.addLine(to: CGPoint(x: 552, y: 48))
+            p.addLine(to: CGPoint(x: 518, y: 48))
+            p.addLine(to: CGPoint(x: 518, y: 63))
+            p.addLine(to: CGPoint(x: 558, y: 63))
+            p.addLine(to: CGPoint(x: 558, y: 80))
+            p.addLine(to: CGPoint(x: 498, y: 80))
+            p.closeSubpath()
+        }.applying(slant),
+        Path { p in
+            p.move(to: CGPoint(x: 252.459, y: 16))
+            p.addLine(to: CGPoint(x: 270.459, y: 16))
+            p.addLine(to: CGPoint(x: 274.615, y: 34))
+            p.addLine(to: CGPoint(x: 256.615, y: 34))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 276.459, y: 16))
+            p.addLine(to: CGPoint(x: 294.459, y: 16))
+            p.addLine(to: CGPoint(x: 298.615, y: 34))
+            p.addLine(to: CGPoint(x: 280.615, y: 34))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 258, y: 40))
+            p.addLine(to: CGPoint(x: 276, y: 40))
+            p.addLine(to: CGPoint(x: 280.156, y: 58))
+            p.addLine(to: CGPoint(x: 262.156, y: 58))
+            p.closeSubpath()
+            p.move(to: CGPoint(x: 289.385, y: 46))
+            p.addLine(to: CGPoint(x: 307.385, y: 46))
+            p.addLine(to: CGPoint(x: 311.541, y: 64))
+            p.addLine(to: CGPoint(x: 293.541, y: 64))
+            p.closeSubpath()
+        }.applying(slant),
+    ]
+
     static let tape: [Path] = [
         Path { p in
             p.move(to: CGPoint(x: 25, y: 80))

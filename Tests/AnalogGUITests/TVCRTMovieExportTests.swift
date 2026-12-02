@@ -78,12 +78,42 @@ final class TVCRTMovieExportTests: XCTestCase {
         try await verifyHDRExport(forceCPUFallback: true)
     }
 
-    private func verifyHDRExport(forceCPUFallback: Bool) async throws {
+    func testGPUCableFrameReachesHDRWriterWithoutImageFallback() async throws {
         guard TVCRTDisplay.isAvailable else { throw XCTSkip("Metal unavailable") }
+        guard TVCableGPURenderer().available else { throw XCTSkip("Metal cable unavailable") }
+        try requireHDRHardware()
         let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
         guard let ffmpeg = TVExecutableResolver.find("ffmpeg", path: path),
               let ffprobe = TVExecutableResolver.find("ffprobe", path: path)
         else { throw XCTSkip("FFmpeg and ffprobe required") }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("source.mkv")
+        _ = try run(ffmpeg, ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25",
+            "-frames:v", "4", "-c:v", "ffv1", input.path])
+        let renderer = TVRenderer(executableSearchPath: path)
+        _ = try await renderer.loadVideo(input, standard: .pal)
+        var channel = TerrestrialSettings(system: .palDK)
+        channel.performance = .mobile
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(120, forKey: "tvCRTLines")
+        let crt = try TVCRTMovieSettings(standard: .pal, hdr: true, defaults: defaults).makeDisplayExport()
+        let display = TVVideoDisplayExport(width: crt.width, height: crt.height, format: crt.format,
+            renderHDRFrame: { _, _, _ in throw TVVideoError.invalidFrame },
+            renderHDRTexture: try XCTUnwrap(crt.renderHDRTexture)) { _, _ in throw TVVideoError.invalidFrame }
+        let output = directory.appendingPathComponent("gpu.mov")
+        _ = try await renderer.exportVideo(to: output, channel: channel, cable: TVCableSettings(kind: .component),
+            useGPUCable: true, display: display) { _ in }
+        await renderer.unloadVideo()
+        let info = try run(ffprobe, ["-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=nb_frames", "-of", "default=nw=1:nk=1", output.path])
+        XCTAssertEqual(String(decoding: info, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), "4")
+    }
+
+    private func requireHDRHardware() throws {
         var encoderList: CFArray?
         let status = VTCopyVideoEncoderList(nil, &encoderList)
         guard status == noErr, let entries = encoderList as? [[String: Any]],
@@ -92,6 +122,15 @@ final class TVCRTMovieExportTests: XCTestCase {
                       && ($0[kVTVideoEncoderList_IsHardwareAccelerated as String] as? Bool) == true
               })
         else { throw XCTSkip("Media engine unavailable") }
+    }
+
+    private func verifyHDRExport(forceCPUFallback: Bool) async throws {
+        guard TVCRTDisplay.isAvailable else { throw XCTSkip("Metal unavailable") }
+        try requireHDRHardware()
+        let path = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        guard let ffmpeg = TVExecutableResolver.find("ffmpeg", path: path),
+              let ffprobe = TVExecutableResolver.find("ffprobe", path: path)
+        else { throw XCTSkip("FFmpeg and ffprobe required") }
         if forceCPUFallback {
             let encoders = String(decoding: try run(ffmpeg, ["-hide_banner", "-encoders"]), as: UTF8.self)
             guard encoders.contains("libx265") else { throw XCTSkip("FFmpeg with libx265 required") }

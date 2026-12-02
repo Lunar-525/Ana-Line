@@ -4,6 +4,10 @@ import AnalogCore
 
 @MainActor
 final class TVExportTests: XCTestCase {
+    private enum DisplayFailure: Error {
+        case injected
+    }
+
     func testFullAndFastExportContinuousVideoAndRecoveredAudio() async throws {
         let path = "/usr/bin:/bin:/usr/sbin:/sbin"
         guard let ffmpeg = TVExecutableResolver.find("ffmpeg", path: path),
@@ -13,13 +17,7 @@ final class TVExportTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let source = directory.appendingPathComponent("source.mkv")
-        let generate = Process(); generate.executableURL = ffmpeg
-        generate.arguments = ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25",
-            "-f", "lavfi", "-i", "sine=frequency=700:sample_rate=48000", "-t", "0.24",
-            "-c:v", "ffv1", "-c:a", "pcm_f32le", source.path]
-        try generate.run(); generate.waitUntilExit()
-        XCTAssertEqual(generate.terminationStatus, 0)
+        let source = try makeSource(in: directory, ffmpeg: ffmpeg)
         for standard in TVStandard.allCases {
             for fast in [false, true] {
                 let renderer = TVRenderer(executableSearchPath: path)
@@ -57,5 +55,55 @@ final class TVExportTests: XCTestCase {
                 await renderer.unloadVideo()
             }
         }
+    }
+
+    func testDisplayFailureStopsExportAndAllowsRetry() async throws {
+        let path = "/usr/bin:/bin:/usr/sbin:/sbin"
+        guard let ffmpeg = TVExecutableResolver.find("ffmpeg", path: path),
+              TVExecutableResolver.find("ffprobe", path: path) != nil else {
+            throw XCTSkip("ffmpeg and ffprobe required")
+        }
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = try makeSource(in: directory, ffmpeg: ffmpeg)
+        let destination = directory.appendingPathComponent("export.mov")
+        let renderer = TVRenderer(executableSearchPath: path)
+        _ = try await renderer.loadVideo(source, standard: .pal)
+        let settings = TerrestrialSettings(system: .palDK)
+        let display = TVVideoDisplayExport(width: 160, height: 120, format: .sdr) { _, _ in
+            throw DisplayFailure.injected
+        }
+        let completed = expectation(description: "export propagated the display error")
+        let export = Task {
+            defer { completed.fulfill() }
+            return try await renderer.exportVideo(to: destination, channel: settings, display: display) { _ in }
+        }
+        let completion = await XCTWaiter.fulfillment(of: [completed], timeout: 5)
+        XCTAssertEqual(completion, .completed)
+        // Let a regressed export tear down after the XCTest deadline.
+        export.cancel()
+        do {
+            _ = try await export.value
+            XCTFail("Failed display render must throw")
+        } catch DisplayFailure.injected {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+
+        let retry = try await renderer.exportVideo(to: destination, channel: settings) { _ in }
+        XCTAssertEqual(retry.fraction, 1)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    private func makeSource(in directory: URL, ffmpeg: URL) throws -> URL {
+        let source = directory.appendingPathComponent("source.mkv")
+        let generate = Process()
+        generate.executableURL = ffmpeg
+        generate.arguments = ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=160x120:rate=25",
+            "-f", "lavfi", "-i", "sine=frequency=700:sample_rate=48000", "-t", "0.24",
+            "-c:v", "ffv1", "-c:a", "pcm_f32le", source.path]
+        try generate.run()
+        generate.waitUntilExit()
+        XCTAssertEqual(generate.terminationStatus, 0)
+        return source
     }
 }

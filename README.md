@@ -5,13 +5,15 @@
   </picture>
 </p>
 
-AnaLine 是一个主要用 Swift 编写的模拟影像与音频实验工具。macOS 端提供五种模式：虚拟暗房、慢扫描电视、地面模拟电视、共享无线电环境与磁带音频。你可以调整曝光和药液、发射与接收设备、传播环境、线缆及显示器，观察这些环节如何改变最终的画面与声音。
+AnaLine 是一个主要用 Swift 编写的模拟影像与音频实验工具。macOS 端提供七种模式，覆盖虚拟暗房、JPEG 转存、3GP 手机录像、慢扫描电视、地面模拟电视、共享无线电环境与磁带音频。你可以调整曝光和药液、发射与接收设备、传播环境、线缆及显示器，观察这些环节如何改变最终的画面与声音。
 
 ## 主要功能
 
 | 模式 | 主要功能 |
 | --- | --- |
 | **Film Damage · 虚拟暗房** | 黑白负片从曝光、显影到扫描的七阶段流程；药液与环境控制、状态观察、时间回退、进度恢复及原分辨率 PNG 导出 |
+| **JPEG Damage** | 逐代 JPEG 转存、缩图、旧安卓绿偏与自定义水印，可对比原图并导出选中代的 JPEG |
+| **3GP Damage** | 2010 年代手机录像：QVGA／QCIF、15 fps、低码率压缩、偏色过曝、动态模糊、8 kHz 单声道削波，可逐代再压 1–5 次并导出 3GP |
 | **SSTV · 慢扫描电视** | Robot36、Martin M1、Scottie S1、PD120；逐行传输、时变信道、声音监听与麦克风实时接收 |
 | **Terrestrial · 地面模拟电视** | PAL-D/K / NTSC-M 图像与 FM 伴音收发、交互传播与天气、接收仪表、线缆仿真、CRT 显示、Clean Feed、会话与离线输出 |
 | **Radio · 共享无线电环境** | 固定 8 TX / 2 RX；独立音源与调制／解调、RF 叠加串台、传播反射、双 RX 瀑布图与音频监听 |
@@ -27,6 +29,23 @@ AnaLine 是一个主要用 Swift 编写的模拟影像与音频实验工具。ma
 - 自动保存输入与暗房进度，重新打开后以暂停状态恢复。扫描阶段调整曝光、反差与 LUT，按原图分辨率导出 PNG。
 
 LUT 目录包含 **4 个资源库、553 个预设**，支持 CUBE / Hald 和 ICC／色彩空间转换；部分资源随 App 提供，其余首次选择时下载并校验 Git blob SHA。模型与操作详见[虚拟暗房说明](Docs/Film-Process.md)，资源来源见 [LUT 许可与归属](Assets/LUTLibrary/ATTRIBUTION.md)。
+
+### JPEG Damage
+
+打开图片或按 ⌘V 粘贴，选择「聊天小图」「论坛转载」或「老安卓相册」，再点选第 1 到第 12 手。每一手都读取上一手解码出的像素，按设定比例缩图，可叠加旧安卓色度取整误差和水印，然后重新编码为 JPEG。拖动分隔线可对照原图与当前副本。
+
+输入按 EXIF 方向读取，工作图最长边为 1400 像素。设「保留边长」为 100% 即可单独观察反复编码和绿偏。导出直接写入所选代的 JPEG，面板显示它的实际尺寸与文件大小。转存流程与色偏模型分别参考 [itorr/patina](https://github.com/itorr/patina) 和 [m13253/JPEGreen](https://github.com/m13253/JPEGreen)。
+
+### 3GP Damage
+
+载入视频后，可用「彩信 2004」「街拍 2010」「论坛五连」一键套用年代预设，也可以逐项调整。每一代都会重新解码上一代的 3GP，再走一遍同一套滤镜和编码，所以色块、蚊式噪声与色带会自然累积。
+
+- **画面**：QVGA 320×240、QCIF 176×144 或 CIF 352×288；15／20／25 fps；对比度、饱和度、偏绿／偏黄／偏品红白平衡、锐化白边、动态模糊，以及把任意画幅强行压成 4:3（人物变瘦）。
+- **压缩**：MPEG-4 SP 或 H.264 baseline，关闭 deblocking，视频码率 40–120 kbps。时间戳由 Core Graphics 生成 PNG 后逐代叠加，因此会随压缩一起变糊。
+- **声音**：AAC 8000 Hz 单声道 12–24 kbps，可选麦克风削波；超过 4 kHz 的高频被切掉。
+- 支持 1–5 代连续转码，播放器可切回原片对比，导出写入所选代的 `.3gp`。转码依赖 PATH 或 Homebrew／MacPorts 中的 `ffmpeg`／`ffprobe`。
+
+参考早期 3GP／MPEG-4 SP 手机录像与聊天软件二次压缩的观感，不是对某一机型的实测还原。
 
 ### Terrestrial：地面模拟电视
 
@@ -181,7 +200,7 @@ swift test -c release --filter RadioSceneTests
 
 `iOS/AnaLine.xcodeproj` 是独立的 **iOS 17+ / iPhone / iPad** App（scheme `AnaLine`，bundle ID `com.analine.ios`），目前提供地面电视工作流：原生视频解码、4:3 适配、连续流水线、Full / Fast、播放与伴音、参数预设、JSON 会话及 H.264 / PCM MOV 离线输出。它不需要桌面版的 FFmpeg；支持的输入取决于 AVFoundation。
 
-iOS 会话格式与 macOS `.analine` 不直接兼容；当前也不包含桌面端全部五种模式。构建与功能边界见 [iOS App 说明](iOS/INITIAL-APP.md)。`iOS/AnaLineBenchmark.xcodeproj` 保留为独立设备性能诊断工程，见 [iOS 基准说明](iOS/README.md)。
+iOS 会话格式与 macOS `.analine` 不直接兼容；当前也不包含桌面端全部七种模式。构建与功能边界见 [iOS App 说明](iOS/INITIAL-APP.md)。`iOS/AnaLineBenchmark.xcodeproj` 保留为独立设备性能诊断工程，见 [iOS 基准说明](iOS/README.md)。
 
 ## 项目结构
 
@@ -189,7 +208,7 @@ iOS 会话格式与 macOS `.analine` 不直接兼容；当前也不包含桌面�
 | --- | --- |
 | `Sources/AnalogCore` | CVBS / VSB 与统一频道、传播天气、SSTV、Radio、暗房状态与化学近似、磁带接口、LUT 解析 |
 | `Sources/AnalogImaging` | LUT / 暗房渲染、媒体缓存与 FFmpeg、线缆 CPU / Metal 路径、视频输出 |
-| `Sources/AnalogGUI` | 五种模式的 SwiftUI 工作区、播放、机架与场景、CRT / OSD、Clean Feed、会话 |
+| `Sources/AnalogGUI` | 七种模式的 SwiftUI 工作区、播放、机架与场景、CRT / OSD、Clean Feed、会话 |
 | `Sources/CTapeDSP`, `Sources/CAtomicRing` | C++ 磁带 DSP 与音频环形队列 |
 | `Sources/analog` | 命令行图片处理器 |
 | `Tests` | 单元、回归、媒体与渲染测试及 SSTV 频率夹具 |

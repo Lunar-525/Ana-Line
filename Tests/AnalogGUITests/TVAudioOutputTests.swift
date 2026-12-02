@@ -19,6 +19,23 @@ final class TVAudioOutputTests: XCTestCase {
         XCTAssertEqual(queue.snapshot.pending,0)
     }
 
+    func testUnderrunEventsCountContinuousShortReadsOnce() throws {
+        let queue = TVPCMQueue(capacity: 8)
+        var output = [Float](repeating: 0, count: 4)
+        func read() {
+            output.withUnsafeMutableBufferPointer { queue.read(into: $0.baseAddress!, count: $0.count) }
+        }
+        read()
+        read()
+        XCTAssertEqual(queue.underrunEvents, 1)
+        try queue.append([1, 2, 3, 4])
+        read()
+        try queue.append([5, 6])
+        read()
+        XCTAssertEqual(queue.underrunEvents, 2)
+        XCTAssertEqual(queue.snapshot.underrun, 10)
+    }
+
     @MainActor
     func testAudioEngineActuallyConsumesPCMAndMuteDoesNotStopClock() async throws {
         let output = TVAudioOutput(); output.muted = true
