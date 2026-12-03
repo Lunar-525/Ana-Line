@@ -1,0 +1,20 @@
+[package]
+name = "asyncalter-cvbs"
+version = "0.3.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+publish = false
+description = "Portable Rust port of Ana-Line's PAL/NTSC television engine"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+rayon = "1.11"
+
+[features]
+# Diagnostic: disable cross-output FIR lanes without changing tap order.
+scalar-fir = []
+
+[profile.release]
+lto = "thin"

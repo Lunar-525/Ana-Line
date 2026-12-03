@@ -1,0 +1,4 @@
+module AsyncAlterCVBS {
+    header "asyncalter_cvbs.h"
+    export *
+}
