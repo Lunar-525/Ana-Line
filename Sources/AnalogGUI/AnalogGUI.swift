@@ -12,6 +12,7 @@ final class PreviewModel: ObservableObject {
     let jpegDamage = JPEGDamageModel()
     let threeGP = ThreeGPDamageModel()
     let tape = TapeModel()
+    let radio = RadioSceneModel()
     let filmLab = FilmLabController()
     @Published var original: NSImage?
     @Published private var stillProcessed: NSImage?
@@ -213,6 +214,7 @@ final class PreviewModel: ObservableObject {
         if tool == .threeGP { threeGP.activate() }
         if oldValue == .film { filmLab.pause() }
         if oldValue == .tape { tape.pause() }
+        if oldValue == .radio { radio.pause() }
         pauseTVPlayback()
         stopTransmission()
         processed = tool == .sstv ? sstvOriginal : original
@@ -1142,7 +1144,7 @@ struct ContentView: View {
             } else if model.tool == .threeGP {
                 ThreeGPDamageView(damage: model.threeGP, busy: model.busy, drop: model.dropImages)
             } else if model.tool == .radio {
-                RadioView()
+                RadioView(model: model.radio)
             } else if model.tool == .tape {
                 TapeView(model: model.tape)
             } else if model.tool == .film {
@@ -1213,7 +1215,7 @@ struct ContentView: View {
                     model.tool = tool
                 }
             }
-            .onDisappear { model.stopTransmission(); model.pauseTVPlayback(); model.tape.pause() }
+            .onDisappear { model.stopTransmission(); model.pauseTVPlayback(); model.tape.pause(); model.radio.pause() }
             .onPasteCommand(of: [.image, .fileURL]) { _ in model.pasteImage() }
     }
 }

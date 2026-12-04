@@ -1,11 +1,26 @@
 import Foundation
 @preconcurrency import AVFoundation
 import AppKit
+import UniformTypeIdentifiers
 import AnalogCore
 
 struct RadioSceneClip: Sendable {
     let samples: [Float]
+    let rightSamples: [Float]?
     let startSample: Int64
+    init(samples: [Float], rightSamples: [Float]? = nil, startSample: Int64) {
+        self.samples = samples
+        self.rightSamples = rightSamples
+        self.startSample = startSample
+    }
+    var durationSeconds: Double { Double(samples.count) / 48_000 }
+    func positionSeconds(at cursorSample: Int64) -> Double {
+        let period = samples.count
+        guard period > 0 else { return 0 }
+        let delta = Int(cursorSample - startSample)
+        let index = ((delta % period) + period) % period
+        return Double(index) / 48_000
+    }
     /// Sequential read from a looping source: one pass, one bounds check, no
     /// modulo per sample. Imported audio is up to 14.4 M samples, so the hot
     /// path must never do per-sample index math it does not need.
@@ -29,25 +44,15 @@ struct RadioSceneClip: Sendable {
 
 /// The radio's own DSP + display pipeline, running on its own high-priority
 /// serial queue instead of the shared cooperative pool.
-///
-/// `actor` runs on the cooperative pool: a 6 ms DSP block monopolises one of
-/// the pool's few threads, starving every other Task in the process (including
-/// the audio-generation Task) and letting the GUI fall behind with it. A private
-/// serial `DispatchQueue` at `.userInteractive` isolates radio DSP from both
-/// the main queue and the shared cooperative pool. Display objects publish on
-/// this queue too, so a measurement never crosses the main-actor boundary just
-/// to be rendered.
 final class RadioSceneProcessor: @unchecked Sendable {
     private let queue: DispatchQueue
     private var engine: RadioSceneEngine
     private var morse: [UUID:(text: String, speed: Double, start: Int64, samples: [Float])] = [:]
+    private var rtty: [UUID:(text: String, baud: Double, stop: RTTYStopBits, start: Int64, samples: [Float])] = [:]
     init(startSample: Int64) {
         queue = DispatchQueue(label: "com.analine.radio.dsp",qos: .userInteractive)
         engine = RadioSceneEngine(audioCursor: startSample)
     }
-    /// Async convenience for tests and callers that are not on the audio path.
-    /// The live producer uses the callback variant below so its completion never
-    /// crosses the MainActor boundary.
     func process(settings: RadioSceneSettings,clips: [UUID:RadioSceneClip]) async throws -> (frame: RadioSceneFrame, seconds: Double) {
         try await withCheckedThrowingContinuation { continuation in
             process(settings: settings,clips: clips) { outcome in
@@ -55,19 +60,17 @@ final class RadioSceneProcessor: @unchecked Sendable {
             }
         }
     }
-    /// One block of the scene. `clips` is passed per call so a source change
-    /// cannot tear mid-block: the caller owns the immutable value it sends.
-    /// Completion runs on the producer's own queue, so a block never crosses
-    /// the MainActor boundary on its way to the FIFO.
     func process(settings: RadioSceneSettings,clips: [UUID:RadioSceneClip],
-                 completion: @escaping (Result<(frame: RadioSceneFrame, seconds: Double),Error>) -> Void) {
+                 completion: @escaping @Sendable (Result<(frame: RadioSceneFrame, seconds: Double),Error>) -> Void) {
             queue.async {
                 do {
                     let start = ContinuousClock.now
                     let cursor = self.engine.audioCursor, count = 1024
                     let ids = Set(settings.transmitters.map(\.id))
                     self.morse = self.morse.filter { ids.contains($0.key) }
+                    self.rtty = self.rtty.filter { ids.contains($0.key) }
                     var inputs: [UUID:[Float]] = [:]
+                    var rightInputs: [UUID:[Float]] = [:]
                     for tx in settings.transmitters {
                         if tx.mode == .cw {
                             if self.morse[tx.id]?.text != tx.morseText || self.morse[tx.id]?.speed != tx.wordsPerMinute {
@@ -75,13 +78,31 @@ final class RadioSceneProcessor: @unchecked Sendable {
                             }
                             let key = self.morse[tx.id]!
                             inputs[tx.id] = RadioSceneClip.block(key.samples,start: Int(cursor-key.start),count: count)
+                        } else if tx.mode == .rtty {
+                            let baud = tx.parameters.rtty.baudRate
+                            let stop = tx.parameters.rtty.stopBits
+                            if self.rtty[tx.id]?.text != tx.rttyText || self.rtty[tx.id]?.baud != baud || self.rtty[tx.id]?.stop != stop {
+                                let encoded = (try? RTTYBaudot.encode(tx.rttyText, baudRate: baud, stopBits: stop)) ?? [Float](repeating: 1, count: count)
+                                self.rtty[tx.id] = (tx.rttyText, baud, stop, cursor, encoded)
+                            }
+                            let key = self.rtty[tx.id]!
+                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
                         } else if let clip = clips[tx.id], !clip.samples.isEmpty {
-                            inputs[tx.id] = RadioSceneClip.block(clip.samples,start: Int(max(0,cursor-clip.startSample)),count: count)
+                            inputs[tx.id] = RadioSceneClip.block(clip.samples,start: Int(cursor-clip.startSample),count: count)
+                            if tx.mode == .wfm, let right = clip.rightSamples, !right.isEmpty {
+                                rightInputs[tx.id] = RadioSceneClip.block(right, start: Int(cursor - clip.startSample), count: count)
+                            }
+                        } else if tx.mode == .wfm {
+                            // True stereo test beacon: distinct L/R harmonic tones so STEREO pilot lock & collapse to mono are immediately audible.
+                            let fL = tx.toneHz
+                            let fR = tx.toneHz * 1.25
+                            inputs[tx.id] = (0..<count).map { Float(0.24 * sin(2 * Double.pi * fL * Double(cursor + Int64($0)) / 48_000)) }
+                            rightInputs[tx.id] = (0..<count).map { Float(0.24 * sin(2 * Double.pi * fR * Double(cursor + Int64($0)) / 48_000)) }
                         } else {
                             inputs[tx.id] = (0..<count).map { Float(0.18*sin(2 * Double.pi*tx.toneHz*Double(cursor+Int64($0))/48_000)) }
                         }
                     }
-                    let frame = try self.engine.process(inputs,count: count,settings: settings,measure: cursor/1024 % 4 == 0)
+                    let frame = try self.engine.process(inputs, rightInputs: rightInputs, count: count, settings: settings, measure: cursor/1024 % 4 == 0)
                     let d = start.duration(to: .now).components
                     completion(.success((frame,Double(d.seconds)+Double(d.attoseconds)/1e18)))
                 } catch { completion(.failure(error)) }
@@ -89,10 +110,7 @@ final class RadioSceneProcessor: @unchecked Sendable {
     }
 }
 
-/// Stereo output for the scene. The DSP producer and the Core Audio callback
-/// are the only two parties that touch the FIFOs; the MainActor controls the
-/// engine and reads statistics but never writes audio, so a busy GUI cannot
-/// stall a block on its way into the ring buffer.
+/// Stereo output for the scene.
 final class RadioSceneAudioOutput: @unchecked Sendable {
     private let lock = NSLock()
     private var engine: AVAudioEngine?
@@ -103,7 +121,6 @@ final class RadioSceneAudioOutput: @unchecked Sendable {
     private(set) var ranSeconds = 0.0
     private(set) var overruns = 0
     var snapshotValue: (pending: Int, consumed: Int64, underrun: Int64) { left.snapshot }
-    private var lastCallback = ContinuousClock.now
     var currentLatency: Double { lock.lock(); defer { lock.unlock() }; return latency }
     var volume: Float = 0.4 { didSet { lock.lock(); let e = engine; lock.unlock(); e?.mainMixerNode.outputVolume = muted ? 0 : volume } }
     var muted = false { didSet { lock.lock(); let e = engine; lock.unlock(); e?.mainMixerNode.outputVolume = muted ? 0 : volume } }
@@ -111,13 +128,10 @@ final class RadioSceneAudioOutput: @unchecked Sendable {
     var pending: Int { left.snapshot.pending }
     var consumed: Int64 { left.snapshot.consumed }
     var missing: Int64 { max(left.snapshot.underrun,right.snapshot.underrun) }
-    /// Lowest FIFO level seen since the last read. When this is zero the
-    /// producer is behind the callback, no matter how fast the DSP itself is.
     var lowWatermark: Int { lock.lock(); defer { lock.unlock() }; let value = watermark; watermark = left.snapshot.pending; return value }
     private var watermark = Int.max
     var mediaSeconds: Double { lock.lock(); defer { lock.unlock() }; return max(0,Double(consumed)/48_000-latency) }
-    /// Configured from the MainActor; the FIFOs themselves are replaced only
-    /// when no callback can be running.
+
     func prepare() throws {
         lock.lock(); engine = nil; left = TVPCMQueue(capacity: 24_000); right = TVPCMQueue(capacity: 24_000); latency = 0; watermark = Int.max
         let engine = AVAudioEngine()
@@ -129,10 +143,6 @@ final class RadioSceneAudioOutput: @unchecked Sendable {
         engine.mainMixerNode.outputVolume = muted ? 0 : volume; engine.prepare()
         lock.lock(); self.engine = engine; lock.unlock()
     }
-    /// Runs on the DSP producer's queue. The engine may be gone by now, so the
-    /// FIFOs stay alive regardless: only the MainActor frees them.
-    /// Runs on the DSP producer's queue. The engine may be gone by now, so the
-    /// FIFOs stay alive regardless: only the MainActor frees them.
     func bumpCallback() { callbackCount &+= 1 }
     func noteInterval(_ seconds: Double) { ranSeconds += seconds; if seconds > 0.02 { overruns += 1 }; if seconds > 0.05 { print(String(format: "AUDIO_CALLBACK interval %.4f", seconds)) } }
     func append(left: [Float],right: [Float],at sample: Int64) throws {
@@ -141,8 +151,6 @@ final class RadioSceneAudioOutput: @unchecked Sendable {
         try self.left.append(left.map { max(-1,min(1,$0)) },at: sample)
         try self.right.append(right.map { max(-1,min(1,$0)) },at: sample)
     }
-    /// True when the ring can accept one more block. The producer must check
-    /// this before running DSP, or the append throws and the scene stops.
     var hasRoomForBlock: Bool { pending + 1024 <= left.capacity }
     func start() throws {
         lock.lock(); let e = engine; lock.unlock()
@@ -172,26 +180,17 @@ final class RadioSceneAudioOutput: @unchecked Sendable {
     }
 }
 
-/// The renderer-facing half of a station's live state. It is a plain object
-/// whose publisher runs on a background queue, so the DSP actor can hand data to
-/// the UI without a MainActor hop; SwiftUI's `@ObservedObject` coalesces
-/// `objectWillChange` and re-evaluates the view on the main queue afterwards.
-/// No property here is ever read by the DSP.
 final class RadioSceneTXDisplay: ObservableObject, @unchecked Sendable {
     private let lock = NSLock()
     private var _spectrum: TVSpectrum?
     private var _profile: [Float] = []
     var spectrum: TVSpectrum? { lock.lock(); defer { lock.unlock() }; return _spectrum }
-    /// Per-row power profile, computed once when a measurement arrives instead of
-    /// slicing 2048 bins inside the renderer for every transmitter every frame.
     var profile: [Float] { lock.lock(); defer { lock.unlock() }; return _profile }
     static let profileRows = 160
-    /// Producer-side: store the newest measurement without notifying.
     func apply(_ spectrum: TVSpectrum?) {
         let profile = Self.profile(spectrum)
         lock.lock(); _spectrum = spectrum; _profile = profile; lock.unlock()
     }
-    /// UI-side: tell SwiftUI to re-read.
     func publish() { objectWillChange.send() }
     static func profile(_ spectrum: TVSpectrum?,rows: Int = profileRows) -> [Float] {
         guard let spectrum, !spectrum.powerDB.isEmpty else { return [] }
@@ -202,43 +201,88 @@ final class RadioSceneTXDisplay: ObservableObject, @unchecked Sendable {
         }
     }
 }
+
 final class RadioSceneRXDisplay: ObservableObject, @unchecked Sendable {
     let history = TVSpectrumHistory()
-    /// Wideband RF at this receiver, on a wider raster so the environment
-    /// waterfall can be zoomed by cropping instead of magnifying pixels.
     let environmentHistory = TVSpectrumHistory(width: 1024)
     private let lock = NSLock()
     private var _overloaded = false
     private var _levelDB: Float = -100
     private var _scope: [Float] = []
+    private var _cwDecode: CWDecodeSnapshot?
+    private var _cwClearedUpTo = 0
+    private var _rttyDecode: RTTYDecodeSnapshot?
+    private var _rttyClearedUpTo = 0
+    private var _wfmDecode: WFMDecodeSnapshot?
     var overloaded: Bool { lock.lock(); defer { lock.unlock() }; return _overloaded }
-    /// Peak of the recovered audio in dBFS, updated once per DSP block.
     var levelDB: Float { lock.lock(); defer { lock.unlock() }; return _levelDB }
-    /// Peak envelope of the most recent recovered block, so the card can show
-    /// what the demodulator actually produced rather than the source audio.
     var scope: [Float] { lock.lock(); defer { lock.unlock() }; return _scope }
+    var cwDecode: CWDecodeSnapshot? { lock.lock(); defer { lock.unlock() }; return _cwDecode }
+    var rttyDecode: RTTYDecodeSnapshot? { lock.lock(); defer { lock.unlock() }; return _rttyDecode }
+    var wfmDecode: WFMDecodeSnapshot? { lock.lock(); defer { lock.unlock() }; return _wfmDecode }
+    var visibleCWText: String {
+        lock.lock(); defer { lock.unlock() }
+        guard let snap = _cwDecode else { return "" }
+        if snap.totalEmittedCharacters < _cwClearedUpTo {
+            _cwClearedUpTo = 0
+        }
+        let keep = max(0, snap.totalEmittedCharacters - _cwClearedUpTo)
+        guard keep > 0 else { return "" }
+        return String(snap.text.suffix(min(snap.text.count, keep)))
+    }
+    var visibleRTTYText: String {
+        lock.lock(); defer { lock.unlock() }
+        guard let snap = _rttyDecode else { return "" }
+        if snap.totalEmittedCharacters < _rttyClearedUpTo {
+            _rttyClearedUpTo = 0
+        }
+        let keep = max(0, snap.totalEmittedCharacters - _rttyClearedUpTo)
+        guard keep > 0 else { return "" }
+        return String(snap.text.suffix(min(snap.text.count, keep)))
+    }
+    func clearCWText() {
+        lock.lock()
+        _cwClearedUpTo = _cwDecode?.totalEmittedCharacters ?? 0
+        lock.unlock()
+        objectWillChange.send()
+    }
+    func clearRTTYText() {
+        lock.lock()
+        _rttyClearedUpTo = _rttyDecode?.totalEmittedCharacters ?? 0
+        lock.unlock()
+        objectWillChange.send()
+    }
     static let scopeColumns = 96
-    /// Producer-side: store the newest measurement without notifying.
     func apply(_ reception: RadioSceneReception,time: Double) {
         let scope = Self.envelope(reception.samples)
         lock.lock()
         _overloaded = reception.overloaded; _levelDB = reception.levelDB; _scope = scope
+        if let cw = reception.cwDecode, cw.totalEmittedCharacters < _cwClearedUpTo {
+            _cwClearedUpTo = 0
+        }
+        if let rtty = reception.rttyDecode, rtty.totalEmittedCharacters < _rttyClearedUpTo {
+            _rttyClearedUpTo = 0
+        }
+        _cwDecode = reception.cwDecode
+        _rttyDecode = reception.rttyDecode
+        _wfmDecode = reception.wfmDecode
         lock.unlock()
         history.render(reception.spectrum,time: time)
         environmentHistory.render(reception.environment,time: time)
     }
-    /// UI-side: tell SwiftUI to re-read.
     func publish() {
         objectWillChange.send()
         history.publish(); environmentHistory.publish()
     }
     func clear() {
-        lock.lock(); _overloaded = false; _levelDB = -100; _scope = []; lock.unlock()
+        lock.lock()
+        _overloaded = false; _levelDB = -100; _scope = []
+        _cwDecode = nil; _cwClearedUpTo = 0
+        _rttyDecode = nil; _rttyClearedUpTo = 0
+        _wfmDecode = nil
+        lock.unlock()
         history.reset(); environmentHistory.reset()
     }
-    /// Absolute peak per column over the most recent block: a 21.33 ms envelope
-    /// of the demodulated audio, so a beat between two carriers is visible as a
-    /// slow amplitude swing rather than aliased sample dots.
     static func envelope(_ samples: [Float],columns: Int = scopeColumns) -> [Float] {
         guard !samples.isEmpty, columns > 0 else { return [] }
         return (0..<columns).map { column in
@@ -250,23 +294,24 @@ final class RadioSceneRXDisplay: ObservableObject, @unchecked Sendable {
         }
     }
 }
-/// Shared mutable state between the MainActor (controls) and the DSP producer.
-/// Displays are get-or-created here so the producer and the view always hold the
-/// same objects even when a station is added mid-playback.
+
 final class RadioSceneStateBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _settings: RadioSceneSettings
     private var _monitor: RadioSceneMonitor
     private var _clips: [UUID:RadioSceneClip]
+    private var _recorder: RadioSceneWAVRecorder?
     private var _txDisplays: [UUID:RadioSceneTXDisplay] = [:]
     private var _rxDisplays: [UUID:RadioSceneRXDisplay] = [:]
     let firstSample: Int64
-    init(settings: RadioSceneSettings, monitor: RadioSceneMonitor, clips: [UUID:RadioSceneClip], firstSample: Int64) {
-        _settings = settings; _monitor = monitor; _clips = clips; self.firstSample = firstSample
+    init(settings: RadioSceneSettings, monitor: RadioSceneMonitor, clips: [UUID:RadioSceneClip],
+         recorder: RadioSceneWAVRecorder? = nil, firstSample: Int64) {
+        _settings = settings; _monitor = monitor; _clips = clips
+        _recorder = recorder; self.firstSample = firstSample
     }
-    func snapshot() -> (RadioSceneSettings, RadioSceneMonitor, [UUID:RadioSceneClip]) {
+    func snapshot() -> (RadioSceneSettings, RadioSceneMonitor, [UUID:RadioSceneClip], RadioSceneWAVRecorder?) {
         lock.lock(); defer { lock.unlock() }
-        return (_settings,_monitor,_clips)
+        return (_settings, _monitor, _clips, _recorder)
     }
     func update(settings: RadioSceneSettings? = nil, monitor: RadioSceneMonitor? = nil, clips: [UUID:RadioSceneClip]? = nil) {
         let began = ContinuousClock.now
@@ -278,6 +323,9 @@ final class RadioSceneStateBox: @unchecked Sendable {
         let d = began.duration(to: .now).components
         RadioSceneTelemetry.knobDragPushNanos += Int(Double(d.seconds)*1e9+Double(d.attoseconds)/1e9)
         RadioSceneTelemetry.knobDragPushes += 1
+    }
+    func setRecorder(_ recorder: RadioSceneWAVRecorder?) {
+        lock.lock(); _recorder = recorder; lock.unlock()
     }
     func txDisplay(_ id: UUID) -> RadioSceneTXDisplay {
         lock.lock(); defer { lock.unlock() }
@@ -296,8 +344,6 @@ final class RadioSceneStateBox: @unchecked Sendable {
         return Array(_rxDisplays.values)
     }
     var txDisplayCount: Int { lock.lock(); defer { lock.unlock() }; return _txDisplays.count }
-    /// UI-side: one invalidation pass over every display, driven by the 20 Hz
-    /// timer. Whatever the producer rendered last is what SwiftUI reads.
     func publishDisplays() {
         lock.lock()
         let tx = Array(_txDisplays.values), rx = Array(_rxDisplays.values)
@@ -307,10 +353,6 @@ final class RadioSceneStateBox: @unchecked Sendable {
     }
 }
 
-/// The audio producer. Runs its own loop on the radio DSP queue: produce one
-/// block, append it straight into the FIFO, store the display snapshot, then
-/// sleep only long enough for the ring to want feeding. It never touches the
-/// MainActor and never notifies SwiftUI — the UI timer decides when to draw.
 final class RadioSceneProducer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.analine.radio.producer",qos: .userInteractive)
     private let processor: RadioSceneProcessor
@@ -320,14 +362,11 @@ final class RadioSceneProducer: @unchecked Sendable {
     private var _running = false
     private var _processingMS = 0.0, _scheduleMS = 0.0, _fifoMinimum = Int.max
     private var _blocks = 0
+    private var _lastError: String?
     var running: Bool { lock.lock(); defer { lock.unlock() }; return _running }
+    var lastError: String? { lock.lock(); defer { lock.unlock() }; return _lastError }
     var processingMS: Double { lock.lock(); defer { lock.unlock() }; return _processingMS }
-    /// Time from wanting a block to having it in the FIFO: DSP plus the wait for
-    /// the queue. When this exceeds the block budget, the audio stutters even
-    /// though the DSP itself is fast.
     var scheduleMS: Double { lock.lock(); defer { lock.unlock() }; return _scheduleMS }
-    /// Lowest FIFO level observed while producing. Zero means the callback found
-    /// nothing to play.
     var fifoMinimum: Int { lock.lock(); defer { lock.unlock() }; return _fifoMinimum }
     var blocksProduced: Int { lock.lock(); defer { lock.unlock() }; return _blocks }
     var displayCount: Int { state.txDisplayCount }
@@ -343,33 +382,38 @@ final class RadioSceneProducer: @unchecked Sendable {
     func stop() { lock.lock(); _running = false; lock.unlock() }
     private func loop() {
         guard running else { return }
-        // Backpressure. The producer must never race ahead of the callback:
-        // a full ring makes the timestamped append throw, and killing the
-        // producer on that error is what silenced the whole scene. Only run
-        // DSP when the ring has room for one more block.
         guard audio.hasRoomForBlock else {
             queue.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in self?.loop() }
             return
         }
         let started = ContinuousClock.now
-        let (settings, monitor, clips) = state.snapshot()
+        let (settings, monitor, clips, recorder) = state.snapshot()
         processor.process(settings: settings, clips: clips) { [weak self] outcome in
             guard let self else { return }
             let result: (frame: RadioSceneFrame, seconds: Double)
-            do { result = try outcome.get() } catch { self.stop(); return }
+            do { result = try outcome.get() } catch {
+                self.lock.lock(); self._lastError = "\(error)"; self.lock.unlock()
+                self.stop()
+                return
+            }
             do {
                 let frame = result.frame, count = 1024
                 let zero = [Float](repeating: 0,count: count)
                 let rxIDs = settings.receivers.map(\.id)
-                let first = rxIDs.first.flatMap { frame.receptions[$0]?.samples } ?? zero
-                let second = rxIDs.dropFirst().first.flatMap { frame.receptions[$0]?.samples } ?? zero
+                let firstRec = rxIDs.first.flatMap { frame.receptions[$0] }
+                let secondRec = rxIDs.dropFirst().first.flatMap { frame.receptions[$0] }
+                let first = firstRec?.samples ?? zero
+                let firstR = firstRec?.rightSamples ?? first
+                let second = secondRec?.samples ?? zero
+                let secondR = secondRec?.rightSamples ?? second
                 let left: [Float], right: [Float]
                 switch monitor {
-                case .first: left = first; right = first
-                case .second: left = second; right = second
-                case .stereo: left = first; right = rxIDs.count > 1 ? second : first
+                case .first: left = first; right = firstR
+                case .second: left = second; right = secondR
+                case .stereo: left = first; right = rxIDs.count > 1 ? second : firstR
                 }
                 try audio.append(left: left,right: right,at: frame.firstAudioSample-firstSample)
+                recorder?.append(left: left, right: right)
                 let time = Double(frame.firstAudioSample)/48_000
                 for (station,spectrum) in frame.transmitSpectra where settings.transmitters.contains(where: { $0.id == station }) {
                     state.txDisplay(station).apply(spectrum)
@@ -385,25 +429,25 @@ final class RadioSceneProducer: @unchecked Sendable {
                 self._fifoMinimum = min(self._fifoMinimum,self.audio.pending)
                 self._blocks += 1
                 self.lock.unlock()
-                // The producer must never wait on the MainActor. Sleep only as
-                // long as the ring can afford; the next loop re-checks room
-                // before running any DSP.
                 let sleep = self.audio.pending < 3072 ? 3_000_000 : 1_500_000
                 self.queue.asyncAfter(deadline: .now() + .nanoseconds(sleep)) { [weak self] in self?.loop() }
             } catch {
-                // A full ring is not fatal: the callback is behind. Retry.
                 self.queue.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in self?.loop() }
             }
         }
     }
 }
 
-/// Per-station change signal. `ObservableObject` invalidates at object level, so
-/// a `@Published settings` on the model rebuilt all eight transmitter cards and
-/// both receivers on every knob tick (measured: 14–17 ms for one move). Each
-/// station gets its own signal, so dragging a knob invalidates that card alone.
+/// Per-station change signal so editing one transmitter redraws that card alone.
 final class RadioSceneStationSignal: ObservableObject {
     func notify() { objectWillChange.send() }
+}
+
+/// Isolated hover state observed only by canvas overlays (propagation map and
+/// waterfall marker overlays), never by `RadioSceneView` or `RadioSceneTXCard`.
+@MainActor
+final class RadioHoverState: ObservableObject {
+    @Published var stationID: UUID?
 }
 
 @MainActor
@@ -411,79 +455,135 @@ final class RadioSceneClock: ObservableObject {
     @Published var playing = false
     @Published var seconds = 0.0
     @Published var processingMS = 0.0
-    /// DSP compute time for the last block, and the end-to-end cost of getting
-    /// that block into the FIFO. The difference is scheduling delay.
     @Published var scheduleMS = 0.0
-    /// Lowest FIFO level seen while producing. A drop to zero means the audio
-    /// callback found nothing to play, whatever the DSP numbers say.
     @Published var fifoMinimum = Int.max
     @Published var underruns: Int64 = 0
-    @Published var status = "默认近频场景可直接听到串台；各 TX 可导入独立音源。"
+    @Published var recording = false
+    @Published var recordingSeconds = 0.0
+    @Published var recordingName = ""
+    @Published var status = L("Default co-channel scene ready; each TX accepts independent audio.")
 }
 
 enum RadioSceneMonitor: String, CaseIterable { case first = "RX 1", second = "RX 2", stereo = "L / R" }
+
 @MainActor
 final class RadioSceneModel: ObservableObject {
-    /// Not published on purpose: ObservableObject invalidation is object-level,
-    /// so a published settings blob would rebuild the whole scene on every knob
-    /// tick. Edits go through `editTX` / `editRX`, which notify only the affected
-    /// station's signal. Structural changes bump `structureVersion` instead.
-    private(set) var settings = RadioSceneSettings.eightStationScene() { didSet { pushParameters() } }
-    /// Bumped when the scene is reconfigured.
+    private(set) var settings = RadioSceneSettings.defaultScene() { didSet { pushParameters() } }
     @Published private(set) var structureVersion = 0
+    let mapSignal = RadioSceneStationSignal()
+    /// Dedicated signal for waterfall carrier & IF passband overlays so markers
+    /// update immediately even while the scene is paused, without rebuilding cards.
+    let markerSignal = RadioSceneStationSignal()
+    let hover = RadioHoverState()
+
+    /// Soloed transmitter IDs. Non-empty solos isolate those channels in DSP
+    /// while preserving every station's underlying `enabled` power switch.
+    private(set) var soloedTX: Set<UUID> = []
+
     private var signals: [UUID:RadioSceneStationSignal] = [:]
     func stationSignal(_ id: UUID) -> RadioSceneStationSignal {
         if let existing = signals[id] { return existing }
         let next = RadioSceneStationSignal(); signals[id] = next; return next
     }
+
+    func isSoloed(_ id: UUID) -> Bool { soloedTX.contains(id) }
+
+    func isEffectivelyOnAir(_ tx: RadioSceneTX) -> Bool {
+        soloedTX.isEmpty ? tx.enabled : soloedTX.contains(tx.id)
+    }
+
+    var effectiveSettings: RadioSceneSettings {
+        guard !soloedTX.isEmpty else { return settings }
+        var copy = settings
+        for i in copy.transmitters.indices {
+            copy.transmitters[i].enabled = soloedTX.contains(copy.transmitters[i].id)
+        }
+        return copy
+    }
+
+    func toggleSolo(_ id: UUID) {
+        if soloedTX.contains(id) { soloedTX.remove(id) }
+        else { soloedTX.insert(id) }
+        pushParameters()
+        for tx in settings.transmitters { stationSignal(tx.id).notify() }
+        mapSignal.notify()
+        markerSignal.notify()
+    }
+
+    func clearSolo() {
+        guard !soloedTX.isEmpty else { return }
+        soloedTX.removeAll()
+        pushParameters()
+        for tx in settings.transmitters { stationSignal(tx.id).notify() }
+        mapSignal.notify()
+        markerSignal.notify()
+    }
+
     func editTX(_ id: UUID,_ body: (inout RadioSceneTX) -> Void) {
         guard let n = settings.transmitters.firstIndex(where: { $0.id == id }) else { return }
-        body(&settings.transmitters[n]); stationSignal(id).notify()
+        let before = settings.transmitters[n]
+        body(&settings.transmitters[n])
+        let after = settings.transmitters[n]
+        if soloedTX.contains(id), !after.enabled, before.enabled {
+            soloedTX.remove(id)
+            for tx in settings.transmitters where tx.id != id { stationSignal(tx.id).notify() }
+        }
+        stationSignal(id).notify()
+        mapSignal.notify()
+        if before.carrierHz != after.carrierHz || before.enabled != after.enabled ||
+           before.mode != after.mode ||
+           before.parameters.bandwidth(before.mode) != after.parameters.bandwidth(after.mode) {
+            markerSignal.notify()
+        }
     }
+
     func editRX(_ id: UUID,_ body: (inout RadioSceneRX) -> Void) {
         guard let n = settings.receivers.firstIndex(where: { $0.id == id }) else { return }
-        body(&settings.receivers[n]); stationSignal(id).notify()
+        let before = settings.receivers[n]
+        body(&settings.receivers[n])
+        let after = settings.receivers[n]
+        stationSignal(id).notify()
+        mapSignal.notify()
+        if before.tuningHz != after.tuningHz || before.enabled != after.enabled ||
+           before.mode != after.mode ||
+           before.parameters.bandwidth(before.mode) != after.parameters.bandwidth(after.mode) {
+            markerSignal.notify()
+        }
     }
-    private func bumpStructure() { structureVersion += 1 }
-    /// Global scene knobs (noise floor, reflection, reference carrier). They move
-    /// every marker in the scene, so a scene-wide refresh is correct here; they
-    /// live in a popover and are adjusted far less often than a station knob.
+
+    private func bumpStructure() {
+        structureVersion += 1
+        mapSignal.notify()
+        markerSignal.notify()
+    }
+
     func edit(_ body: (inout RadioSceneSettings) -> Void) {
         body(&settings); bumpStructure()
     }
-    /// Scenario setup helper: replaces part of the configuration and refreshes
-    /// every marker, since a setup change can move any of them.
+
     func configure(_ body: (inout RadioSceneSettings) -> Void) {
         body(&settings); bumpStructure()
     }
+
     @Published var monitor: RadioSceneMonitor = .first { didSet { pushParameters() } }
     @Published var muted = false { didSet { audio.muted = muted } }
     @Published var volume: Float = 0.4 { didSet { audio.volume = volume } }
     @Published var sourceNames: [UUID:String] = [:]
     @Published var loading: UUID?
-    /// Which receiver feeds the environment waterfall. `nil` follows the first
-    /// receiver, so removing RX 1 falls back instead of leaving an empty panel.
     @Published var environmentRX: UUID?
     let clock = RadioSceneClock()
     private let audio = RadioSceneAudioOutput()
+    private var activeRecorder: RadioSceneWAVRecorder?
     private(set) var clips: [UUID:RadioSceneClip] = [:] { didSet { sourcesRevision += 1 } }
-    /// Bumped whenever the decoded sources change, so the DSP actor is told at
-    /// most once per edit instead of every audio block.
     private var sourcesRevision = 0
     private var task: Task<Void,Never>?
     private var generation = 0
     private var playbackStart = 0.0
-    /// The parameter snapshot the running producer reads. Kept alive by the
-    /// MainActor so the producer never sees a freed box.
     private var state: RadioSceneStateBox?
-    /// Kept for diagnostics and for tests to observe block production.
     private var producer: RadioSceneProducer?
     var producerBlocks: Int { producer?.blocksProduced ?? 0 }
-    /// Diagnostic: whether the producer's display dictionary is the model's.
     var producerDisplayCount: Int { producer?.displayCount ?? -1 }
-    /// Diagnostic: whether the native output engine actually started.
     var audioRunning: Bool { audio.running }
-    /// Diagnostic: FIFO level as seen by the producer loop.
     var audioPending: Int { audio.pending }
     var audioConsumed: Int64 { audio.consumed }
     var playbackStarted: Bool { audio.startRequested }
@@ -492,103 +592,268 @@ final class RadioSceneModel: ObservableObject {
     var audioSnapshot: (pending: Int, consumed: Int64, underrun: Int64) { audio.snapshotValue }
     var audioRanTime: Double { audio.ranSeconds }
     var audioOverruns: Int { audio.overruns }
-    /// Let the MainActor push a knob turn to the producer without awaiting it.
+
     private func pushParameters() {
-        state?.update(settings: settings, monitor: monitor, clips: clips)
+        state?.update(settings: effectiveSettings, monitor: monitor, clips: clips)
     }
+
     func txDisplay(_ id: UUID) -> RadioSceneTXDisplay { state?.txDisplay(id) ?? cachedBox.txDisplay(id) }
     func rxDisplay(_ id: UUID) -> RadioSceneRXDisplay { state?.rxDisplay(id) ?? cachedBox.rxDisplay(id) }
-    /// The box used before playback starts; replaced by the running producer's.
-    private lazy var cachedBox = RadioSceneStateBox(settings: settings, monitor: monitor, clips: clips, firstSample: 0)
+    private lazy var cachedBox = RadioSceneStateBox(settings: effectiveSettings, monitor: monitor, clips: clips, firstSample: 0)
+
     var environmentReceiverID: UUID? {
         if let environmentRX, settings.receivers.contains(where: { $0.id == environmentRX }) { return environmentRX }
         return settings.receivers.first?.id
     }
+
     func addRX() {
         guard settings.receivers.count < RadioSceneSettings.receiverSlots else { return }
-        var next = RadioSceneRX(); next.tuningHz = settings.transmitters.last?.carrierHz ?? 0
+        var next = RadioSceneRX()
+        next.tuningHz = settings.transmitters.first(where: \.enabled)?.carrierHz ?? RadioSceneSettings.defaultFrequencyHz
         settings.receivers.append(next); bumpStructure()
     }
+
     func removeRX(_ id: UUID) {
+        let removedIndex = settings.receivers.firstIndex { $0.id == id }
         settings.receivers.removeAll { $0.id == id }
         state?.removeRX(id); cachedBox.removeRX(id)
         if environmentRX == id { environmentRX = nil }
+        if settings.receivers.count == 1 && monitor == .second {
+            monitor = .first
+        } else if removedIndex == 0 && settings.receivers.count == 1 && monitor == .second {
+            monitor = .first
+        }
         if settings.receivers.isEmpty { pause() }
         bumpStructure()
     }
-    /// The scenarios only ever compare two stations. Rather than delete the
-    /// other six, they are powered down: the rack is fixed at eight slots, so a
-    /// demo is a configuration of the same eight, not a different list.
+
     func demo(_ kind: Int) {
         let resume = clock.playing; pause(); clock.seconds = 0
-        var next = RadioSceneSettings.eightStationScene()
+        soloedTX.removeAll()
+        var next = RadioSceneSettings.defaultScene()
+        let baseHz = RadioSceneSettings.defaultFrequencyHz
         for slot in next.transmitters.indices {
             next.transmitters[slot].enabled = slot < 2
             next.transmitters[slot].mode = .am
             next.transmitters[slot].powerDB = slot == 1 ? -3 : 0
-            next.transmitters[slot].carrierHz = slot == 1 ? 1_500 : 0
+            next.transmitters[slot].carrierHz = slot == 1 ? baseHz + 1_500 : baseHz
+            next.transmitters[slot].positionKm = slot == 0 ? 1.0 : -1.0
+            next.transmitters[slot].positionYKm = 0
         }
         next.transmitters[0].toneHz = 440
         next.transmitters[1].toneHz = 880
-        var sideband = RadioSceneRX(); sideband.mode = .usb
-        next.receivers[1] = sideband
+        next.receivers[0].mode = .am; next.receivers[0].tuningHz = baseHz
+        next.receivers[0].positionKm = 0; next.receivers[0].positionYKm = 0
+        var secondRX = RadioSceneRX(); secondRX.mode = .usb; secondRX.tuningHz = baseHz
+        secondRX.positionKm = 0.2; secondRX.positionYKm = 0
+        next.receivers[1] = secondRX
         if kind == 1 {
-            next.transmitters[1].carrierHz = 12_000
-            next.receivers[1].mode = .am; next.receivers[1].tuningHz = 12_000
+            next.transmitters[1].carrierHz = baseHz + 12_000
+            next.receivers[1].mode = .am; next.receivers[1].tuningHz = baseHz + 12_000
         } else if kind == 2 {
-            for n in next.transmitters.indices { next.transmitters[n].mode = .fm; next.transmitters[n].carrierHz = 0 }
+            for n in next.transmitters.indices { next.transmitters[n].mode = .fm; next.transmitters[n].carrierHz = baseHz }
             next.transmitters[1].powerDB = -12
-            for n in next.receivers.indices { next.receivers[n].mode = .fm }
+            for n in next.receivers.indices { next.receivers[n].mode = .fm; next.receivers[n].tuningHz = baseHz }
+        } else if kind == 3 {
+            next.propagation.dimension = .twoD
+            next.propagation.ridgeEnabled = true
+            next.propagation.ridgeHeightM = 95
+            next.propagation.ridgePositionXKm = 2.0
+            next.propagation.ridgePositionYKm = 0.0
+            next.propagation.groundReflection = 0.5
+            next.transmitters[0].mode = .fm; next.transmitters[0].carrierHz = 50_100_000
+            next.transmitters[0].positionKm = 4.0; next.transmitters[0].positionYKm = 0.5; next.transmitters[0].powerDB = 0
+            next.transmitters[1].mode = .fm; next.transmitters[1].carrierHz = 2_412_000_000
+            next.transmitters[1].positionKm = 4.0; next.transmitters[1].positionYKm = -0.5; next.transmitters[1].powerDB = 0
+            next.receivers[0].mode = .fm; next.receivers[0].tuningHz = 50_100_000
+            next.receivers[1].mode = .fm; next.receivers[1].tuningHz = 2_412_000_000
+        } else if kind == 4 {
+            // WFM Stereo + RDS broadcast demo (98.5 MHz)
+            next.transmitters[0].enabled = true
+            next.transmitters[1].enabled = false
+            next.transmitters[0].mode = .wfm
+            next.transmitters[0].carrierHz = 98_500_000
+            next.transmitters[0].toneHz = 440
+            next.transmitters[0].positionKm = 1.5
+            next.transmitters[0].parameters.wfm.stationName = "ANALINE"
+            next.transmitters[0].parameters.wfm.radioText = "WFM STEREO 98.5 MHZ"
+            next.receivers[0].mode = .wfm; next.receivers[0].tuningHz = 98_500_000
+            next.receivers[1].mode = .fm; next.receivers[1].tuningHz = 98_500_000
+        } else if kind == 5 {
+            // RTTY 45.45 baud / 170 Hz shift demo (145.0 MHz)
+            next.transmitters[0].enabled = true
+            next.transmitters[1].enabled = false
+            next.transmitters[0].mode = .rtty
+            next.transmitters[0].carrierHz = 145_000_000
+            next.transmitters[0].rttyText = "RYRYRY CQ DE ANA LINE 73"
+            next.transmitters[0].parameters.rtty.baudRate = 45.45
+            next.transmitters[0].parameters.rtty.shiftHz = 170
+            next.transmitters[0].parameters.rtty.polarity = .normal
+            next.transmitters[0].parameters.rtty.stopBits = .onePointFive
+            next.receivers[0].mode = .rtty; next.receivers[0].tuningHz = 145_000_000
+            next.receivers[0].parameters.rtty.polarity = .normal
+            next.receivers[1].mode = .rtty; next.receivers[1].tuningHz = 145_000_000
+            next.receivers[1].parameters.rtty.polarity = .reverse
         }
         settings = next
         clips = [:]; sourceNames = [:]; environmentRX = nil
         state?.clearDisplays(); cachedBox.clearDisplays(); bumpStructure()
-        clock.status = kind == 2 ? "FM 同频捕获：调整第二台功率，比较强弱台与等功率竞争。" : kind == 1 ? "邻频场景：收窄 RX 带宽可减少相邻台进入。" : "串台场景：关闭第二个 TX，比较真实 RF 叠加前后的声音。"
+        clock.status = switch kind {
+        case 1: L("Adjacent-channel demo (100.000 / 100.012 MHz): narrow RX IF BW to reject adjacent station.")
+        case 2: L("FM capture demo (100.000 MHz): sweep CH 02 power to hear stronger-station capture.")
+        case 3: L("Cross-band 2D propagation: RX1 on 50.1 MHz (VHF) vs RX2 on 2412 MHz (S-band); drag ridge to compare diffraction.")
+        case 4: L("WFM Stereo + RDS (98.5 MHz): listen to stereo pilot lock & RDS; add noise or ridge to hear stereo collapse to mono.")
+        case 5: L("RTTY 45.45 / 170 Hz (145.0 MHz): RX1 Normal decodes cleanly; compare with RX2 Reverse polarity.")
+        default: L("Co-channel crosstalk (100.000 / 100.0015 MHz): toggle CH 02 or press S to compare summed RF.")
+        }
         if resume { play() }
     }
+
     func chooseSource(_ id: UUID) {
         guard loading == nil else { return }
-        let panel = NSOpenPanel(); panel.allowsMultipleSelection = false
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.audio]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        importAudioFile(url, for: id)
+    }
+
+    func dropSource(_ id: UUID, providers: [NSItemProvider]) -> Bool {
+        guard loading == nil,
+              let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { [weak self] item, _ in
+            let droppedURL: URL?
+            if let data = item as? Data { droppedURL = URL(dataRepresentation: data, relativeTo: nil) }
+            else if let nsURL = item as? NSURL { droppedURL = nsURL as URL }
+            else { droppedURL = item as? URL }
+            guard let url = droppedURL else { return }
+            Task { @MainActor [weak self] in
+                self?.importAudioFile(url, for: id)
+            }
+        }
+        return true
+    }
+
+    private func importAudioFile(_ url: URL, for id: UUID) {
+        guard loading == nil else { return }
         loading = id
         Task {
             do {
-                let pcm = try await Task.detached { try RadioAudioFile.read(url) }.value
-                if settings.transmitters.contains(where: { $0.id == id }) { setSource(id,samples: pcm,name: url.lastPathComponent) }
-            } catch { clock.status = error.localizedDescription }
+                let stereo = try await Task.detached { try RadioAudioFile.readStereo(url) }.value
+                if settings.transmitters.contains(where: { $0.id == id }) {
+                    setSource(id, samples: stereo.left, rightSamples: stereo.right, name: url.lastPathComponent)
+                    clock.status = String(format: L("Loaded audio: %@"), url.lastPathComponent)
+                }
+            } catch {
+                clock.status = error.localizedDescription
+            }
             loading = nil
         }
     }
-    /// Installs a looping source for one transmitter. Shared by the importer and
-    /// by tests so both take exactly the same path.
-    func setSource(_ id: UUID,samples: [Float],name: String) {
+
+    func setSource(_ id: UUID, samples: [Float], rightSamples: [Float]? = nil, name: String) {
         guard !samples.isEmpty else { return }
-        clips[id] = RadioSceneClip(samples: samples,startSample: Int64(clock.seconds*48_000))
+        clips[id] = RadioSceneClip(samples: samples, rightSamples: rightSamples, startSample: Int64(clock.seconds * 48_000))
         sourceNames[id] = name
         pushParameters()
+        stationSignal(id).notify()
     }
-    func clearSource(_ id: UUID) { clips[id] = nil; sourceNames[id] = nil; pushParameters() }
+
+    func seekSource(_ id: UUID, toSeconds seconds: Double) {
+        guard let existing = clips[id], !existing.samples.isEmpty else { return }
+        let clamped = min(existing.durationSeconds, max(0, seconds))
+        let currentSample = Int64(clock.seconds * 48_000)
+        let targetOffset = Int64((clamped * 48_000).rounded())
+        clips[id] = RadioSceneClip(samples: existing.samples, rightSamples: existing.rightSamples, startSample: currentSample - targetOffset)
+        pushParameters()
+    }
+
+    func clearSource(_ id: UUID) {
+        clips[id] = nil
+        sourceNames[id] = nil
+        pushParameters()
+        stationSignal(id).notify()
+    }
+
+    // MARK: - Stereo WAV Recording
+
+    func toggleRecording() {
+        if activeRecorder != nil {
+            stopRecording()
+            return
+        }
+        guard !settings.receivers.isEmpty else {
+            clock.status = L("Add an RX receiver before recording.")
+            return
+        }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.wav]
+        panel.nameFieldStringValue = "AnaLine-Radio.wav"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try startRecording(to: url)
+        } catch {
+            clock.status = L("Recording failed:") + " \(error.localizedDescription)"
+        }
+    }
+
+    func startRecording(to url: URL) throws {
+        stopRecording(silent: true)
+        let recorder = try RadioSceneWAVRecorder(url: url)
+        activeRecorder = recorder
+        clock.recording = true
+        clock.recordingSeconds = 0
+        clock.recordingName = url.lastPathComponent
+        if !clock.playing {
+            play()
+        }
+        state?.setRecorder(recorder)
+        clock.status = String(format: L("Recording stereo output to %@…"), url.lastPathComponent)
+    }
+
+    func stopRecording(silent: Bool = false) {
+        guard let recorder = activeRecorder else { return }
+        activeRecorder = nil
+        state?.setRecorder(nil)
+        let fileName = recorder.url.lastPathComponent
+        let secs = recorder.recordedSeconds
+        clock.recording = false
+        clock.recordingSeconds = 0
+        clock.recordingName = ""
+        recorder.finish()
+        if !silent {
+            clock.status = String(format: L("Saved WAV recording · %.1f s · %@"), secs, fileName)
+        }
+    }
+
     func toggle() { if clock.playing { pause() } else { play() } }
+
     func pause() {
+        if activeRecorder != nil { stopRecording() }
         if clock.playing { clock.seconds = playbackStart+audio.mediaSeconds }
         generation += 1; task?.cancel(); task = nil; clock.playing = false; audio.stop(); state = nil; producer?.stop(); producer = nil
     }
+
     func resetTime() {
         let resume = clock.playing; pause(); clock.seconds = 0
-        // Clear every live receiver display, not a stale side dictionary.
         for display in (state ?? cachedBox).rxDisplayValues { display.clear() }
         if resume { play() }
     }
+
     func play() {
-        guard !settings.receivers.isEmpty else { clock.status = "请先添加 RX。"; return }
+        guard !settings.receivers.isEmpty else { clock.status = L("Add an RX receiver first."); return }
+        let existingRecorder = activeRecorder
+        activeRecorder = nil
         pause()
-        do { try settings.validate(); try audio.prepare() } catch { clock.status = "场景启动失败：\(error)"; return }
+        activeRecorder = existingRecorder
+        if existingRecorder != nil { clock.recording = true; clock.recordingName = existingRecorder?.url.lastPathComponent ?? "" }
+        do { try effectiveSettings.validate(); try audio.prepare() } catch { clock.status = L("Scene failed to start:") + " \(error)"; return }
         let id = generation, firstSample = Int64(clock.seconds*48_000)
         playbackStart = Double(firstSample)/48_000; clock.playing = true; clock.underruns = 0
-        let box = RadioSceneStateBox(settings: settings, monitor: monitor, clips: clips, firstSample: firstSample)
-        // Starting swaps the display objects that cards observe. Publish this
-        // structural change once; clock-only updates cannot reconnect a card
-        // that was created before playback to the producer's new display box.
+        let box = RadioSceneStateBox(settings: effectiveSettings, monitor: monitor, clips: clips,
+                                     recorder: activeRecorder, firstSample: firstSample)
         objectWillChange.send()
         cachedBox = box
         self.state = box
@@ -600,8 +865,6 @@ final class RadioSceneModel: ObservableObject {
             producer.start()
             var published = false, lastUI = ContinuousClock.now
             while !Task.isCancelled, self.generation == id, producer.running {
-                // The producer never waits on the MainActor; the MainActor only
-                // publishes statistics and reads the parameter box it owns.
                 let now = ContinuousClock.now
                 if !published || now-lastUI >= .milliseconds(50) {
                     published = true; lastUI = now
@@ -610,16 +873,23 @@ final class RadioSceneModel: ObservableObject {
                     self.clock.processingMS = producer.processingMS
                     self.clock.scheduleMS = producer.scheduleMS
                     self.clock.fifoMinimum = producer.fifoMinimum
-                    // One invalidation pass per tick. The producer has already
-                    // rendered the newest snapshot; a slow GUI simply draws that
-                    // instead of queueing one update per audio block.
+                    if let rec = self.activeRecorder {
+                        self.clock.recordingSeconds = rec.recordedSeconds
+                    }
                     self.state?.publishDisplays()
                 }
                 if self.audio.pending >= 3072, !self.audio.running { try? self.audio.start() }
                 try? await Task.sleep(for: .milliseconds(50))
             }
             producer.stop()
+            if self.generation == id, !Task.isCancelled, self.clock.playing {
+                let err = producer.lastError
+                self.pause()
+                if let err { self.clock.status = L("DSP stopped:") + " \(err)" }
+            }
         }
-        clock.status = "共享 I/Q 场景正在运行；L / R 将两台 RX 分别送到左右声道。"
+        if activeRecorder == nil {
+            clock.status = L("Shared I/Q RF scene running; L / R routes RX 1 & RX 2 to stereo ears.")
+        }
     }
 }

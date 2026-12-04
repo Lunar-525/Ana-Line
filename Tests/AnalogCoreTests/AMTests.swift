@@ -48,6 +48,37 @@ final class AMTests: XCTestCase {
         let output = try engine.process([Float](repeating: 0, count: 9600))
         XCTAssertLessThan(output.suffix(2000).map { abs($0) }.max() ?? 0, 1e-4)
     }
+    func testAMAGCStabilizesWeakAndStrongCarriers() throws {
+        let pcm = (0..<24_000).map { Float(0.3 * sin(2 * Double.pi * 1000 * Double($0) / 48_000)) }
+        var tx = try AMTransmitter()
+        let baseIQ = try tx.transmit(pcm)
+
+        func run(scale: Float, agc: Bool) throws -> (amp: Double, gainDB: Float) {
+            var s = AMSettings(); s.agcEnabled = agc; s.agcAttackMS = 10; s.agcReleaseMS = 150; s.agcMaxGainDB = 40
+            var rx = try AMReceiver(settings: s)
+            let scaled = FMIQ(sampleRate: baseIQ.sampleRate, firstSampleIndex: 0,
+                              i: baseIQ.i.map { $0 * scale }, q: baseIQ.q.map { $0 * scale })
+            let out = try rx.receive(scaled)
+            let tail = Array(out.suffix(8192))
+            var c = 0.0, si = 0.0
+            for n in tail.indices {
+                let a = 2 * Double.pi * 1000 * Double(n) / 48_000
+                c += Double(tail[n]) * cos(a); si += Double(tail[n]) * sin(a)
+            }
+            return (2 * hypot(c, si) / Double(tail.count), rx.currentGainDB)
+        }
+
+        let ref = try run(scale: 1.0, agc: false).amp
+        let weakNoAGC = try run(scale: 0.0316, agc: false).amp // -30 dB
+        let weakAGC = try run(scale: 0.0316, agc: true)
+        let strongAGC = try run(scale: 4.0, agc: true)         // +12 dB
+
+        XCTAssertLessThan(weakNoAGC / ref, 0.05)
+        XCTAssertEqual(weakAGC.amp / ref, 1.0, accuracy: 0.12)
+        XCTAssertGreaterThan(weakAGC.gainDB, 25)
+        XCTAssertEqual(strongAGC.amp / ref, 1.0, accuracy: 0.12)
+        XCTAssertLessThan(strongAGC.gainDB, -9)
+    }
     func testStreamingThroughput() throws {
         #if DEBUG
         throw XCTSkip("Measure production DSP with -c release")

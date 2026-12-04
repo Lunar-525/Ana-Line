@@ -23,7 +23,7 @@ final class RadioSceneUITests: XCTestCase {
         model.editTX(model.settings.transmitters[0].id) { $0.enabled = false }
         XCTAssertEqual(model.settings.transmitters.count,RadioSceneSettings.transmitterSlots)
         XCTAssertFalse(model.settings.transmitters[0].enabled)
-        XCTAssertEqual(model.settings.transmitters.filter(\.enabled).count,RadioSceneSettings.transmitterSlots-1)
+        XCTAssertEqual(model.settings.transmitters.filter(\.enabled).count,RadioSceneSettings.defaultEnabledTransmitters-1)
         model.removeRX(model.settings.receivers[0].id)
         XCTAssertEqual(model.settings.receivers.count,1)
     }
@@ -106,9 +106,14 @@ final class RadioSceneUITests: XCTestCase {
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds,to: bitmap)
         let data = try XCTUnwrap(bitmap.representation(using: .png,properties: [:]))
-        try data.write(to: URL(fileURLWithPath: "/tmp/analine-radio-scene.png"))
+        let sceneOut = URL(fileURLWithPath: "/tmp/analine-radio-scene.png")
+        if (try? data.write(to: sceneOut)) == nil {
+            let fallback = FileManager.default.temporaryDirectory.appendingPathComponent("analine-radio-scene-\(UUID().uuidString).png")
+            defer { try? FileManager.default.removeItem(at: fallback) }
+            try data.write(to: fallback)
+        }
         window.close()
-        XCTAssertEqual(model.settings.transmitters.count,8)
+        XCTAssertEqual(model.settings.transmitters.count,RadioSceneSettings.transmitterSlots)
         XCTAssertNotNil(model.rxDisplay(model.settings.receivers[1].id).history.image)
         let first = model.rxDisplay(model.settings.receivers[0].id)
         XCTAssertGreaterThan(first.levelDB,-60,"An AM receiver on a live carrier must report recovered audio")
@@ -143,19 +148,19 @@ final class RadioSceneUITests: XCTestCase {
         XCTAssertTrue(history.trace.isEmpty)
     }
     @MainActor func testReceiverBandBracketMatchesDemodulation() {
-        var rx = RadioSceneRX(); rx.tuningHz = 10_000
+        var rx = RadioSceneRX(); rx.tuningHz = 100_010_000
         rx.mode = .usb; rx.parameters.ssb.audioBandwidthHz = 3_000
-        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).lowerBound,10_200,accuracy: 0.001)
-        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).upperBound,13_000,accuracy: 0.001)
+        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).lowerBound,100_010_200,accuracy: 0.001)
+        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).upperBound,100_013_000,accuracy: 0.001)
         rx.mode = .lsb
-        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).lowerBound,7_000,accuracy: 0.001)
-        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).upperBound,9_800,accuracy: 0.001)
+        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).lowerBound,100_007_000,accuracy: 0.001)
+        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).upperBound,100_009_800,accuracy: 0.001)
         rx.mode = .cw; rx.parameters.cw.receiveBandwidthHz = 800
-        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).lowerBound,9_600,accuracy: 0.001)
-        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).upperBound,10_400,accuracy: 0.001)
+        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).lowerBound,100_009_600,accuracy: 0.001)
+        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).upperBound,100_010_400,accuracy: 0.001)
         rx.mode = .am; rx.parameters.am.audioBandwidthHz = 5_000
-        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).lowerBound,2_500,accuracy: 0.001)
-        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).upperBound,17_500,accuracy: 0.001)
+        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).lowerBound,100_002_500,accuracy: 0.001)
+        XCTAssertEqual(RadioSceneMarkerOverlay.band(rx).upperBound,100_017_500,accuracy: 0.001)
     }
     @MainActor func testEnvelopeAndLevelReset() {
         let display = RadioSceneRXDisplay()
@@ -170,5 +175,121 @@ final class RadioSceneUITests: XCTestCase {
         XCTAssertFalse(display.overloaded)
         XCTAssertEqual(RadioSceneRXDisplay.envelope([],columns: 4),[])
         XCTAssertEqual(RadioSceneRXDisplay.envelope([0.2,0.8,0.4,0.6],columns: 2),[0.8,0.6])
+    }
+    @MainActor func testImportedSourceSeekUpdatesClipPosition() {
+        let model = RadioSceneModel()
+        let txID = model.settings.transmitters[0].id
+        let tenSeconds = [Float](repeating: 0.25, count: 48_000 * 10)
+        model.setSource(txID, samples: tenSeconds, name: "demo.wav")
+        model.clock.seconds = 2.0
+        model.seekSource(txID, toSeconds: 6.5)
+        let clip = try! XCTUnwrap(model.clips[txID])
+        XCTAssertEqual(clip.durationSeconds, 10.0, accuracy: 0.001)
+        XCTAssertEqual(clip.positionSeconds(at: Int64(model.clock.seconds * 48_000)), 6.5, accuracy: 0.01)
+    }
+
+    @MainActor func testSoloIsolatesTransmittersWithoutMutatingPowerSwitches() {
+        let model = RadioSceneModel()
+        let ch1 = model.settings.transmitters[0].id
+        let ch2 = model.settings.transmitters[1].id
+        let ch6 = model.settings.transmitters[5].id // initially powered off
+        XCTAssertTrue(model.settings.transmitters[0].enabled)
+        XCTAssertTrue(model.settings.transmitters[1].enabled)
+        XCTAssertFalse(model.settings.transmitters[5].enabled)
+
+        model.toggleSolo(ch6)
+        XCTAssertTrue(model.isSoloed(ch6))
+        XCTAssertFalse(model.isEffectivelyOnAir(model.settings.transmitters[0]))
+        XCTAssertTrue(model.isEffectivelyOnAir(model.settings.transmitters[5]))
+        XCTAssertEqual(model.effectiveSettings.transmitters.filter(\.enabled).map(\.id), [ch6])
+        // Underlying power switches remain untouched across 16 slots
+        XCTAssertEqual(model.settings.transmitters.count, RadioSceneSettings.transmitterSlots)
+        XCTAssertTrue(model.settings.transmitters[0].enabled)
+        XCTAssertFalse(model.settings.transmitters[5].enabled)
+
+        model.toggleSolo(ch2)
+        XCTAssertEqual(Set(model.effectiveSettings.transmitters.filter(\.enabled).map(\.id)), [ch2, ch6])
+
+        model.clearSolo()
+        XCTAssertTrue(model.soloedTX.isEmpty)
+        XCTAssertTrue(model.isEffectivelyOnAir(model.settings.transmitters[0]))
+        XCTAssertFalse(model.isEffectivelyOnAir(model.settings.transmitters[5]))
+        _ = ch1
+    }
+
+    @MainActor func testPausedMarkerSignalFiresOnFrequencyChangeButSkipsPowerFader() {
+        let model = RadioSceneModel()
+        var markerUpdates = 0
+        let sub = model.markerSignal.objectWillChange.sink { markerUpdates += 1 }
+        defer { sub.cancel() }
+
+        let tx0 = model.settings.transmitters[0].id
+        model.editTX(tx0) { $0.powerDB = -6 }
+        XCTAssertEqual(markerUpdates, 0, "Fader moves do not shift carrier or passband markers")
+
+        model.editTX(tx0) { $0.carrierHz += 5_000 }
+        XCTAssertEqual(markerUpdates, 1, "Paused TX frequency move must immediately refresh waterfall markers")
+
+        let rx0 = model.settings.receivers[0].id
+        model.editRX(rx0) { $0.parameters.am.audioBandwidthHz = 8_000 }
+        XCTAssertEqual(markerUpdates, 2, "Paused RX bandwidth resize must immediately refresh passband brackets")
+    }
+
+    func testWAVRecorderWritesStereoAudioFrames() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("analine-radio-rec-\(UUID().uuidString).wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        let recorder = try RadioSceneWAVRecorder(url: url)
+        let left = (0..<1024).map { Float(0.4 * sin(2 * Double.pi * Double($0) / 64.0)) }
+        let right = (0..<1024).map { Float(0.25 * cos(2 * Double.pi * Double($0) / 64.0)) }
+        for _ in 0..<10 {
+            recorder.append(left: left, right: right)
+        }
+        XCTAssertEqual(recorder.writtenSamples, 10_240)
+
+        await withCheckedContinuation { continuation in
+            recorder.finish { _ in continuation.resume() }
+        }
+
+        let decoded = try RadioAudioFile.read(url)
+        XCTAssertEqual(decoded.count, 10_240, accuracy: 64)
+    }
+
+    @MainActor func testRenderFullDefaultWindowWorkspace() async throws {
+        let preview = PreviewModel()
+        preview.tool = .radio
+        let processor = RadioSceneProcessor(startSample: 0)
+        for _ in 0..<12 {
+            let result = try await processor.process(settings: preview.radio.settings, clips: [:])
+            preview.radio.clock.seconds = Double(result.frame.firstAudioSample) / 48_000
+            preview.radio.clock.processingMS = result.seconds * 1000
+            for (id, spectrum) in result.frame.transmitSpectra { preview.radio.txDisplay(id).apply(spectrum) }
+            for (id, reception) in result.frame.receptions { preview.radio.rxDisplay(id).apply(reception, time: preview.radio.clock.seconds) }
+        }
+        let view = ContentView(languageStore: LanguageStore(), model: preview)
+            .frame(width: 1200, height: 900)
+            .environment(\.colorScheme, .dark)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1200, height: 900),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        host.frame = NSRect(x: 0, y: 0, width: 1200, height: 900)
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(120))
+        host.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        host.cacheDisplay(in: host.bounds, to: bitmap)
+        let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        let workspaceOut = URL(fileURLWithPath: "/tmp/analine-radio-workspace-1200x900.png")
+        if (try? data.write(to: workspaceOut)) == nil {
+            let fallback = FileManager.default.temporaryDirectory.appendingPathComponent("analine-radio-workspace-\(UUID().uuidString).png")
+            defer { try? FileManager.default.removeItem(at: fallback) }
+            try data.write(to: fallback)
+        }
+        window.close()
     }
 }

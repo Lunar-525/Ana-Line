@@ -1,0 +1,241 @@
+import Foundation
+
+/// Spatial topology for the shared radio propagation environment.
+public enum RadioPropagationDimension: String, CaseIterable, Codable, Sendable {
+    case oneD = "1D"
+    case twoD = "2D"
+}
+
+/// Propagation, terrain and atmospheric model for the 30–3000 MHz shared radio
+/// scene. All frequency-dependent terms evaluate continuously over carrier
+/// frequency so there are no artificial band-edge jumps.
+public struct RadioPropagationSettings: Codable, Equatable, Sendable {
+    public var dimension: RadioPropagationDimension = .oneD
+    /// Earth curvature effective radius multiplier (4/3 standard atmosphere).
+    public var refractionK: Float = 4 / 3
+    /// Optional terrain ridge / obstacle obstructing links.
+    public var ridgeEnabled = false
+    public var ridgeHeightM: Float = 85
+    /// Obstacle position in km (1D uses X; 2D uses both X and Y).
+    public var ridgePositionXKm: Double = 0
+    public var ridgePositionYKm: Double = 0
+    /// Obstacle influence radius in 2D mode (km).
+    public var ridgeRadiusKm: Double = 1.5
+    /// Specular ground reflection coefficient (0 = off, up to 0.85).
+    public var groundReflection: Float = 0
+    /// RMS terrain roughness (m) for Rayleigh specular attenuation at UHF/SHF.
+    public var surfaceRoughnessM: Float = 0.08
+    /// Weather, rain/fog attenuation, lightning and low-VHF sporadic-E.
+    public var weather = TVWeatherSettings()
+
+    public init() {}
+
+    public func validate() throws {
+        let fChecks: [(Float, ClosedRange<Float>)] = [
+            (refractionK, 0.65...4),
+            (ridgeHeightM, 0...600),
+            (groundReflection, 0...0.85),
+            (surfaceRoughnessM, 0...2),
+            (weather.rainMMHour, 0...120),
+            (weather.snowMMHour, 0...20),
+            (weather.fogGramsM3, 0...0.5),
+            (weather.humidityPercent, 0...100),
+            (weather.temperatureC, -30...50),
+            (weather.sunlight, 0...1),
+            (weather.clutter, 0...1),
+            (weather.lightning, 0...1),
+            (weather.lightningRatePerMinute, 0...120),
+            (weather.ionization, 0...1)
+        ]
+        guard fChecks.allSatisfy({ $0.0.isFinite && $0.1.contains($0.0) }),
+              ridgePositionXKm.isFinite, (-10...10).contains(ridgePositionXKm),
+              ridgePositionYKm.isFinite, (-10...10).contains(ridgePositionYKm),
+              ridgeRadiusKm.isFinite, (0.2...8).contains(ridgeRadiusKm) else {
+            throw FMError.invalidSettings
+        }
+    }
+}
+
+/// Evaluated link budget and multipath geometry for one TX -> RX pair.
+public struct RadioPropagationReport: Sendable {
+    public let distanceM: Double
+    public let azimuthRadians: Double
+    public let spaceLossDB: Double
+    public let diffractionLossDB: Double
+    public let weatherLossDB: Double
+    /// Net path gain relative to 100 MHz at 1 km free space.
+    public let relativeGainDB: Double
+    public let refractionK: Double
+    public let fresnelRadiusM: Double
+    public let clearanceM: Double
+    public let obstructed: Bool
+    public let directDelaySeconds: Double
+    public let groundDelaySeconds: Double
+    public let groundAmplitude: Double
+    public let clutterAmplitude: Double
+    public let clutterDopplerHz: Double
+    public let thermalNoiseScale: Float
+}
+
+public enum RadioPropagationModel {
+    public static let speedOfLight = 299_792_458.0
+    public static let earthRadiusM = 6_371_000.0
+    /// Reference frequency (100 MHz) and distance (1 km) where 0 dB link gain
+    /// corresponds to unit carrier amplitude before TX power and RX gain.
+    public static let referenceFrequencyHz = 100_000_000.0
+    public static let referenceDistanceM = 1_000.0
+
+    /// Continuous ITU-R P.372 inspired external noise scale relative to 100 MHz.
+    /// Low VHF (30–100 MHz) rises steeply due to galactic/man-made noise;
+    /// UHF/S-band (>300 MHz) flattens as receiver thermal noise dominates.
+    public static func externalNoiseFactor(frequencyHz: Double) -> Float {
+        let f = max(30_000_000.0, frequencyHz)
+        let galacticAndManMade = pow(100_000_000.0 / f, 2.3)
+        // Smooth transition to a receiver-thermal floor above ~300 MHz.
+        return Float(sqrt(0.15 + 0.85 * galacticAndManMade))
+    }
+
+    /// Continuous low-VHF sporadic-E ionospheric coupling factor (vanishes >150 MHz).
+    public static func sporadicECoupling(frequencyHz: Double, weather: TVWeatherSettings) -> Double {
+        guard weather.enabled, weather.ionization > 0 else { return 0 }
+        let f = max(30_000_000.0, frequencyHz)
+        return Double(weather.ionization) * min(1.0, pow(80_000_000.0 / f, 3.5)) * (0.6 + 0.4 * Double(weather.sunlight))
+    }
+
+    /// Continuous lightning impulse frequency roll-off (strong at 30 MHz, weak at 3 GHz).
+    public static func lightningScale(frequencyHz: Double) -> Float {
+        let f = max(30_000_000.0, frequencyHz)
+        return Float(sqrt(min(1.0, 100_000_000.0 / f)))
+    }
+
+    public static func evaluate(txXKm: Double, txYKm: Double, txHeightM: Double,
+                                rxXKm: Double, rxYKm: Double, rxHeightM: Double,
+                                frequencyHz: Double,
+                                settings s: RadioPropagationSettings) -> RadioPropagationReport {
+        let f = max(1_000_000.0, frequencyHz)
+        let wavelength = speedOfLight / f
+        let dxKm = rxXKm - txXKm
+        let dyKm = s.dimension == .twoD ? (rxYKm - txYKm) : 0
+        let horizontalKm = max(0.05, hypot(dxKm, dyKm))
+        let d = horizontalKm * 1000.0
+        let azimuth = atan2(dyKm, dxKm)
+
+        let w = s.weather, wet = w.enabled
+        let gradientAdjustment = wet ? 24 * (Double(w.sunlight) - 0.5)
+            - 0.12 * (Double(w.humidityPercent) - 50)
+            + 0.15 * (Double(w.temperatureC) - 20) : 0
+        let inverseK = 1 / Double(s.refractionK) + earthRadiusM * 1e-9 * gradientAdjustment
+        let k = min(4.0, max(0.65, 1 / max(0.25, inverseK)))
+
+        // Earth bulge diffraction point along the great-circle path.
+        let earthPoint = min(d * 0.9, max(d * 0.1, d / 2 + k * earthRadiusM * (txHeightM - rxHeightM) / d))
+
+        func fresnelV(at x: Double, obstacleHeight: Double) -> (v: Double, clearance: Double, fresnel: Double) {
+            let a = max(1.0, min(d - 1.0, x))
+            let b = d - a
+            let bulge = a * b / (2 * k * earthRadiusM)
+            let line = txHeightM + (rxHeightM - txHeightM) * a / d
+            let clearance = line - (obstacleHeight + bulge)
+            let fresnel = sqrt(wavelength * a * b / d)
+            let v = -clearance * sqrt(2 * d / (wavelength * a * b))
+            return (v, clearance, fresnel)
+        }
+
+        // Check whether the optional terrain ridge / 2D obstacle intersects this TX–RX link.
+        var ridgeEffectiveHeight = 0.0
+        var ridgeDistanceM = d * 0.5
+        if s.ridgeEnabled && s.ridgeHeightM > 0 {
+            if s.dimension == .oneD {
+                let minX = min(txXKm, rxXKm), maxX = max(txXKm, rxXKm)
+                if s.ridgePositionXKm > minX && s.ridgePositionXKm < maxX {
+                    let frac = (s.ridgePositionXKm - txXKm) / (rxXKm - txXKm)
+                    if frac > 0.05 && frac < 0.95 {
+                        ridgeDistanceM = frac * d
+                        ridgeEffectiveHeight = Double(s.ridgeHeightM)
+                    }
+                }
+            } else {
+                // 2D projection of obstacle center onto TX->RX segment.
+                let segLenSq = dxKm * dxKm + dyKm * dyKm
+                if segLenSq > 1e-6 {
+                    let ox = s.ridgePositionXKm - txXKm
+                    let oy = s.ridgePositionYKm - txYKm
+                    let t = (ox * dxKm + oy * dyKm) / segLenSq
+                    if t > 0.05 && t < 0.95 {
+                        let px = txXKm + t * dxKm
+                        let py = txYKm + t * dyKm
+                        let perpKm = hypot(s.ridgePositionXKm - px, s.ridgePositionYKm - py)
+                        if perpKm < s.ridgeRadiusKm {
+                            // Smooth dome/ridge profile across obstacle radius.
+                            let profile = cos((perpKm / s.ridgeRadiusKm) * (.pi / 2))
+                            ridgeDistanceM = t * d
+                            ridgeEffectiveHeight = Double(s.ridgeHeightM) * profile * profile
+                        }
+                    }
+                }
+            }
+        }
+
+        let earthEval = fresnelV(at: earthPoint, obstacleHeight: 0)
+        let ridgeEval: (v: Double, clearance: Double, fresnel: Double) = ridgeEffectiveHeight > 0
+            ? fresnelV(at: ridgeDistanceM, obstacleHeight: ridgeEffectiveHeight)
+            : (v: -10.0, clearance: 1e6, fresnel: earthEval.fresnel)
+        let useRidge = ridgeEffectiveHeight > 0 && ridgeEval.v >= earthEval.v
+        let activeEval = useRidge ? ridgeEval : earthEval
+        let diffractionLoss = activeEval.v > -0.78
+            ? 6.9 + 20 * log10(sqrt(pow(activeEval.v - 0.1, 2) + 1) + activeEval.v - 0.1)
+            : 0
+
+        // Free-space path loss referenced to 100 MHz @ 1 km.
+        let spaceLoss = 20 * log10(4 * .pi * d / wavelength)
+        let referenceLoss = 20 * log10(4 * .pi * referenceDistanceM / (speedOfLight / referenceFrequencyHz))
+
+        // Continuous precipitation attenuation across 30–3000 MHz (negligible at VHF,
+        // noticeable at L/S band up to 3 GHz).
+        let fGHz = f / 1e9
+        let rain = Double(w.rainMMHour), snow = Double(w.snowMMHour), fog = Double(w.fogGramsM3)
+        let bulkWeather = wet
+            ? horizontalKm * pow(fGHz, 2.2) * (0.00035 * pow(rain, 1.05) + 0.00018 * snow + 0.004 * fog)
+            : 0
+        let surfaceWeather = wet
+            ? (0.4 * (rain / 120) + 0.35 * (snow / 20) + 0.1 * max(0, (Double(w.humidityPercent) - 70) / 30)) * min(1.5, 0.3 + 0.4 * fGHz)
+            : 0
+        let weatherLoss = bulkWeather + surfaceWeather
+
+        // Two-ray ground reflection with Rayleigh roughness attenuation at high frequencies.
+        let directLength = hypot(d, txHeightM - rxHeightM)
+        let groundLength = hypot(d, txHeightM + rxHeightM)
+        let groundDelay = max(0, (groundLength - directLength) / speedOfLight)
+        let grazingSin = (txHeightM + rxHeightM) / max(1.0, groundLength)
+        let roughnessExponent = 2 * pow(2 * .pi * Double(s.surfaceRoughnessM) * grazingSin / wavelength, 2)
+        let roughnessFactor = exp(-min(40.0, roughnessExponent))
+        let groundAmp = Double(s.groundReflection) * (wet ? 1 + 0.35 * rain / 120 : 1) * roughnessFactor
+
+        // Clutter / foliage scattering increases with frequency and weather clutter.
+        let clutterAmp = wet
+            ? Double(w.clutter) * min(0.18, (0.0012 * rain + 0.002 * snow + 0.04 * fog) * (0.4 + 0.6 * fGHz))
+            : 0
+        // Slight wind-blown foliage Doppler scales linearly with carrier frequency.
+        let clutterDoppler = 0.05 * (f / referenceFrequencyHz)
+
+        let relativeGain = referenceLoss - spaceLoss - diffractionLoss - weatherLoss
+        return RadioPropagationReport(
+            distanceM: d,
+            azimuthRadians: azimuth,
+            spaceLossDB: spaceLoss,
+            diffractionLossDB: diffractionLoss,
+            weatherLossDB: weatherLoss,
+            relativeGainDB: relativeGain,
+            refractionK: k,
+            fresnelRadiusM: activeEval.fresnel,
+            clearanceM: activeEval.clearance,
+            obstructed: activeEval.clearance < 0 || diffractionLoss > 6,
+            directDelaySeconds: directLength / speedOfLight,
+            groundDelaySeconds: groundDelay,
+            groundAmplitude: groundAmp,
+            clutterAmplitude: clutterAmp,
+            clutterDopplerHz: clutterDoppler,
+            thermalNoiseScale: wet ? Float(sqrt((Double(w.temperatureC) + 273.15) / 293.15)) : 1
+        )
+    }
+}

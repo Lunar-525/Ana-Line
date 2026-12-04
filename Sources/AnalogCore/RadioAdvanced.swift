@@ -285,25 +285,255 @@ public struct CWTransmitter: Sendable {
         return FMIQ(sampleRate: settings.iqSampleRate, firstSampleIndex: start, i: i, q: [Float](repeating: 0, count: i.count))
     }
 }
+public struct CWDecodeSnapshot: Sendable, Equatable {
+    public let text: String
+    public let pendingCode: String
+    public let estimatedWPM: Double
+    public let keyDown: Bool
+    public let signalLocked: Bool
+    public let totalEmittedCharacters: Int
+    public init(text: String = "", pendingCode: String = "", estimatedWPM: Double = 0,
+                keyDown: Bool = false, signalLocked: Bool = false, totalEmittedCharacters: Int = 0) {
+        self.text = text
+        self.pendingCode = pendingCode
+        self.estimatedWPM = estimatedWPM
+        self.keyDown = keyDown
+        self.signalLocked = signalLocked
+        self.totalEmittedCharacters = totalEmittedCharacters
+    }
+}
+
+/// Real-time adaptive CW Morse decoder operating on IF-filtered complex baseband I/Q.
+/// Uses an adaptive peak/noise Schmitt trigger and bimodal dot/dash duration tracking
+/// across 5–60 WPM without peeking at any transmitter state.
+public struct CWMorseDecoder: Sendable {
+    private let sampleRate: Double
+    private let frameSamples: Int
+    private let frameSeconds: Double
+    private var frameEnergySum = 0.0
+    private var frameCount = 0
+
+    private var noiseFloor = 1e-4
+    private var signalPeak = 1e-4
+    private var keyDown = false
+    private var stateSeconds = 0.0
+    private var dotSeconds = 0.060 // starts at 20 WPM nominal
+    private var markHistory: [Double] = []
+    private var shortSpaceHistory: [Double] = []
+    private var pendingCode = ""
+    private var decodedBuffer = ""
+    private var totalEmitted = 0
+    private var letterEmitted = true
+    private var wordSpaceEmitted = true
+    private var signalLocked = false
+    private var silenceSeconds = 0.0
+
+    public init(sampleRate: Double = 96_000) {
+        self.sampleRate = max(8_000, sampleRate)
+        self.frameSamples = max(1, Int((self.sampleRate * 0.002).rounded()))
+        self.frameSeconds = Double(self.frameSamples) / self.sampleRate
+    }
+
+    public var snapshot: CWDecodeSnapshot {
+        CWDecodeSnapshot(
+            text: decodedBuffer,
+            pendingCode: pendingCode,
+            estimatedWPM: signalLocked ? min(65, max(4, 1.2 / max(0.015, dotSeconds))) : 0,
+            keyDown: keyDown,
+            signalLocked: signalLocked,
+            totalEmittedCharacters: totalEmitted
+        )
+    }
+
+    public mutating func reset() {
+        frameEnergySum = 0; frameCount = 0
+        noiseFloor = 1e-4; signalPeak = 1e-4
+        keyDown = false; stateSeconds = 0
+        dotSeconds = 0.060
+        markHistory.removeAll(); shortSpaceHistory.removeAll()
+        pendingCode = ""; decodedBuffer = ""; totalEmitted = 0
+        letterEmitted = true; wordSpaceEmitted = true
+        signalLocked = false; silenceSeconds = 0
+    }
+
+    public mutating func process(i: [Float], q: [Float]) {
+        let count = min(i.count, q.count)
+        guard count > 0 else { return }
+        for n in 0..<count {
+            let re = Double(i[n]), im = Double(q[n])
+            frameEnergySum += re * re + im * im
+            frameCount += 1
+            if frameCount >= frameSamples {
+                let rms = sqrt(frameEnergySum / Double(frameCount))
+                frameEnergySum = 0
+                frameCount = 0
+                advanceFrame(rms: rms)
+            }
+        }
+    }
+
+    private mutating func advanceFrame(rms: Double) {
+        // Track carrier peak (fast attack, slow release) and noise floor (fast drop, slow rise).
+        if rms > signalPeak {
+            signalPeak = signalPeak * 0.55 + rms * 0.45
+        } else {
+            signalPeak = max(1e-5, signalPeak * 0.9988 + rms * 0.0012)
+        }
+        if rms < noiseFloor {
+            noiseFloor = noiseFloor * 0.70 + rms * 0.30
+        } else {
+            noiseFloor = noiseFloor * 0.9992 + rms * 0.0008
+        }
+        if noiseFloor > signalPeak * 0.9 {
+            noiseFloor = signalPeak * 0.9
+        }
+
+        let snr = signalPeak / max(1e-6, noiseFloor)
+        let hasSignal = signalPeak > 0.002 && snr > 2.2
+        let highThreshold = noiseFloor + (signalPeak - noiseFloor) * 0.52
+        let lowThreshold = noiseFloor + (signalPeak - noiseFloor) * 0.34
+
+        let nextKey: Bool
+        if !hasSignal {
+            nextKey = false
+        } else if keyDown {
+            nextKey = rms >= lowThreshold
+        } else {
+            nextKey = rms >= highThreshold
+        }
+
+        stateSeconds += frameSeconds
+
+        if nextKey != keyDown {
+            if keyDown {
+                // Key just went UP -> evaluate completed mark duration
+                let markDuration = stateSeconds
+                if markDuration >= 0.012 && markDuration <= 1.2 {
+                    recordMark(markDuration)
+                    let isDash = markDuration >= dotSeconds * 2.0
+                    pendingCode.append(isDash ? "-" : ".")
+                    if pendingCode.count > 10 {
+                        flushPendingLetter()
+                    }
+                    letterEmitted = false
+                    wordSpaceEmitted = false
+                    signalLocked = true
+                    silenceSeconds = 0
+                }
+            } else {
+                // Key just went DOWN -> record intra-character / short space for timing calibration
+                let spaceDuration = stateSeconds
+                if spaceDuration >= 0.012 && spaceDuration <= max(0.28, dotSeconds * 1.8) {
+                    shortSpaceHistory.append(spaceDuration)
+                    if shortSpaceHistory.count > 12 { shortSpaceHistory.removeFirst() }
+                    // Fast cold-start lock: if the first space matches the first mark(s) (1:1 dot:space),
+                    // immediately snap `dotSeconds` so fast (e.g. 35 WPM) or slow (12 WPM) first letters lock cleanly.
+                    if markHistory.count <= 3, let firstMark = markHistory.last {
+                        let ratio = firstMark / max(1e-4, spaceDuration)
+                        if ratio >= 0.55 && ratio <= 1.8 {
+                            let est = min(0.26, max(0.018, (firstMark + spaceDuration) * 0.5))
+                            dotSeconds = est
+                        } else if ratio > 2.0 && ratio < 4.5 {
+                            let est = min(0.26, max(0.018, (firstMark / 3.0 + spaceDuration) * 0.5))
+                            dotSeconds = est
+                        }
+                    }
+                }
+                silenceSeconds = 0
+            }
+            keyDown = nextKey
+            stateSeconds = 0
+        } else if !keyDown {
+            silenceSeconds += frameSeconds
+            if !letterEmitted && stateSeconds >= dotSeconds * 2.1 {
+                flushPendingLetter()
+            }
+            if letterEmitted && !wordSpaceEmitted && stateSeconds >= dotSeconds * 5.2 {
+                appendCharacter(" ")
+                wordSpaceEmitted = true
+            }
+            if silenceSeconds > 4.0 {
+                signalLocked = false
+            }
+        }
+    }
+
+    private mutating func recordMark(_ duration: Double) {
+        markHistory.append(duration)
+        if markHistory.count > 20 { markHistory.removeFirst() }
+        guard let minMark = markHistory.min(), let maxMark = markHistory.max() else { return }
+
+        if maxMark / max(1e-4, minMark) >= 1.85 {
+            // Bimodal distribution: separate dots and dashes around geometric mean.
+            let split = sqrt(minMark * maxMark)
+            var dotSum = 0.0, dotCount = 0
+            var dashSum = 0.0, dashCount = 0
+            for m in markHistory {
+                if m < split { dotSum += m; dotCount += 1 }
+                else { dashSum += m; dashCount += 1 }
+            }
+            var estimate = dotSeconds
+            if dotCount > 0 && dashCount > 0 {
+                estimate = (dotSum / Double(dotCount) + (dashSum / Double(dashCount)) / 3.0) * 0.5
+            } else if dotCount > 0 {
+                estimate = dotSum / Double(dotCount)
+            }
+            let clamped = min(0.26, max(0.018, estimate))
+            dotSeconds = dotSeconds * 0.45 + clamped * 0.55
+        } else if !shortSpaceHistory.isEmpty {
+            // Unimodal marks so far (e.g. "SOS" starting with "..." or "OOO" starting with "---"):
+            // compare mark length against intra-element spaces (which are 1 unit).
+            let sortedSpaces = shortSpaceHistory.sorted()
+            let medianSpace = sortedSpaces[sortedSpaces.count / 2]
+            let ratio = minMark / max(1e-4, medianSpace)
+            let estimate = ratio > 2.0 ? minMark / 3.0 : minMark
+            let clamped = min(0.26, max(0.018, estimate))
+            let alpha = markHistory.count <= 4 ? 0.75 : 0.35
+            dotSeconds = dotSeconds * (1 - alpha) + clamped * alpha
+        }
+    }
+
+    private mutating func flushPendingLetter() {
+        guard !pendingCode.isEmpty else { letterEmitted = true; return }
+        let ch = CWMorse.decodeSymbol(pendingCode) ?? "?"
+        appendCharacter(ch)
+        pendingCode.removeAll(keepingCapacity: true)
+        letterEmitted = true
+    }
+
+    private mutating func appendCharacter(_ ch: Character) {
+        if ch == " " && (decodedBuffer.isEmpty || decodedBuffer.last == " ") { return }
+        decodedBuffer.append(ch)
+        totalEmitted += 1
+        if decodedBuffer.count > 120 {
+            decodedBuffer.removeFirst(decodedBuffer.count - 120)
+        }
+    }
+}
+
 public struct CWReceiver: Sendable {
     public let settings: CWSettings
     private var tuner = RadioTuner()
     private var ifI: TelevisionFIR, ifQ: TelevisionFIR
     private var output: RadioAudioOutputFilter
+    private var decoder: CWMorseDecoder
     private var phase = 0.0
     private var cursor: Int64 = 0
+    public var decoded: CWDecodeSnapshot { decoder.snapshot }
     public init(settings: CWSettings = CWSettings()) throws {
         try settings.validate(); self.settings = settings
         let k = TVSoundFilterDesign.lowpass(settings.receiveBandwidthHz/2, rate: settings.iqSampleRate, radius: 256)
         ifI = TelevisionFIR(k); ifQ = TelevisionFIR(k)
         output = RadioAudioOutputFilter(rate: settings.iqSampleRate, cutoff: settings.pitchHz+settings.receiveBandwidthHz,
             ratio: settings.oversampling)
+        decoder = CWMorseDecoder(sampleRate: settings.iqSampleRate)
     }
     public mutating func receive(_ iq: FMIQ) throws -> [Float] {
         try validateIQ(iq, rate: settings.iqSampleRate, cursor: cursor)
         guard !iq.i.isEmpty else { return [] }
         let tuned = tuner.process(iq, offset: settings.tuningOffsetHz)
         var i = ifI.process(tuned.0); let q = ifQ.process(tuned.1)
+        decoder.process(i: i, q: q)
         let step = 2 * Double.pi*settings.pitchHz/settings.iqSampleRate
         for n in i.indices {
             i[n] = 0.4*(i[n]*Float(cos(phase))-q[n]*Float(sin(phase)))
@@ -335,6 +565,8 @@ public enum CWMorse {
         "5":".....", "6":"-....", "7":"--...", "8":"---..", "9":"----.", ".":".-.-.-", ",":"--..--",
         "?":"..--..", "/":"-..-.", "=":"-...-", "+":".-.-.", "-":"-....-", "@":".--.-."
     ]
+    private static let reverseSymbols: [String: Character] = Dictionary(uniqueKeysWithValues: symbols.map { ($1, $0) })
+    public static func decodeSymbol(_ code: String) -> Character? { reverseSymbols[code] }
     public static func encode(_ text: String, wordsPerMinute: Double = 20, sampleRate: Int = 48_000) throws -> [Float] {
         guard wordsPerMinute.isFinite, (5...60).contains(wordsPerMinute), (8_000...192_000).contains(sampleRate),
               !text.isEmpty, text.count <= 140 else { throw FMError.invalidSettings }

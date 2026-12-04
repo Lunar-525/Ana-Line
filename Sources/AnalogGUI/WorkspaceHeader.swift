@@ -1,35 +1,15 @@
 import SwiftUI
+import AnalogCore
 
-/// The workspace header, rendered by all four mode pages.
-///
-/// It used to be inline in `ContentView` with a per-tool branch in the middle of
-/// it, which let a page drift out of step with its neighbours twice over: Radio
-/// hid the Choose button and came out shorter, and a follow-up
-/// `.padding(.top, tool == .radio ? -28 : 0)` patch then pushed Radio 28 pt the
-/// other way. Both are gone. Every page renders this one view, and the content
-/// is pinned to `contentHeight`, so the four headers are equal by construction
-/// rather than by two numbers happening to agree.
-///
-/// The layout is deliberately a single row. Stacking the status line and the
-/// build stamp under the logo is what left the logo pinned to the top of the
-/// band, so the mode switch could never sit on the header's vertical centre;
-/// beside the mode row, everything shares one centre line.
+/// The workspace header, rendered by all mode pages.
 @MainActor
 struct WorkspaceHeader: View {
     @ObservedObject var model: PreviewModel
 
-    /// One row, sized by the tallest thing in it: the 80 pt Choose button. The
-    /// 48 pt mode row and the two readout lines centre inside that, which is
-    /// what puts the logo and the mode switch on the header's vertical centre.
     static let contentHeight: CGFloat = actionHeight
-    /// The status area is always exactly one row: a `.caption` line, the TV
-    /// export row, or nothing. Fixing the slot keeps the header from growing
-    /// when a mode swaps what it puts there.
     static let statusHeight: CGFloat = 22
     static let modeRowHeight: CGFloat = 48
     static let logoWidth: CGFloat = 240
-    /// Reserved for the Choose button even on Radio, which has nothing to
-    /// choose. The empty slot is what keeps the drag spacer the same width.
     static let actionWidth: CGFloat = 120
     static let actionHeight: CGFloat = 80
 
@@ -41,10 +21,6 @@ struct WorkspaceHeader: View {
                     .disabled(model.busy)
             }
             .frame(height: Self.modeRowHeight)
-            // These two lines used to hang under the logo, which left the logo
-            // flush with the top of the band and 40 pt of text below it — never
-            // centred no matter how the text was trimmed. Beside the mode row
-            // they centre against it instead.
             VStack(alignment: .leading, spacing: 4) {
                 status
                     .frame(height: Self.statusHeight, alignment: .leading)
@@ -61,18 +37,10 @@ struct WorkspaceHeader: View {
         .padding(20)
         .padding(.top, 10)
         .background(Color.black.ignoresSafeArea(.container, edges: .top))
-        // Hung before `ContentView` applies the negative padding below. That
-        // padding is what lets the header bleed past the workspace gutter to the
-        // window's own side and top edges, and it reports the *inset* frame, so
-        // an overlay hung after it would sit 20 pt low and 20 pt short on each
-        // side.
         .overlay(alignment: .top) { HazardStripeBand() }
         .modifier(WindowDragRegion())
     }
 
-    /// One row, whichever mode is active. A page that stacked two rows here
-    /// would be taller than its neighbours, which is exactly what the fixed
-    /// `contentHeight` exists to prevent.
     @ViewBuilder private var status: some View {
         if model.tool == .tv {
             if model.tvExporting {
@@ -96,9 +64,7 @@ struct WorkspaceHeader: View {
             Text("CHF60 · " + L("Real-time tape processing")).font(.caption)
                 .foregroundStyle(EditingTool.tape.logoAccentColor).lineLimit(1)
         } else if model.tool == .radio {
-            Text("AM / FM / SSB / CW / PM · 实时收发")
-                .font(.caption).foregroundStyle(EditingTool.radio.logoAccentColor)
-                .lineLimit(1)
+            RadioHeaderStatus(radio: model.radio, clock: model.radio.clock, markerSignal: model.radio.markerSignal)
         } else {
             Text(model.status).font(.caption).foregroundStyle(.secondary)
                 .lineLimit(1).textSelection(.enabled).help(model.status)
@@ -107,9 +73,9 @@ struct WorkspaceHeader: View {
 
     @ViewBuilder private var action: some View {
         if model.tool == .radio {
-            // Radio has no image or video to open, so the slot stays empty
-            // instead of collapsing and shortening the header.
-            Color.clear.frame(width: Self.actionWidth, height: Self.actionHeight)
+            RadioHeaderRecordButton(radio: model.radio, clock: model.radio.clock)
+                .frame(width: Self.actionWidth, height: Self.actionHeight)
+                .disabled(model.busy)
         } else {
             Button { model.choose() } label: {
                 Text(model.tool == .tape ? L("Choose Audio…")
@@ -120,6 +86,78 @@ struct WorkspaceHeader: View {
             }
             .buttonStyle(HeaderImageButtonStyle())
             .disabled(model.busy)
+        }
+    }
+}
+
+@MainActor
+private struct RadioHeaderStatus: View {
+    @ObservedObject var radio: RadioSceneModel
+    @ObservedObject var clock: RadioSceneClock
+    @ObservedObject var markerSignal: RadioSceneStationSignal
+
+    var body: some View {
+        let onCount = radio.settings.transmitters.filter(\.enabled).count
+        if clock.recording {
+            HStack(spacing: 5) {
+                Circle().fill(Color.red).frame(width: 6, height: 6)
+                Text(String(format: L("REC %.1f s · %@"), clock.recordingSeconds, clock.recordingName))
+                    .monospacedDigit()
+            }
+            .font(.caption)
+            .foregroundStyle(Color.red.opacity(0.9))
+            .lineLimit(1)
+        } else if clock.playing {
+            Text(String(format: L("ON %d/%d TX · %@ · DSP %.1f ms"),
+                        onCount, RadioSceneSettings.transmitterSlots, radio.monitor.rawValue, clock.processingMS))
+                .font(.caption).monospacedDigit()
+                .foregroundStyle(EditingTool.radio.logoAccentColor)
+                .lineLimit(1)
+        } else {
+            Text(L("16 TX / 2 RX · Shared RF"))
+                .font(.caption)
+                .foregroundStyle(EditingTool.radio.logoAccentColor)
+                .lineLimit(1)
+        }
+    }
+}
+
+@MainActor
+private struct RadioHeaderRecordButton: View {
+    @ObservedObject var radio: RadioSceneModel
+    @ObservedObject var clock: RadioSceneClock
+
+    var body: some View {
+        if clock.recording {
+            Button {
+                radio.toggleRecording()
+            } label: {
+                VStack(spacing: 4) {
+                    HStack(spacing: 5) {
+                        Circle().fill(Color.white).frame(width: 7, height: 7)
+                        Text(L("Stop REC"))
+                            .font(.system(size: 12.5, weight: .bold))
+                    }
+                    Text(String(format: "%02d:%02d", Int(clock.recordingSeconds) / 60, Int(clock.recordingSeconds) % 60))
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced)).monospacedDigit()
+                }
+                .foregroundStyle(.white)
+                .frame(width: WorkspaceHeader.actionWidth, height: WorkspaceHeader.actionHeight)
+                .background(Color.red.opacity(0.88))
+            }
+            .buttonStyle(.plain)
+            .help(L("Stop WAV recording and save file"))
+        } else {
+            Button {
+                radio.toggleRecording()
+            } label: {
+                Text(L("Record WAV…"))
+                    .font(.system(size: 13, weight: .medium))
+                    .frame(width: WorkspaceHeader.actionWidth, height: WorkspaceHeader.actionHeight)
+            }
+            .buttonStyle(HeaderImageButtonStyle())
+            .disabled(radio.settings.receivers.isEmpty)
+            .help(L("Record monitored stereo output to a 48 kHz WAV file"))
         }
     }
 }

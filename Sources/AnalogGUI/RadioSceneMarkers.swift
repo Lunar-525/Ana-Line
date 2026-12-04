@@ -1,116 +1,373 @@
 import SwiftUI
+import AppKit
 import AnalogCore
 
-/// Eight fixed station colours, shared by the transmitter cards and every
-/// waterfall indicator so a channel reads the same everywhere.
+/// Sixteen distinct channel colours for the 16-slot TX mixer rack and waterfall
+/// markers so every station reads consistently across cards, map and spectra.
 func stationColor(_ index: Int) -> Color {
-    let colors: [Color] = [EditingTool.radio.logoAccentColor,.cyan,.orange,.mint,.pink,.yellow,Color(red: 0.5,green: 0.7,blue: 1),Color(red: 0.8,green: 0.9,blue: 0.5)]
+    let colors: [Color] = [
+        EditingTool.radio.logoAccentColor,
+        .cyan,
+        .orange,
+        .mint,
+        .pink,
+        .yellow,
+        Color(red: 0.48, green: 0.68, blue: 1.0),
+        Color(red: 0.78, green: 0.92, blue: 0.45),
+        Color(red: 1.0, green: 0.45, blue: 0.38),
+        Color(red: 0.68, green: 0.52, blue: 1.0),
+        Color(red: 0.25, green: 0.88, blue: 0.72),
+        Color(red: 1.0, green: 0.72, blue: 0.28),
+        Color(red: 0.95, green: 0.42, blue: 0.78),
+        Color(red: 0.45, green: 0.85, blue: 0.98),
+        Color(red: 0.85, green: 0.78, blue: 0.48),
+        Color(red: 0.62, green: 0.95, blue: 0.62)
+    ]
     return colors[index % colors.count]
 }
 
-/// Everything a radio waterfall needs in order to explain the scene: the eight
-/// transmitter channel indicators, each receiver's tuning position, and the
-/// bracket showing the IF / sideband each receiver is actually passing. Shared
-/// by the per-receiver narrowband waterfall and the wideband environment panel.
+/// Common VHF / UHF / S-band quick-jump presets within 30–3000 MHz.
+enum RadioBandPreset: String, CaseIterable, Identifiable {
+    case vhf6m = "6m · 50.1 MHz"
+    case fmBroadcast = "FM · 98.5 MHz"
+    case default100 = "默认 · 100.0 MHz"
+    case airband = "航空 · 121.5 MHz"
+    case vhf2m = "2m · 145.0 MHz"
+    case uhf70cm = "70cm · 433.92 MHz"
+    case ism915 = "ISM · 915.0 MHz"
+    case ism2400 = "2.4G · 2412 MHz"
+
+    var id: String { rawValue }
+
+    var localizedTitle: String {
+        switch self {
+        case .vhf6m: L("6m · 50.1 MHz")
+        case .fmBroadcast: L("FM · 98.5 MHz")
+        case .default100: L("Default · 100.0 MHz")
+        case .airband: L("Airband · 121.5 MHz")
+        case .vhf2m: L("2m · 145.0 MHz")
+        case .uhf70cm: L("70cm · 433.92 MHz")
+        case .ism915: L("ISM · 915.0 MHz")
+        case .ism2400: L("2.4G · 2412 MHz")
+        }
+    }
+
+    var frequencyHz: Double {
+        switch self {
+        case .vhf6m: 50_100_000
+        case .fmBroadcast: 98_500_000
+        case .default100: 100_000_000
+        case .airband: 121_500_000
+        case .vhf2m: 145_000_000
+        case .uhf70cm: 433_920_000
+        case .ism915: 915_000_000
+        case .ism2400: 2_412_000_000
+        }
+    }
+}
+
+enum RadioFrequencyFormat {
+    static func mhz(_ hz: Double, digits: Int = 3) -> String {
+        String(format: "%.\(digits)f MHz", hz / 1_000_000)
+    }
+    static func compactMHz(_ hz: Double) -> String {
+        let mhz = hz / 1_000_000
+        if mhz >= 1000 { return String(format: "%.2f", mhz) }
+        return String(format: "%.3f", mhz)
+    }
+    static func clamped(_ hz: Double) -> Double {
+        min(RadioSceneSettings.maxFrequencyHz, max(RadioSceneSettings.minFrequencyHz, hz))
+    }
+}
+
+/// Waterfall overlay drawing visible transmitter carriers, receiver tuning lines,
+/// and IF / sideband passband brackets.
 @MainActor
 enum RadioSceneMarkerOverlay {
     struct Geometry {
         let center: Double, span: Double
         let size: CGSize, traceHeight: CGFloat
-        func x(_ hz: Double) -> CGFloat { CGFloat((hz-center)/span+0.5)*size.width }
-        func isVisible(_ hz: Double,margin: CGFloat = 8) -> Bool {
-            span > 0 && x(hz) >= -margin && x(hz) <= size.width+margin
+        var rightSafeInset: CGFloat = 0
+        func x(_ hz: Double) -> CGFloat { CGFloat((hz - center) / span + 0.5) * size.width }
+        func isVisible(_ hz: Double, margin: CGFloat = 8) -> Bool {
+            span > 0 && x(hz) >= -margin && x(hz) <= size.width + margin
         }
     }
-    /// IF / sideband window of a receiver, in absolute scene frequencies.
+
+    /// IF / sideband window of a receiver, in absolute frequencies (Hz).
     static func band(_ rx: RadioSceneRX) -> ClosedRange<Double> {
         switch rx.mode {
         case .usb:
-            return (rx.tuningHz+200)...(rx.tuningHz+max(400,rx.parameters.ssb.audioBandwidthHz))
+            return (rx.tuningHz + 200)...(rx.tuningHz + max(400, rx.parameters.ssb.audioBandwidthHz))
         case .lsb:
-            return (rx.tuningHz-max(400,rx.parameters.ssb.audioBandwidthHz))...(rx.tuningHz-200)
+            return (rx.tuningHz - max(400, rx.parameters.ssb.audioBandwidthHz))...(rx.tuningHz - 200)
         default:
-            let half = rx.parameters.bandwidth(rx.mode)/2
-            return (rx.tuningHz-half)...(rx.tuningHz+half)
+            let half = rx.parameters.bandwidth(rx.mode) / 2
+            return (rx.tuningHz - half)...(rx.tuningHz + half)
         }
     }
-    /// `owner` is the receiver feeding this waterfall; its bracket and tuning
-    /// marker are highlighted while the other receiver stays legible but dim.
-    static func draw(_ context: inout GraphicsContext,geometry: Geometry,
-                     transmitters: [RadioSceneTX],receivers: [RadioSceneRX],owner: UUID?,
-                     shadeOwnerBand: Bool = false) {
+
+    static func draw(_ context: inout GraphicsContext, geometry: Geometry,
+                     transmitters: [RadioSceneTX], receivers: [RadioSceneRX], owner: UUID?,
+                     shadeOwnerBand: Bool = false, soloedTX: Set<UUID> = [], hoveredID: UUID? = nil) {
         guard geometry.span > 0, geometry.size.width > 0 else { return }
         if shadeOwnerBand, let owner, let rx = receivers.first(where: { $0.id == owner }) {
             let band = band(rx)
-            let left = max(0,geometry.x(band.lowerBound)), right = min(geometry.size.width,geometry.x(band.upperBound))
+            let left = max(0, geometry.x(band.lowerBound)), right = min(geometry.size.width, geometry.x(band.upperBound))
             if right > left {
-                context.fill(Path(CGRect(x: left,y: 0,width: right-left,height: geometry.size.height)),
-                    with: .color(TVInstrumentPalette.ink.opacity(0.05)))
+                context.fill(Path(CGRect(x: left, y: 0, width: right - left, height: geometry.size.height)),
+                             with: .color(TVInstrumentPalette.ink.opacity(0.06)))
             }
         }
-        // Receivers: a bracket per IF window plus a dashed tuning line.
+        // Receivers: IF passband bracket plus dashed tuning line.
         for (index, rx) in receivers.enumerated() {
             let active = rx.id == owner
-            let color = active ? EditingTool.radio.logoAccentColor : TVInstrumentPalette.ink.opacity(0.5)
+            let hovered = rx.id == hoveredID
+            let color = hovered ? Color.white : (active ? EditingTool.radio.logoAccentColor : TVInstrumentPalette.ink.opacity(0.5))
             let band = band(rx)
-            let row = 6+CGFloat(index)*8
+            let row = 5 + CGFloat(index) * 8
             let left = geometry.x(band.lowerBound), right = geometry.x(band.upperBound)
             if right > left, right > 0, left < geometry.size.width {
-                let visibleLeft = max(0,left), visibleRight = min(geometry.size.width,right)
+                let visibleLeft = max(0, left), visibleRight = min(geometry.size.width, right)
                 var bracket = Path()
-                bracket.move(to: CGPoint(x: visibleLeft,y: row))
-                bracket.addLine(to: CGPoint(x: visibleRight,y: row))
-                // Caps only at real edges, so a cropped window never fakes a band.
-                for edge in [left,right] where edge >= 0 && edge <= geometry.size.width {
-                    bracket.move(to: CGPoint(x: edge,y: row))
-                    bracket.addLine(to: CGPoint(x: edge,y: row+5))
+                bracket.move(to: CGPoint(x: visibleLeft, y: row))
+                bracket.addLine(to: CGPoint(x: visibleRight, y: row))
+                for edge in [left, right] where edge >= 0 && edge <= geometry.size.width {
+                    bracket.move(to: CGPoint(x: edge, y: row))
+                    bracket.addLine(to: CGPoint(x: edge, y: row + 5))
                 }
-                context.stroke(bracket,with: .color(color),lineWidth: active ? 1.5 : 1)
+                context.stroke(bracket, with: .color(color), lineWidth: hovered ? 2.0 : (active ? 1.5 : 1))
             }
-            if geometry.isVisible(rx.tuningHz,margin: 0) {
+            if geometry.isVisible(rx.tuningHz, margin: 0) {
                 var line = Path()
-                line.move(to: CGPoint(x: geometry.x(rx.tuningHz),y: row+5))
-                line.addLine(to: CGPoint(x: geometry.x(rx.tuningHz),y: geometry.size.height))
-                context.stroke(line,with: .color(color),
-                    style: StrokeStyle(lineWidth: active ? 1 : 0.5,dash: [3,3]))
+                line.move(to: CGPoint(x: geometry.x(rx.tuningHz), y: row + 5))
+                line.addLine(to: CGPoint(x: geometry.x(rx.tuningHz), y: geometry.size.height))
+                context.stroke(line, with: .color(color),
+                               style: StrokeStyle(lineWidth: hovered ? 1.6 : (active ? 1 : 0.6), dash: [3, 3]))
             }
         }
-        // Transmitters: a channel indicator per carrier, labelled and colour coded.
-        var labels: [(position: CGFloat,text: String,color: Color)] = []
+
+        // Transmitters inside this waterfall's absolute frequency window.
+        var labels: [(position: CGFloat, text: String, color: Color, highlighted: Bool)] = []
         for (index, tx) in transmitters.enumerated() {
+            guard geometry.isVisible(tx.carrierHz, margin: 8) else { continue }
             let position = geometry.x(tx.carrierHz)
-            let color = stationColor(index)
-            if position >= -8, position <= geometry.size.width+8 {
-                var line = Path()
-                line.move(to: CGPoint(x: position,y: geometry.traceHeight))
-                line.addLine(to: CGPoint(x: position,y: geometry.size.height))
-                context.stroke(line,with: .color(color.opacity(tx.enabled ? 0.5 : 0.18)),
-                    style: StrokeStyle(lineWidth: 1,dash: tx.enabled ? [] : [2,3]))
-                var flag = Path()
-                flag.move(to: CGPoint(x: position-3,y: geometry.traceHeight+1))
-                flag.addLine(to: CGPoint(x: position+3,y: geometry.traceHeight+1))
-                flag.addLine(to: CGPoint(x: position,y: geometry.traceHeight+6))
-                flag.closeSubpath()
-                context.fill(flag,with: .color(color.opacity(tx.enabled ? 1 : 0.35)))
+            let baseColor = stationColor(index)
+            let onAir = soloedTX.isEmpty ? tx.enabled : soloedTX.contains(tx.id)
+            let hovered = tx.id == hoveredID
+            if hovered {
+                var glow = Path()
+                glow.move(to: CGPoint(x: position, y: 0))
+                glow.addLine(to: CGPoint(x: position, y: geometry.size.height))
+                context.stroke(glow, with: .color(baseColor.opacity(0.35)), lineWidth: 4)
             }
-            labels.append((position,"T\(index+1)",color.opacity(tx.enabled ? 1 : 0.4)))
+            var line = Path()
+            line.move(to: CGPoint(x: position, y: geometry.traceHeight))
+            line.addLine(to: CGPoint(x: position, y: geometry.size.height))
+            context.stroke(line, with: .color(baseColor.opacity(hovered ? 0.95 : (onAir ? 0.52 : 0.18))),
+                           style: StrokeStyle(lineWidth: hovered ? 1.5 : 1, dash: onAir ? [] : [2, 3]))
+            var flag = Path()
+            let flagHalf: CGFloat = hovered ? 4.2 : 3.0
+            flag.move(to: CGPoint(x: position - flagHalf, y: geometry.traceHeight + 1))
+            flag.addLine(to: CGPoint(x: position + flagHalf, y: geometry.traceHeight + 1))
+            flag.addLine(to: CGPoint(x: position, y: geometry.traceHeight + (hovered ? 8 : 6)))
+            flag.closeSubpath()
+            context.fill(flag, with: .color(baseColor.opacity(onAir || hovered ? 1 : 0.35)))
+            labels.append((position, "T\(index + 1)", baseColor.opacity(onAir || hovered ? 1 : 0.4), hovered))
         }
-        drawLabels(labels,into: &context,geometry: geometry)
+        drawLabels(labels, into: &context, geometry: geometry)
     }
-    /// Stacks colliding labels into up to four rows so eight co-channel stations
-    /// stay readable instead of printing on top of each other.
-    private static func drawLabels(_ labels: [(position: CGFloat,text: String,color: Color)],
-                                   into context: inout GraphicsContext,geometry: Geometry) {
-        var rows = [[ClosedRange<CGFloat>]](repeating: [],count: 4)
-        for label in labels {
-            let width = CGFloat(label.text.count)*5+4
-            let x = min(geometry.size.width-2-width/2,max(2+width/2,label.position))
-            let range = (x-width/2)...(x+width/2)
-            let row = (0..<rows.count).first { rows[$0].allSatisfy { !$0.overlaps(range) } } ?? rows.count-1
-            rows[row].append(range)
-            context.draw(Text(label.text).font(.system(size: 7,weight: .bold,design: .monospaced))
-                .foregroundColor(label.color),
-                at: CGPoint(x: x,y: geometry.traceHeight+14+CGFloat(row)*9),anchor: .center)
+
+    /// Stacks colliding labels into up to four rows while respecting `rightSafeInset`
+    /// on row 0 so the "Now" badge on the wideband waterfall is never overwritten.
+    private static func drawLabels(_ labels: [(position: CGFloat, text: String, color: Color, highlighted: Bool)],
+                                   into context: inout GraphicsContext, geometry: Geometry) {
+        var rows = [[ClosedRange<CGFloat>]](repeating: [], count: 4)
+        if geometry.rightSafeInset > 0 {
+            let blockedStart = max(0, geometry.size.width - geometry.rightSafeInset)
+            rows[0].append(blockedStart...geometry.size.width)
         }
+        for label in labels {
+            let width = CGFloat(label.text.count) * 5.2 + 6
+            let x = min(geometry.size.width - 3 - width / 2, max(3 + width / 2, label.position))
+            let range = (x - width / 2)...(x + width / 2)
+            let row = (0..<rows.count).first { rows[$0].allSatisfy { !$0.overlaps(range) } } ?? rows.count - 1
+            rows[row].append(range)
+            let y = geometry.traceHeight + 13 + CGFloat(row) * 10
+            let pill = CGRect(x: x - width / 2, y: y - 5, width: width, height: 10)
+            context.fill(Path(roundedRect: pill, cornerRadius: 2),
+                         with: .color(Color.black.opacity(label.highlighted ? 0.85 : 0.58)))
+            if label.highlighted {
+                context.stroke(Path(roundedRect: pill, cornerRadius: 2), with: .color(label.color), lineWidth: 0.8)
+            }
+            context.draw(Text(label.text).font(.system(size: 7, weight: .bold, design: .monospaced))
+                .foregroundColor(label.color),
+                at: CGPoint(x: x, y: y), anchor: .center)
+        }
+    }
+}
+
+/// Dedicated marker canvas subscribed to `markerSignal` and `hover` so paused-state
+/// edits and cross-panel hovers repaint immediately without rebuilding station cards.
+@MainActor
+struct RadioWaterfallMarkerView: View {
+    @ObservedObject var model: RadioSceneModel
+    @ObservedObject var markerSignal: RadioSceneStationSignal
+    @ObservedObject var hover: RadioHoverState
+    let center: Double
+    let span: Double
+    let traceHeight: CGFloat
+    let owner: UUID?
+    var shadeOwnerBand: Bool = false
+    var rightSafeInset: CGFloat = 0
+
+    init(model: RadioSceneModel, center: Double, span: Double, traceHeight: CGFloat,
+         owner: UUID?, shadeOwnerBand: Bool = false, rightSafeInset: CGFloat = 0) {
+        self.model = model
+        self.markerSignal = model.markerSignal
+        self.hover = model.hover
+        self.center = center
+        self.span = span
+        self.traceHeight = traceHeight
+        self.owner = owner
+        self.shadeOwnerBand = shadeOwnerBand
+        self.rightSafeInset = rightSafeInset
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            RadioSceneMarkerOverlay.draw(
+                &context,
+                geometry: .init(center: center, span: max(1, span), size: size,
+                                traceHeight: traceHeight, rightSafeInset: rightSafeInset),
+                transmitters: model.settings.transmitters,
+                receivers: model.settings.receivers,
+                owner: owner,
+                shadeOwnerBand: shadeOwnerBand,
+                soloedTX: model.soloedTX,
+                hoveredID: hover.stationID
+            )
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Interactive Narrowband RX Passband & Tuning Surface
+
+/// Interactive overlay on RX narrowband waterfall:
+/// - Drag either passband bracket edge (`resizeLeftRight` cursor) to adjust IF / audio bandwidth directly.
+/// - Drag the center tuning line or bracket interior (`openHand` cursor) to scrub RX tuning.
+/// - Click anywhere else on the waterfall to click-to-tune immediately.
+struct RadioRXSpectrumDragSurface: NSViewRepresentable {
+    let rx: RadioSceneRX
+    let centerHz: Double
+    let spanHz: Double
+    let onTune: (Double) -> Void
+    let onBandwidthDelta: (Double) -> Void
+
+    final class Surface: NSView {
+        enum DragPart { case tuning, lowerEdge, upperEdge, directScrub }
+        var rx = RadioSceneRX()
+        var centerHz = 100_000_000.0
+        var spanHz = 96_000.0
+        var onTune: ((Double) -> Void)?
+        var onBandwidthDelta: ((Double) -> Void)?
+
+        private var activePart: DragPart?
+        private var previousX: CGFloat = 0
+        private var scrubAnchorHz: Double = 100_000_000.0
+
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        private func x(_ hz: Double) -> CGFloat {
+            guard spanHz > 0 else { return 0 }
+            return CGFloat((hz - centerHz) / spanHz + 0.5) * bounds.width
+        }
+
+        private var edgeTargets: [(DragPart, NSRect)] {
+            guard bounds.width > 0, spanHz > 0 else { return [] }
+            let passband = RadioSceneMarkerOverlay.band(rx)
+            var result: [(DragPart, NSRect)] = []
+            let lx = x(passband.lowerBound), rxPos = x(passband.upperBound)
+            if rx.mode != .usb, lx >= -4 && lx <= bounds.width + 4 {
+                result.append((.lowerEdge, NSRect(x: lx - 6, y: 0, width: 12, height: 24)))
+            }
+            if rx.mode != .lsb, rxPos >= -4 && rxPos <= bounds.width + 4 {
+                result.append((.upperEdge, NSRect(x: rxPos - 6, y: 0, width: 12, height: 24)))
+            }
+            let cx = x(rx.tuningHz)
+            if cx >= 0 && cx <= bounds.width {
+                result.append((.tuning, NSRect(x: cx - 6, y: 0, width: 12, height: bounds.height)))
+            }
+            return result
+        }
+
+        private func part(at pt: NSPoint) -> DragPart {
+            for (part, rect) in edgeTargets where rect.contains(pt) {
+                return part
+            }
+            return .directScrub
+        }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: .crosshair)
+            for (part, rect) in edgeTargets.reversed() {
+                addCursorRect(rect.intersection(bounds), cursor: part == .tuning ? .openHand : .resizeLeftRight)
+            }
+        }
+
+        override func scrollWheel(with event: NSEvent) {
+            super.scrollWheel(with: event)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            let pt = convert(event.locationInWindow, from: nil)
+            let hit = part(at: pt)
+            activePart = hit
+            previousX = event.locationInWindow.x
+            scrubAnchorHz = centerHz
+            if hit == .directScrub, bounds.width > 0 {
+                let target = centerHz + (Double(pt.x / bounds.width) - 0.5) * spanHz
+                onTune?(RadioFrequencyFormat.clamped(target))
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let activePart, bounds.width > 0 else { return }
+            let dx = Double(event.locationInWindow.x - previousX)
+            previousX = event.locationInWindow.x
+            let hzPerPt = spanHz / Double(bounds.width) * (event.modifierFlags.contains(.shift) ? 0.1 : 1.0)
+
+            switch activePart {
+            case .tuning:
+                onTune?(RadioFrequencyFormat.clamped(rx.tuningHz + dx * hzPerPt))
+            case .upperEdge:
+                onBandwidthDelta?(dx * hzPerPt)
+            case .lowerEdge:
+                onBandwidthDelta?(-dx * hzPerPt)
+            case .directScrub:
+                let pt = convert(event.locationInWindow, from: nil)
+                let target = scrubAnchorHz + (Double(pt.x / bounds.width) - 0.5) * spanHz
+                onTune?(RadioFrequencyFormat.clamped(target))
+            }
+            window?.invalidateCursorRects(for: self)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            activePart = nil
+        }
+    }
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        view.rx = rx
+        view.centerHz = centerHz
+        view.spanHz = spanHz
+        view.onTune = onTune
+        view.onBandwidthDelta = onBandwidthDelta
+        view.window?.invalidateCursorRects(for: view)
+        view.toolTip = L("Click or drag to tune · drag passband bracket edges to resize IF bandwidth · Shift for fine control")
     }
 }

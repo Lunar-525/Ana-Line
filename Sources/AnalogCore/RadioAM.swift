@@ -7,15 +7,43 @@ public struct AMSettings: Sendable, Codable, Equatable {
     public var modulationIndex = 0.8
     public var tuningOffsetHz = 0.0
     public var noiseAmplitude: Float = 0
+    /// Automatic Gain Control in the AM IF/envelope stage.
+    public var agcEnabled = false
+    /// Fast attack time constant (ms) to tame sudden strong carriers.
+    public var agcAttackMS = 15.0
+    /// Slower release time constant (ms) to preserve low-frequency audio modulation.
+    public var agcReleaseMS = 250.0
+    /// Maximum automatic gain boost (dB) on weak signals / noise floor.
+    public var agcMaxGainDB: Float = 40
     public var iqSampleRate: Double { Double(audioSampleRate * oversampling) }
     public init() {}
+    public enum CodingKeys: String, CodingKey {
+        case audioSampleRate, oversampling, audioBandwidthHz, modulationIndex, tuningOffsetHz, noiseAmplitude
+        case agcEnabled, agcAttackMS, agcReleaseMS, agcMaxGainDB
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        audioSampleRate = try c.decodeIfPresent(Int.self, forKey: .audioSampleRate) ?? 48_000
+        oversampling = try c.decodeIfPresent(Int.self, forKey: .oversampling) ?? 2
+        audioBandwidthHz = try c.decodeIfPresent(Double.self, forKey: .audioBandwidthHz) ?? 5_000.0
+        modulationIndex = try c.decodeIfPresent(Double.self, forKey: .modulationIndex) ?? 0.8
+        tuningOffsetHz = try c.decodeIfPresent(Double.self, forKey: .tuningOffsetHz) ?? 0.0
+        noiseAmplitude = try c.decodeIfPresent(Float.self, forKey: .noiseAmplitude) ?? 0
+        agcEnabled = try c.decodeIfPresent(Bool.self, forKey: .agcEnabled) ?? false
+        agcAttackMS = try c.decodeIfPresent(Double.self, forKey: .agcAttackMS) ?? 15.0
+        agcReleaseMS = try c.decodeIfPresent(Double.self, forKey: .agcReleaseMS) ?? 250.0
+        agcMaxGainDB = try c.decodeIfPresent(Float.self, forKey: .agcMaxGainDB) ?? 40
+    }
     public func validate() throws {
         guard (8_000...192_000).contains(audioSampleRate), (2...32).contains(oversampling),
               audioBandwidthHz.isFinite, audioBandwidthHz > 0,
               audioBandwidthHz < Double(audioSampleRate)/2,
               modulationIndex.isFinite, (0.01...1).contains(modulationIndex),
               tuningOffsetHz.isFinite, abs(tuningOffsetHz)+audioBandwidthHz < iqSampleRate/2,
-              noiseAmplitude.isFinite, (0...2).contains(noiseAmplitude) else { throw FMError.invalidSettings }
+              noiseAmplitude.isFinite, (0...2).contains(noiseAmplitude),
+              agcAttackMS.isFinite, (1...200).contains(agcAttackMS),
+              agcReleaseMS.isFinite, (20...2000).contains(agcReleaseMS),
+              agcMaxGainDB.isFinite, (0...60).contains(agcMaxGainDB) else { throw FMError.invalidSettings }
     }
 }
 
@@ -50,15 +78,19 @@ public struct AMTransmitter: Sendable {
     }
 }
 
-/// Carrier-preserving AM with envelope detection. No TV voltage conventions.
+/// Carrier-preserving AM with envelope detection and optional dual-time-constant AGC.
 public struct AMReceiver: Sendable {
     public let settings: AMSettings
+    public private(set) var currentGainDB: Float = 0
     private var ifI: TelevisionFIR
     private var ifQ: TelevisionFIR
     private var audioFilter: TelevisionFIR
     private var phase = 0.0
     private var dcInput: Float = 0
     private var dcOutput: Float = 0
+    private var agcCarrierDC: Double = 1.0
+    private var agcCarrierAvg: Double = 1.0
+    private var agcInitialized = false
     private var cursor: Int64 = 0
     public init(settings: AMSettings = AMSettings()) throws {
         try settings.validate(); self.settings = settings
@@ -82,11 +114,37 @@ public struct AMReceiver: Sendable {
         }
         i = ifI.process(i); q = ifQ.process(q)
         let dcPole = Float(exp(-2 * Double.pi * 20/settings.iqSampleRate))
+        let agcOn = settings.agcEnabled
+        // Symmetric 15 Hz low-pass extracts the true mean AM carrier without peak bias
+        // from audio modulation; dual-time-constant servo then tracks that carrier level.
+        let carrierDCAlpha = 1 - exp(-2 * Double.pi * 15 / settings.iqSampleRate)
+        let attackAlpha = 1 - exp(-1 / (settings.agcAttackMS * 0.001 * settings.iqSampleRate))
+        let releaseAlpha = 1 - exp(-1 / (settings.agcReleaseMS * 0.001 * settings.iqSampleRate))
+        let maxGain = pow(10.0, Double(settings.agcMaxGainDB) / 20.0)
+        let minGain = 0.01 // -40 dB attenuation ceiling for very strong carriers
+        let invMod = Float(1 / settings.modulationIndex)
+        var lastGain = 1.0
         for n in i.indices {
-            let envelope = (hypot(i[n], q[n])-1)/Float(settings.modulationIndex)
-            dcOutput = envelope-dcInput+dcPole*dcOutput
+            let mag = Double(hypot(i[n], q[n]))
+            var gain = 1.0
+            if agcOn {
+                if !agcInitialized {
+                    agcCarrierDC = max(1e-5, mag)
+                    agcCarrierAvg = agcCarrierDC
+                    agcInitialized = true
+                } else {
+                    agcCarrierDC += carrierDCAlpha * (mag - agcCarrierDC)
+                    let alpha = agcCarrierDC > agcCarrierAvg ? attackAlpha : releaseAlpha
+                    agcCarrierAvg += alpha * (agcCarrierDC - agcCarrierAvg)
+                }
+                gain = min(maxGain, max(minGain, 1.0 / max(1e-6, agcCarrierAvg)))
+                lastGain = gain
+            }
+            let envelope = (Float(mag * gain) - 1) * invMod
+            dcOutput = envelope - dcInput + dcPole * dcOutput
             dcInput = envelope; i[n] = dcOutput
         }
+        currentGainDB = agcOn ? Float(20 * log10(max(1e-6, lastGain))) : 0
         let filtered = audioFilter.process(i)
         var output: [Float] = []
         for n in filtered.indices where (cursor+Int64(n)) % Int64(settings.oversampling) == 0 {
