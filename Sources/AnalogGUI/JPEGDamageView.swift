@@ -7,115 +7,98 @@ struct JPEGDamageView: View {
     let busy: Bool
     let paste: () -> Void
     let drop: ([NSItemProvider]) -> Void
-    @State private var dropTarget = false
-    private let accent = EditingTool.jpegDamage.logoAccentColor
+    @FocusState private var watermarkFocused: Bool
+    private let accent = DamageForumPalette.link
 
     var body: some View {
-        HStack(alignment: .top, spacing: 18) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("JPEG Damage").font(.title.bold())
-                    Spacer()
-                    if let original = damage.original {
-                        Text("\(Int(original.size.width)) × \(Int(original.size.height))")
-                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                }
-                ZStack {
-                    Color.black.opacity(0.65)
-                    if let original = damage.original, let copy = damage.copy {
-                        let image = NSImage(cgImage: copy.image, size: .init(width: copy.image.width, height: copy.image.height))
-                        ComparisonView(before: original, after: image, pasteImage: paste, pasteEnabled: !busy)
-                            .padding(10)
-                    } else if let original = damage.original {
-                        Image(nsImage: original).resizable().scaledToFit().padding(10)
-                    } else {
-                        Label(L("Drop an image here, or press ⌘V to paste"), systemImage: "photo.badge.plus")
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay { if dropTarget { RoundedRectangle(cornerRadius: 8).stroke(accent, lineWidth: 2) } }
-                .onDrop(of: [.fileURL, .image], isTargeted: $dropTarget) { providers in
-                    drop(providers)
-                    return true
-                }
-                generationSelector
+        DamageWorkspace(accent: accent) {
+            DamageMonitor(mediaType: .image, accent: accent, drop: drop) {
+                preview
+            } footer: {
+                Text(L("Drag the divider to compare before and after"))
+                    .font(.caption)
+                    .foregroundStyle(DamageForumPalette.ink)
+                    .opacity(damage.copy == nil ? 0 : 1)
+                    .accessibilityHidden(damage.copy == nil)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 28)
             }
-            VStack(alignment: .leading, spacing: 18) {
-                Text(L("Repost presets")).font(.headline)
-                VStack(spacing: 5) {
-                    ForEach(JPEGDamagePreset.allCases, id: \.self) { preset in
-                        let selected = damage.isSelected(preset)
-                        Button { damage.select(preset) } label: {
-                            HStack {
-                                Text(L(preset.rawValue))
-                                Spacer()
-                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(selected ? accent : .secondary)
-                            }.padding(.horizontal, 12).frame(height: 34)
-                                .background(.white.opacity(selected ? 0.12 : 0.045), in: RoundedRectangle(cornerRadius: 5))
-                        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+        } console: {
+            DamageConsole(presetTitle: "Repost presets",
+                          preset: JPEGDamagePreset.allCases.first(where: damage.isSelected),
+                          selectPreset: damage.select,
+                          generationTitle: "Repost generation", generationLabel: "Generation %d",
+                          generations: JPEGDamageRenderer.generations,
+                          generation: $damage.generation, inputSize: inputSize,
+                          outputSize: outputSize, outputBytes: damage.rendering ? nil : damage.copy?.jpeg.count,
+                          exportTitle: "Export JPEG…", canExport: damage.canExport, export: damage.export) {
+                if damage.rendering {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(L("Recompressing JPEG…")).font(.caption)
                     }
                 }
-                Divider()
-                Text(L("Per generation")).font(.headline)
-                percentage("JPEG quality", \.quality, 1...100)
-                percentage("Retained dimensions", \.scalePercent, 50...100)
+            }
+        } modules: {
+            DamageModule(title: "Compression") {
+                HStack(alignment: .top, spacing: 20) {
+                    DamageSlider("JPEG quality", value: $damage.settings.quality, in: 1...100, suffix: "%")
+                    DamageSlider("Retained dimensions", value: $damage.settings.scalePercent, in: 50...100, suffix: "%")
+                }
+            }
+            DamageModule(title: "Picture") {
                 Toggle(L("Legacy Android green drift"), isOn: $damage.settings.greenDrift)
                 TextField(L("Watermark (optional)"), text: $damage.settings.watermark)
-                    .textFieldStyle(.roundedBorder)
-                Spacer(minLength: 8)
-                if let copy = damage.copy {
-                    let bytes = ByteCountFormatter.string(fromByteCount: Int64(copy.jpeg.count), countStyle: .file)
-                    Text(String(format: L("Generation %d"), copy.generation))
-                        .font(.headline)
-                    Text("\(copy.image.width) × \(copy.image.height) px  ·  \(bytes)")
-                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Button { damage.export() } label: {
-                    Label(L("Export JPEG…"), systemImage: "square.and.arrow.up").frame(maxWidth: .infinity)
-                }.controlSize(.large).buttonStyle(.borderedProminent).disabled(!damage.canExport)
+                    .textFieldStyle(.plain)
+                    .focused($watermarkFocused)
+                    .padding(.horizontal, 7)
+                    .frame(height: 26)
+                    .background(.white)
+                    .overlay {
+                        Rectangle().strokeBorder(watermarkFocused ? accent : DamageForumPalette.rule)
+                            .allowsHitTesting(false)
+                    }
             }
-            .padding(18).frame(width: 272)
-            .frame(maxHeight: .infinity, alignment: .topLeading)
-            .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-        }.disabled(busy).tint(accent)
+        }
+        .disabled(busy)
     }
 
-    private var generationSelector: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(L("Repost generation")).font(.headline)
-            HStack(spacing: 4) {
-                ForEach(JPEGDamageRenderer.generations, id: \.self) { pass in
-                    let selected = pass == damage.generation
-                    Button { damage.generation = pass } label: {
-                        Text(String(format: "%02d", pass))
-                            .font(.system(.body, design: .monospaced).weight(.medium))
-                            .foregroundStyle(selected ? Color.black : Color.primary)
-                            .frame(maxWidth: .infinity).frame(height: 32)
-                            .background(selected ? accent : Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
-                    }.buttonStyle(.plain)
-                        .accessibilityLabel(String(format: L("Generation %d"), pass))
-                        .accessibilityAddTraits(selected ? .isSelected : [])
+    @ViewBuilder private var preview: some View {
+        if let original = damage.original, let copy = damage.copy {
+            let size = NSSize(width: copy.image.width, height: copy.image.height)
+            let image = NSImage(cgImage: copy.image, size: size)
+            VStack(spacing: 0) {
+                HStack {
+                    Text(L("Original"))
+                    Spacer()
+                    Text(L("Processed"))
                 }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(accent)
+                .padding(.horizontal, 10)
+                .frame(height: 26)
+                .background(DamageForumPalette.row)
+                Rectangle().fill(DamageForumPalette.rule).frame(height: 1)
+                ComparisonView(before: original, after: image, pasteImage: paste,
+                               pasteEnabled: !busy, showsLabels: false)
+                    .foregroundStyle(.white)
+                    .padding(8)
             }
+        } else if let original = damage.original {
+            Image(nsImage: original).resizable().scaledToFit().padding(8)
+        } else {
+            DamageDropHint(icon: "photo.badge.plus", message: "Drop an image here, or press ⌘V to paste")
         }
     }
 
-    private func percentage(_ label: String, _ key: WritableKeyPath<JPEGDamageSettings, Int>, _ range: ClosedRange<Double>) -> some View {
-        VStack(spacing: 5) {
-            HStack {
-                Text(L(label))
-                Spacer()
-                Text("\(damage.settings[keyPath: key])%").monospacedDigit().foregroundStyle(.secondary)
-            }
-            Slider(value: Binding(get: { Double(damage.settings[keyPath: key]) },
-                                  set: { damage.settings[keyPath: key] = Int($0.rounded()) }),
-                   in: range, step: 1)
-                .accessibilityLabel(L(label))
-        }
+    private var inputSize: String? {
+        damage.original.map { "\(Int($0.size.width)) × \(Int($0.size.height)) px" }
+    }
+
+    private var outputSize: String? {
+        guard !damage.rendering, let copy = damage.copy else { return nil }
+        return "\(copy.image.width) × \(copy.image.height) px"
     }
 }
 

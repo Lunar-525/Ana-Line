@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -7,234 +8,235 @@ import AnalogImaging
 struct ThreeGPDamageView: View {
     @ObservedObject var damage: ThreeGPDamageModel
     let busy: Bool
-    let paste: () -> Void
     let drop: ([NSItemProvider]) -> Void
-    @State private var dropTarget = false
-    private let accent = EditingTool.threeGP.logoAccentColor
+    private let accent = DamageHandsetPalette.accent
+    @State private var editingStage: Int?
+
+    private var editingSettings: Binding<ThreeGPSettings> {
+        Binding(get: { damage.settings(for: editingStage) },
+                set: { damage.setSettings($0, for: editingStage) })
+    }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 18) {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("3GP Damage").font(.title.bold())
-                    Spacer()
-                    if let size = damage.sourceSize {
-                        Text("\(Int(size.width)) × \(Int(size.height)) · " +
-                             String(format: "%.1f s", damage.sourceDuration))
-                            .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                    }
+        DamageWorkspace(accent: accent) {
+            DamageMonitor(mediaType: .movie, accent: accent, drop: drop) {
+                if damage.sourceURL != nil {
+                    ThreeGPPlayerView(playback: damage.playback)
+                } else {
+                    DamageDropHint(icon: "film.stack", message: "Drop a video here, or press ⌘V to paste")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(DamageHandsetPalette.idleScreen)
                 }
-                ZStack {
-                    Color.black.opacity(0.65)
-                    if damage.sourceURL != nil {
-                        ThreeGPPlayerView(player: damage.player)
-                            .padding(10)
-                    } else {
-                        Label(L("Drop a video here, or press ⌘V to paste"), systemImage: "film.stack")
-                            .foregroundStyle(.secondary)
-                    }
-                    if damage.rendering {
-                        VStack(spacing: 8) {
-                            ProgressView(value: damage.progress)
-                                .frame(width: 220)
-                            Text(String(format: L("Encoding %.0f%%"), damage.progress * 100))
-                                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        }
-                        .padding(14)
-                        .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if damage.sourceURL != nil {
-                        HStack(spacing: 8) {
-                            Picker("", selection: $damage.showingOriginal) {
-                                Text(L("Original")).tag(true)
-                                Text("3GP").tag(false)
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 150)
-                            .labelsHidden()
-                            Button {
-                                damage.togglePlayback()
-                            } label: {
-                                Image(systemName: damage.playing ? "pause.fill" : "play.fill")
-                                    .frame(width: 28, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.white)
-                            .help(L(damage.playing ? "Pause" : "Play"))
-                            Button {
-                                damage.muted.toggle()
-                            } label: {
-                                Image(systemName: damage.muted ? "speaker.slash" : "speaker.wave.2")
-                                    .frame(width: 28, height: 24)
-                            }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.white)
-                            .help(L(damage.muted ? "Unmute" : "Mute"))
-                        }
-                        .padding(18)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .overlay { if dropTarget { RoundedRectangle(cornerRadius: 8).stroke(accent, lineWidth: 2) } }
-                .onDrop(of: [.fileURL, .movie], isTargeted: $dropTarget) { providers in
-                    drop(providers)
-                    return true
-                }
-                generationSelector
+            } footer: {
+                ThreeGPPlaybackControls(damage: damage)
             }
-            settingsPanel
+        } console: {
+            DamageConsole(presetTitle: "Phone presets",
+                          preset: ThreeGPPreset.allCases.first(where: damage.isSelected),
+                          selectPreset: damage.select,
+                          generationTitle: "Transcode generation", generationLabel: "Transcode %d",
+                          generations: ThreeGPDamageRenderer.generations,
+                          generation: $damage.generation, inputSize: inputSize,
+                          outputSize: outputSize, outputBytes: damage.canExport ? damage.output?.bytes : nil,
+                          exportTitle: "Export 3GP…", canExport: damage.canExport, export: damage.export) {
+                EmptyView()
+            }
+        } modules: {
+            encodingModule
+            pictureModule
+            VStack(spacing: 12) {
+                audioModule
+                timestampModule
+            }
+            .frame(maxWidth: .infinity)
         }
+        .environment(\.damageAppearance, .handset)
         .disabled(busy)
-        .tint(accent)
+        .onChange(of: damage.generation) { generation in
+            if let editingStage, editingStage > generation { self.editingStage = nil }
+        }
     }
 
-    private var settingsPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    Text(L("Phone presets")).font(.headline)
-                    VStack(spacing: 5) {
-                        ForEach(ThreeGPPreset.allCases, id: \.self) { preset in
-                            let selected = damage.isSelected(preset)
-                            Button { damage.select(preset) } label: {
-                                HStack {
-                                    Text(L(preset.rawValue))
-                                    Spacer()
-                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                        .foregroundStyle(selected ? accent : .secondary)
-                                }
-                                .padding(.horizontal, 12).frame(height: 34)
-                                .background(.white.opacity(selected ? 0.12 : 0.045), in: RoundedRectangle(cornerRadius: 5))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                        }
-                    }
-
-                    Divider()
-                    Text(L("Per generation")).font(.headline)
-                    labeledPicker("Resolution", selection: $damage.settings.resolution,
-                                  values: ThreeGPResolution.allCases) { $0.rawValue.uppercased() }
-                    labeledPicker("Frame rate", selection: $damage.settings.frameRate,
-                                  values: [15, 20, 25]) { "\($0) fps" }
-                    slider("Video bitrate", value: $damage.settings.videoBitrate, range: 40...120, step: 5, suffix: " kbps")
-                    slider("Contrast", value: $damage.settings.contrast, range: 1...1.8, step: 0.05)
-                    slider("Saturation", value: $damage.settings.saturation, range: 0.8...2, step: 0.05)
-                    labeledPicker("White balance", selection: $damage.settings.cast,
-                                  values: ThreeGPCast.allCases) { cast in
-                        switch cast {
-                        case .off: L("No cast")
-                        case .green: L("Green")
-                        case .yellow: L("Yellow")
-                        case .magenta: L("Magenta")
-                        }
-                    }
-                    slider("Cast strength", value: $damage.settings.castStrength, range: 0...1, step: 0.05)
-                    slider("Sharpening", value: $damage.settings.sharpen, range: 0...2, step: 0.05)
-                    slider("Motion blur", value: $damage.settings.motionBlur, range: 0...1, step: 0.05)
-                    slider("Audio bitrate", value: $damage.settings.audioBitrate, range: 12...24, step: 1, suffix: " kbps")
-                    Toggle(L("Microphone clipping"), isOn: $damage.settings.clipMicrophone)
-                    Toggle(L("Squeeze to 4:3"), isOn: $damage.settings.squeeze43)
-                    labeledPicker("Codec", selection: $damage.settings.codec,
-                                  values: ThreeGPCodec.allCases) { $0.rawValue }
-                    TextField(L("Timestamp"), text: $damage.settings.timestamp)
-                        .textFieldStyle(.roundedBorder)
-                }
-                .padding(18)
-            }
+    private var encodingModule: some View {
+        DamageModule(title: "Video encoding", icon: "video") {
+            stageSelector
             Divider()
-            VStack(alignment: .leading, spacing: 10) {
-                if damage.outputURL != nil {
-                    Text(String(format: L("Transcode %d"), damage.generation)).font(.headline)
-                    Text("\(damage.settings.resolution.width) × \(damage.settings.resolution.height) px  ·  " +
-                         (damage.outputBytes.map {
-                             ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
-                         } ?? "—"))
-                        .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Button { damage.export() } label: {
-                    Label(L("Export 3GP…"), systemImage: "square.and.arrow.up")
-                        .frame(maxWidth: .infinity)
-                }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
-                .disabled(!damage.canExport)
+            let h263 = editingSettings.codec.wrappedValue == .h263
+            let resolution = Binding(get: { editingSettings.wrappedValue.encodedResolution },
+                                     set: { editingSettings.resolution.wrappedValue = $0 })
+            picker("Resolution", selection: resolution, values: h263 ? [.qcif, .cif] : ThreeGPResolution.allCases) {
+                $0.rawValue.uppercased()
             }
-            .padding(18)
+            picker("Frame rate", selection: editingSettings.frameRate, values: [15, 20, 25]) { "\($0) fps" }
+            picker("Codec", selection: editingSettings.codec, values: ThreeGPCodec.allCases) { $0.rawValue }
+            DisclosureGroup(L("Advanced encoding")) {
+                advancedEncoding
+                    .padding(.top, 8)
+            }
+            if editingSettings.videoEncoding.rateControl.wrappedValue != .fixedQP {
+                DamageSlider("Video bitrate", value: editingSettings.videoBitrate, in: 40...120, step: 5, suffix: " kbps")
+            }
+            Toggle(L("Squeeze to 4:3"), isOn: editingSettings.squeeze43)
         }
-        .frame(width: 300)
-        .frame(maxHeight: .infinity, alignment: .topLeading)
-        .background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private var generationSelector: some View {
+    private var stageSelector: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            picker("Edit settings for", selection: $editingStage, values: [nil] + (1...damage.generation).map(Optional.some)) { stage in
+                guard let stage else { return L("Shared settings") }
+                let title = String(format: L("Transcode %d"), stage)
+                return damage.stageSettings[stage] == nil ? title : title + " · " + L("Custom")
+            }
+            if let editingStage, damage.stageSettings[editingStage] != nil {
+                Button(L("Use shared settings")) { damage.clearSettings(for: editingStage) }
+                    .controlSize(.small)
+            }
+        }
+    }
+
+    private var advancedEncoding: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(L("Transcode generation")).font(.headline)
-            HStack(spacing: 4) {
-                ForEach(ThreeGPDamageRenderer.generations, id: \.self) { pass in
-                    let selected = pass == damage.generation
-                    Button { damage.generation = pass } label: {
-                        Text(String(format: "%02d", pass))
-                            .font(.system(.body, design: .monospaced).weight(.medium))
-                            .foregroundStyle(selected ? Color.black : Color.primary)
-                            .frame(width: 64, height: 32)
-                            .background(selected ? accent : Color.white.opacity(0.08),
-                                        in: RoundedRectangle(cornerRadius: 4))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(String(format: L("Transcode %d"), pass))
-                    .accessibilityAddTraits(selected ? .isSelected : [])
+            let settings = editingSettings.wrappedValue
+            let encoding = editingSettings.videoEncoding
+            let quantizers = settings.codec.quantizerRange
+            picker("Rate control", selection: encoding.rateControl, values: ThreeGPRateControl.allCases) { L($0.rawValue) }
+            let gop = encoding.gopLength.wrappedValue
+            Stepper(value: encoding.gopLength, in: 0...250) {
+                parameter("GOP length", value: gop == 0 ? L("Automatic") : "\(gop)")
+            }
+            if settings.videoEncoding.rateControl == .fixedQP {
+                let qp = Binding(get: { bounded(encoding.fixedQP.wrappedValue, to: quantizers) },
+                                 set: { encoding.fixedQP.wrappedValue = $0 })
+                Stepper(value: qp, in: quantizers) {
+                    parameter("Fixed QP", value: "\(qp.wrappedValue)")
                 }
+            } else {
+                let manual = Binding(get: { encoding.quantizers.wrappedValue != nil },
+                                     set: { encoding.quantizers.wrappedValue = $0 ? quantizers : nil })
+                Toggle(L("Quantizer limits"), isOn: manual)
+                if let range = settings.videoEncoding.quantizers {
+                    let lower = bounded(range.lowerBound, to: quantizers)
+                    let upper = bounded(range.upperBound, to: quantizers)
+                    Stepper(value: Binding(get: { lower }, set: { encoding.quantizers.wrappedValue = $0...upper }),
+                            in: quantizers.lowerBound...upper) {
+                        parameter("Qmin", value: "\(lower)")
+                    }
+                    Stepper(value: Binding(get: { upper }, set: { encoding.quantizers.wrappedValue = lower...$0 }),
+                            in: lower...quantizers.upperBound) {
+                        parameter("Qmax", value: "\(upper)")
+                    }
+                }
+            }
+            picker("Motion estimation", selection: encoding.motionSearch, values: ThreeGPMotionSearch.allCases) {
+                L($0.rawValue) + " · " + $0.algorithm(for: settings.codec)
+            }
+            if settings.codec.h264Profile != nil {
+                Toggle(L("Deblocking filter"), isOn: encoding.deblock)
             }
         }
     }
 
-    private func labeledPicker<Value: Hashable>(_ title: String, selection: Binding<Value>,
-                                                values: [Value],
-                                                label: @escaping (Value) -> String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+    private func bounded(_ value: Int, to range: ClosedRange<Int>) -> Int {
+        min(range.upperBound, max(range.lowerBound, value))
+    }
+
+    private func parameter(_ title: String, value: String) -> some View {
+        HStack {
             Text(L(title))
-            Picker("", selection: selection) {
+            Spacer()
+            Text(value).monospacedDigit().foregroundStyle(DamageHandsetPalette.value)
+        }
+        .font(.system(size: 12))
+    }
+
+    private var pictureModule: some View {
+        DamageModule(title: "Picture", icon: "camera.aperture") {
+            HStack(spacing: 14) {
+                DamageSlider("Contrast", value: editingSettings.contrast, in: 1...1.8, step: 0.05)
+                DamageSlider("Saturation", value: editingSettings.saturation, in: 0.8...2, step: 0.05)
+            }
+            HStack(spacing: 14) {
+                DamageSlider("Sharpening", value: editingSettings.sharpen, in: 0...2, step: 0.05)
+                DamageSlider("Motion blur", value: editingSettings.motionBlur, in: 0...1, step: 0.05)
+            }
+            picker("White balance", selection: editingSettings.cast, values: ThreeGPCast.allCases) { cast in
+                switch cast {
+                case .off: L("No cast")
+                case .green: L("Green")
+                case .yellow: L("Yellow")
+                case .magenta: L("Magenta")
+                }
+            }
+            DamageSlider("Cast strength", value: editingSettings.castStrength, in: 0...1, step: 0.05)
+        }
+    }
+
+    private var audioModule: some View {
+        DamageModule(title: "Audio", icon: "waveform") {
+            HStack {
+                Text(L("Audio codec")).font(.system(size: 12))
+                Spacer()
+                Menu(editingSettings.audioCodec.wrappedValue.rawValue) {
+                    ForEach(ThreeGPAudioCodec.allCases, id: \.self) { codec in
+                        let available = damage.audioCodecs.contains(codec)
+                        let title = available ? codec.rawValue : codec.rawValue + " · " +
+                            String(format: L("Requires %@"), codec.externalEncoder ?? "aac")
+                        Button(title) { editingSettings.audioCodec.wrappedValue = codec }
+                            .disabled(!available)
+                    }
+                }
+                .fixedSize()
+                .accessibilityLabel(L("Audio codec"))
+            }
+            let codec = editingSettings.audioCodec.wrappedValue
+            if codec == .amrNB {
+                picker("Audio bitrate", selection: editingSettings.amrBitRate, values: ThreeGPAudioCodec.amrBitRates) { rate in
+                    (Double(rate) / 1000).formatted(.number.precision(.fractionLength(1...2))) + " kbps"
+                }
+            } else {
+                let range = 12...(codec == .heAAC ? 48 : 24)
+                let bitrate = Binding(get: { bounded(editingSettings.audioBitrate.wrappedValue, to: range) },
+                                      set: { editingSettings.audioBitrate.wrappedValue = $0 })
+                DamageSlider("Audio bitrate", value: bitrate, in: range, suffix: " kbps")
+            }
+            Toggle(L("Microphone clipping"), isOn: editingSettings.clipMicrophone)
+        }
+    }
+
+    private var timestampModule: some View {
+        DamageModule(title: "Timestamp", icon: "clock") {
+            TextField(L("Timestamp"), text: editingSettings.timestamp)
+                .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func picker<Value: Hashable>(_ title: String, selection: Binding<Value>, values: [Value],
+                                         label: @escaping (Value) -> String) -> some View {
+        HStack {
+            Text(L(title))
+                .font(.system(size: 12))
+                .accessibilityHidden(true)
+            Spacer()
+            Picker(L(title), selection: selection) {
                 ForEach(values, id: \.self) { value in
                     Text(label(value)).tag(value)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
             .labelsHidden()
+            .fixedSize()
         }
     }
 
-    private func slider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>,
-                        step: Double, suffix: String = "") -> some View {
-        VStack(spacing: 5) {
-            HStack {
-                Text(L(title))
-                Spacer()
-                Text(String(format: "%.2f", value.wrappedValue) + suffix)
-                    .monospacedDigit().foregroundStyle(.secondary)
-            }
-            Slider(value: value, in: range, step: step)
-                .accessibilityLabel(L(title))
-        }
+    private var inputSize: String? {
+        guard let size = damage.sourceSize else { return nil }
+        let duration = damage.sourceDuration.formatted(.number.precision(.fractionLength(1)))
+        return "\(Int(size.width)) × \(Int(size.height)) px · \(duration) s"
     }
 
-    private func slider(_ title: String, value: Binding<Int>, range: ClosedRange<Int>,
-                        step: Int, suffix: String = "") -> some View {
-        VStack(spacing: 5) {
-            HStack {
-                Text(L(title))
-                Spacer()
-                Text("\(value.wrappedValue)" + suffix)
-                    .monospacedDigit().foregroundStyle(.secondary)
-            }
-            Slider(value: Binding(get: { Double(value.wrappedValue) },
-                                  set: { value.wrappedValue = Int($0.rounded()) }),
-                   in: Double(range.lowerBound)...Double(range.upperBound), step: Double(step))
-                .accessibilityLabel(L(title))
-        }
+    private var outputSize: String? {
+        guard damage.canExport, let size = damage.output?.resolution else { return nil }
+        return "\(size.width) × \(size.height) px"
     }
 }
 
@@ -242,45 +244,77 @@ struct ThreeGPDamageStatus: View {
     @ObservedObject var damage: ThreeGPDamageModel
 
     var body: some View {
-        HStack(spacing: 6) {
-            if damage.rendering {
-                ProgressView(value: damage.progress).frame(width: 90)
-            }
-            Text(damage.status).lineLimit(1).help(damage.status)
-        }
-        .font(.caption).foregroundStyle(.secondary)
+        Text(damage.status)
+            .lineLimit(1)
+            .help(damage.status)
+            .font(.caption)
+            .foregroundStyle(.secondary)
     }
 }
 
 private struct ThreeGPPlayerView: NSViewRepresentable {
-    let player: AVPlayer
+    let playback: ThreeGPPlayback
 
     func makeNSView(context: Context) -> ThreeGPPlayerLayerView {
-        ThreeGPPlayerLayerView(player: player)
+        ThreeGPPlayerLayerView(playback: playback)
     }
 
-    func updateNSView(_ view: ThreeGPPlayerLayerView, context: Context) {
-        view.playerLayer.player = player
-    }
+    func updateNSView(_ view: ThreeGPPlayerLayerView, context: Context) {}
 }
 
 private final class ThreeGPPlayerLayerView: NSView {
-    let playerLayer = AVPlayerLayer()
+    private let playerLayers: [AVPlayerLayer]
+    private var visibleSlot: AnyCancellable?
+    private var readiness: NSKeyValueObservation?
+    private var requestedSlot = 0
 
-    init(player: AVPlayer) {
+    init(playback: ThreeGPPlayback) {
+        playerLayers = playback.players.map { AVPlayerLayer(player: $0) }
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
-        playerLayer.player = player
-        playerLayer.videoGravity = .resizeAspect
-        layer?.addSublayer(playerLayer)
+        for videoLayer in playerLayers {
+            videoLayer.videoGravity = .resizeAspect
+            videoLayer.backgroundColor = NSColor.black.cgColor
+            layer?.addSublayer(videoLayer)
+        }
+        show(playback.visibleSlot)
+        visibleSlot = playback.$visibleSlot.sink { [weak self] slot in
+            self?.showWhenReady(slot)
+        }
+    }
+
+    private func showWhenReady(_ slot: Int) {
+        requestedSlot = slot
+        readiness = nil
+        let videoLayer = playerLayers[slot]
+        if videoLayer.isReadyForDisplay {
+            show(slot)
+        } else {
+            readiness = videoLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, change in
+                guard change.newValue == true else { return }
+                Task { @MainActor in
+                    guard let self, self.requestedSlot == slot else { return }
+                    self.show(slot)
+                }
+            }
+        }
+    }
+
+    private func show(_ slot: Int) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (index, videoLayer) in playerLayers.enumerated() {
+            videoLayer.zPosition = index == slot ? 1 : 0
+        }
+        CATransaction.commit()
     }
 
     override func layout() {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        playerLayer.frame = bounds
+        for videoLayer in playerLayers { videoLayer.frame = bounds }
         CATransaction.commit()
     }
 

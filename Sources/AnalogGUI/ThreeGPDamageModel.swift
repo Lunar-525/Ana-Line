@@ -39,13 +39,25 @@ enum ThreeGPPreset: String, CaseIterable {
 
 @MainActor
 final class ThreeGPDamageModel: ObservableObject {
+    struct Output {
+        let file: ThreeGPDamageRenderer.Output
+        let passes: [ThreeGPSettings]
+        let bytes: Int?
+
+        var url: URL { file.url }
+        var generation: Int { file.generation }
+        var resolution: ThreeGPResolution { passes[generation - 1].encodedResolution }
+    }
+
     @Published private(set) var sourceURL: URL?
-    @Published private(set) var outputURL: URL?
+    @Published private(set) var output: Output?
     @Published private(set) var sourceSize: CGSize?
     @Published private(set) var sourceDuration = 0.0
-    @Published private(set) var outputBytes: Int?
     @Published private(set) var rendering = false
-    @Published private(set) var progress = 0.0
+    @Published private(set) var audioCodecs: Set<ThreeGPAudioCodec> = [.aacLC]
+    @Published private(set) var stageSettings: [Int: ThreeGPSettings] = [:] {
+        didSet { if stageSettings != oldValue { schedule() } }
+    }
     @Published var status = ""
     @Published var generation = ThreeGPPreset.street.generation {
         didSet { if generation != oldValue { schedule() } }
@@ -54,38 +66,76 @@ final class ThreeGPDamageModel: ObservableObject {
         didSet { if settings != oldValue { schedule() } }
     }
     @Published var showingOriginal = false {
-        didSet { if showingOriginal != oldValue { updatePlayer(autoplay: true) } }
+        didSet {
+            guard showingOriginal != oldValue else { return }
+            updateBufferDisplay()
+            present()
+        }
     }
     @Published var muted = false {
-        didSet { player.isMuted = muted }
+        didSet { playback.setMuted(muted) }
     }
-    @Published private(set) var playing = false
 
-    let player = AVQueuePlayer()
+    let playback = ThreeGPPlayback()
+    var player: AVPlayer { playback.player }
+    var playing: Bool { playback.playing }
+    var outputURL: URL? { hasCurrentOutput ? output?.url : nil }
+    var canExport: Bool { hasCurrentOutput && !rendering }
 
+    private static let segmentLength = 4.0
     private let renderer = ThreeGPDamageRenderer()
+    private let previewRenderer = ThreeGPDamageRenderer()
+    private let capabilityProbe = ThreeGPDamageRenderer()
     private var source: ThreeGPDamageRenderer.Source?
     private var name = ""
     private var active = false
-    private var task: Task<Void, Never>?
-    private var looper: AVPlayerLooper?
-    private var run = 0
     private var scratch: URL?
+    private var revision = 0
+    private var scheduledPasses: [ThreeGPSettings] = []
+    private var previews: [Int: ThreeGPDamageRenderer.Preview] = [:]
+    private var previousPreviews: [Int: ThreeGPDamageRenderer.Preview] = [:]
+    private var failedPlayback: Set<URL> = []
+    private var previewTask: Task<Void, Never>?
+    private var exportTask: Task<Void, Never>?
+    private var renderingIndex: Int?
+    private var previewFailed = false
 
-    var canExport: Bool { outputURL != nil && !rendering }
+    private var passes: [ThreeGPSettings] {
+        let count = min(ThreeGPDamageRenderer.generations.upperBound, max(1, generation))
+        return (1...count).map { stageSettings[$0] ?? settings }
+    }
+
+    private var hasCurrentOutput: Bool { output?.passes == passes }
+
+    /// Merge a very short tail into the preceding segment so even low frame
+    /// rates have at least one video frame in every generated preview file.
+    private var segmentCount: Int {
+        max(1, Int((max(0, sourceDuration - 0.25) / Self.segmentLength).rounded(.up)))
+    }
 
     init() {
-        player.volume = 0.85
-        player.actionAtItemEnd = .pause
+        playback.onTime = { [weak self] in
+            guard let self else { return }
+            present()
+            playback.warmNextSegment { media(at: $0) }
+        }
+        playback.onEnd = { [weak self] end in
+            guard let self else { return }
+            seek(to: end >= sourceDuration - 0.001 ? 0 : end)
+        }
+        playback.onFailure = { [weak self] url in self?.playbackFailed(url) }
     }
 
     deinit {
+        previewTask?.cancel()
+        exportTask?.cancel()
         if let scratch { try? FileManager.default.removeItem(at: scratch) }
     }
 
     func select(_ preset: ThreeGPPreset) {
         var next = preset.settings
         next.timestamp = settings.timestamp
+        stageSettings.removeAll()
         settings = next
         generation = preset.generation
     }
@@ -93,69 +143,108 @@ final class ThreeGPDamageModel: ObservableObject {
     func isSelected(_ preset: ThreeGPPreset) -> Bool {
         var match = preset.settings
         match.timestamp = settings.timestamp
-        return settings == match && generation == preset.generation
+        return stageSettings.isEmpty && settings == match && generation == preset.generation
     }
 
-    /// `copySource` is used for dropped/pasted clips whose temporary file is
-    /// deleted by the caller right after loading; the renderer and the player
-    /// need a path that survives every generation and the Original toggle.
+    func settings(for stage: Int?) -> ThreeGPSettings {
+        stage.flatMap { stageSettings[$0] } ?? settings
+    }
+
+    func setSettings(_ next: ThreeGPSettings, for stage: Int?) {
+        if let stage {
+            stageSettings[stage] = next
+        } else {
+            settings = next
+        }
+    }
+
+    func clearSettings(for stage: Int) {
+        stageSettings.removeValue(forKey: stage)
+    }
+
+    /// Pasted and dropped items can be temporary. Only replace the retained
+    /// original after ffprobe has accepted the new clip.
     func load(_ url: URL, name: String, copySource: Bool = false) async throws {
-        let sourceURL = copySource ? try importSource(url) : url
-        let source = try await renderer.prepare(sourceURL)
-        self.source = source
+        let retained = try copySource ? importSource(url) : nil
+        let sourceURL = retained?.url ?? url
+        let prepared: ThreeGPDamageRenderer.Source
+        do {
+            prepared = try await previewRenderer.prepare(sourceURL)
+        } catch {
+            if let retained { try? FileManager.default.removeItem(at: retained.directory) }
+            throw error
+        }
+
+        cancelRendering()
+        playback.reset()
+        if let scratch { try? FileManager.default.removeItem(at: scratch) }
+        scratch = retained?.directory
+        source = prepared
         self.sourceURL = sourceURL
         self.name = name
-        sourceSize = CGSize(width: source.width, height: source.height)
-        sourceDuration = source.duration
-        outputURL = nil
-        outputBytes = nil
+        sourceSize = CGSize(width: prepared.width, height: prepared.height)
+        sourceDuration = prepared.duration
+        output = nil
+        previews.removeAll()
+        previousPreviews.removeAll()
+        failedPlayback.removeAll()
+        scheduledPasses = []
         showingOriginal = false
         status = name
-        updatePlayer(autoplay: active)
-        schedule()
+        if active {
+            playback.begin()
+            playback.setPlaying(true)
+            present(at: 0)
+            schedule()
+        }
     }
 
     func activate() {
         active = true
-        if outputURL == nil, source != nil {
+        playback.begin()
+        if source != nil {
+            playback.setPlaying(true)
+            present(at: playback.position)
             schedule()
-        } else {
-            updatePlayer(autoplay: true)
+        }
+        Task { [weak self, capabilityProbe] in
+            if let codecs = try? await capabilityProbe.availableAudioCodecs() {
+                self?.audioCodecs = codecs
+            }
         }
     }
 
     func deactivate() {
         active = false
-        task?.cancel()
-        task = nil
-        run += 1
-        rendering = false
-        player.pause()
-        playing = false
+        cancelRendering()
+        playback.stop()
     }
 
     func togglePlayback() {
         guard sourceURL != nil else { return }
-        if playing {
-            player.pause()
-            playing = false
-        } else {
-            player.play()
-            playing = true
-        }
+        playback.setPlaying(!playback.playing)
+        if playback.playing { present() }
     }
 
-    private func importSource(_ url: URL) throws -> URL {
+    func beginScrubbing() { playback.beginScrubbing() }
+    func endScrubbing() { playback.endScrubbing() }
+
+    func seek(to seconds: Double, prioritize: Bool = true) {
+        guard seconds.isFinite, sourceDuration > 0 else { return }
+        let target = max(0, min(seconds, sourceDuration - 0.001))
+        present(at: target)
+        if prioritize, !showingOriginal { startPreview(prioritizing: target) }
+    }
+
+    private func importSource(_ url: URL) throws -> (url: URL, directory: URL) {
         let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("AnaLine-3GP-source-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("AnaLine-3GP-source-(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         do {
             let ext = url.pathExtension.isEmpty ? "mp4" : url.pathExtension
             let destination = directory.appendingPathComponent("source." + ext)
             try FileManager.default.copyItem(at: url, to: destination)
-            if let scratch { try? FileManager.default.removeItem(at: scratch) }
-            scratch = directory
-            return destination
+            return (destination, directory)
         } catch {
             try? FileManager.default.removeItem(at: directory)
             throw error
@@ -163,17 +252,15 @@ final class ThreeGPDamageModel: ObservableObject {
     }
 
     func export() {
-        guard canExport, let outputURL else { return }
+        guard canExport, let output else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "3gp") ?? .movie]
         let stem = (name as NSString).deletingPathExtension
-        panel.nameFieldStringValue = String(format: "%@-G%02d.3gp", stem, generation)
+        panel.nameFieldStringValue = String(format: "%@-G%02d.3gp", stem, output.generation)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            if FileManager.default.fileExists(atPath: url.path) {
-                try FileManager.default.removeItem(at: url)
-            }
-            try FileManager.default.copyItem(at: outputURL, to: url)
+            let data = try Data(contentsOf: output.url, options: .mappedIfSafe)
+            try data.write(to: url, options: .atomic)
             status = L("3GP exported") + " · " + url.lastPathComponent
         } catch {
             status = L("Export failed:") + " " + error.localizedDescription
@@ -181,56 +268,176 @@ final class ThreeGPDamageModel: ObservableObject {
     }
 
     private func schedule() {
-        task?.cancel()
-        guard active, let source else { return }
-        run += 1
-        let run = run
+        guard active, source != nil else { return }
+        let passes = passes
+        if scheduledPasses != passes {
+            cancelRendering()
+            scheduledPasses = passes
+            if !previews.isEmpty { previousPreviews = previews }
+            previews.removeAll()
+            previewFailed = false
+        }
+        if hasCurrentOutput {
+            updateBufferDisplay()
+            present()
+            return
+        }
+        status = name + " · " + String(format: L("Transcode %d"), passes.count)
         rendering = true
-        progress = 0
-        status = L("Re-encoding 3GP…")
-        let settings = settings, generation = generation
-        task = Task {
+        updateBufferDisplay()
+        if segmentCount == 1 || previewFailed || !previews.isEmpty {
+            startFullRender()
+        }
+        startPreview()
+    }
+
+    private func cancelRendering() {
+        revision += 1
+        previewTask?.cancel()
+        exportTask?.cancel()
+        previewTask = nil
+        exportTask = nil
+        renderingIndex = nil
+        rendering = false
+    }
+
+    private func startPreview(prioritizing target: Double? = nil) {
+        guard active, rendering, !previewFailed, segmentCount > 1,
+              previews.count < segmentCount, let source else { return }
+        if previewTask != nil {
+            guard let target else { return }
+            let index = segmentIndex(at: target)
+            guard previews[index] == nil, renderingIndex != index else { return }
+            previewTask?.cancel()
+        }
+        let revision = revision
+        let passes = scheduledPasses
+        renderingIndex = nil
+        previewTask = Task { [weak self, previewRenderer] in
             do {
-                try await Task.sleep(for: .milliseconds(250))
-                let output = try await renderer.render(source, settings: settings, generation: generation) { fraction in
-                    Task { @MainActor in
-                        guard self.rendering, self.run == run else { return }
-                        self.progress = fraction
-                    }
+                // Coalesce edits from sliders; dragging the playhead into an
+                // unbuffered range bypasses the edit debounce.
+                if target == nil { try await Task.sleep(for: .milliseconds(65)) }
+                var priority = target
+                while let job = self?.nextPreview(near: priority) {
+                    try Task.checkCancellation()
+                    let preview = try await previewRenderer.renderPreview(source, range: job.range, passes: passes)
+                    try Task.checkCancellation()
+                    guard let self, self.revision == revision else { return }
+                    priority = nil
+                    previews[job.index] = preview
+                    updateBufferDisplay()
+                    present()
+                    startFullRender()
                 }
-                try Task.checkCancellation()
-                guard run == self.run else { return }
-                outputURL = output.url
-                if let attributes = try? FileManager.default.attributesOfItem(atPath: output.url.path) {
-                    outputBytes = attributes[.size] as? Int
-                }
-                status = name + " · " + String(format: L("Transcode %d"), output.generation)
-                updatePlayer(autoplay: active && !showingOriginal)
             } catch {
-                guard !Task.isCancelled, run == self.run else { return }
+                guard !Task.isCancelled, let self, self.revision == revision else { return }
+                previewFailed = true
+                startFullRender()
+            }
+            guard !Task.isCancelled, let self, self.revision == revision else { return }
+            renderingIndex = nil
+            previewTask = nil
+        }
+    }
+
+    private func nextPreview(near target: Double?) -> (index: Int, range: Range<Double>)? {
+        let current = segmentIndex(at: target ?? playback.position)
+        let missing = (current..<segmentCount).first { previews[$0] == nil }
+            ?? (0..<current).reversed().first { previews[$0] == nil }
+        guard let index = missing else { return nil }
+        renderingIndex = index
+        let start = Double(index) * Self.segmentLength
+        let end = index + 1 == segmentCount ? sourceDuration : start + Self.segmentLength
+        return (index, start..<end)
+    }
+
+    private func segmentIndex(at time: Double) -> Int {
+        min(segmentCount - 1, max(0, Int(time / Self.segmentLength)))
+    }
+
+    private func startFullRender() {
+        guard active, rendering, exportTask == nil, let source else { return }
+        let revision = revision
+        let passes = scheduledPasses
+        exportTask = Task { [weak self, renderer] in
+            do {
+                try await Task.sleep(for: .milliseconds(65))
+                let file = try await renderer.render(source, passes: passes)
+                try Task.checkCancellation()
+                guard let self, self.revision == revision else { return }
+                let attributes = try? FileManager.default.attributesOfItem(atPath: file.url.path)
+                output = Output(file: file, passes: passes, bytes: attributes?[.size] as? Int)
+                previewTask?.cancel()
+                previewTask = nil
+                renderingIndex = nil
+                previews.removeAll()
+                previousPreviews.removeAll()
+                status = name + " · " + String(format: L("Transcode %d"), file.generation)
+                updateBufferDisplay()
+                present()
+            } catch {
+                guard !Task.isCancelled, let self, self.revision == revision else { return }
                 status = L("3GP processing failed:") + " " + error.localizedDescription
             }
-            guard run == self.run else { return }
+            guard !Task.isCancelled, let self, self.revision == revision else { return }
+            exportTask = nil
             rendering = false
         }
     }
 
-    private func updatePlayer(autoplay: Bool) {
-        let url = (showingOriginal ? sourceURL : outputURL) ?? sourceURL
-        guard let url else {
-            player.removeAllItems()
-            looper = nil
-            return
-        }
-        let item = AVPlayerItem(url: url)
-        looper = AVPlayerLooper(player: player, templateItem: item)
-        player.isMuted = muted
-        if autoplay && active {
-            player.play()
-            playing = true
+    private func updateBufferDisplay() {
+        let ranges: [Range<Double>]
+        if sourceDuration <= 0 {
+            ranges = []
+        } else if showingOriginal || (hasCurrentOutput && output.map { !failedPlayback.contains($0.file.playbackURL) } == true) {
+            ranges = [0..<sourceDuration]
         } else {
-            player.pause()
-            playing = false
+            ranges = previews.sorted { $0.key < $1.key }.map(\.value)
+                .filter { !failedPlayback.contains($0.url) }.map(\.range)
         }
+        var merged: [Range<Double>] = []
+        for range in ranges {
+            if let last = merged.last, last.upperBound >= range.lowerBound {
+                merged[merged.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+        if playback.buffered != merged { playback.buffered = merged }
+    }
+
+    private func present(at target: Double? = nil) {
+        guard active, sourceDuration > 0 else { return }
+        let time = target ?? min(playback.position, sourceDuration - 0.001)
+        if let media = media(at: time) { playback.present(media, at: target) }
+    }
+
+    private func media(at time: Double) -> ThreeGPPlaybackMedia? {
+        guard let sourceURL, time >= 0, time < sourceDuration else { return nil }
+        let fullRange = 0..<sourceDuration
+        if !showingOriginal {
+            let index = segmentIndex(at: time)
+            if hasCurrentOutput, let output, !failedPlayback.contains(output.file.playbackURL) {
+                return .init(file: .output(output.file), range: fullRange)
+            }
+            if let preview = previews[index], !failedPlayback.contains(preview.url) {
+                return .init(file: .preview(preview), range: preview.range)
+            }
+            if let output, !failedPlayback.contains(output.file.playbackURL) {
+                return .init(file: .output(output.file), range: fullRange)
+            }
+            if let preview = previousPreviews[index], !failedPlayback.contains(preview.url) {
+                return .init(file: .preview(preview), range: preview.range)
+            }
+        }
+        return failedPlayback.contains(sourceURL) ? nil : .init(file: .source(sourceURL), range: fullRange)
+    }
+
+    private func playbackFailed(_ url: URL) {
+        failedPlayback.insert(url)
+        updateBufferDisplay()
+        if url == sourceURL { status = L("Unable to preview the original video") }
+        present(at: playback.position)
     }
 }

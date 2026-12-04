@@ -58,7 +58,7 @@ final class ThreeGPDamageTests: XCTestCase {
                                                        output: URL(fileURLWithPath: "/tmp/out.3gp"),
                                                        hasAudio: true)
         XCTAssertTrue(voicedArguments.contains("0:v:0"))
-        XCTAssertTrue(voicedArguments.contains("0:a:0"))
+        XCTAssertTrue(voicedArguments.contains("0:a:0?"))
     }
 
     func testH264VariantDisablesDeblocking() {
@@ -69,7 +69,7 @@ final class ThreeGPDamageTests: XCTestCase {
                                                  output: URL(fileURLWithPath: "/tmp/out.3gp"),
                                                  hasAudio: true)
         XCTAssertTrue(arguments.contains("libx264"))
-        XCTAssertTrue(arguments.contains("deblock=0:ref=1:bframes=0:keyint=30:min-keyint=30:scenecut=0"))
+        XCTAssertTrue(arguments.contains("no-deblock=1:ref=1:bframes=0:keyint=30:min-keyint=30:scenecut=0"))
     }
 
     func testRenderProducesLowBitratePhoneVideo() async throws {
@@ -124,6 +124,54 @@ final class ThreeGPDamageTests: XCTestCase {
         XCTAssertEqual(h264Info.width, 176)
         XCTAssertEqual(h264Info.height, 144)
         XCTAssertEqual(h264Info.frameRate, 15, accuracy: 0.01)
+        XCTAssertEqual(h264Info.profile, "Constrained Baseline")
+        XCTAssertEqual(try deblockingFlag(ffmpeg, h264Output.url), "1")
+
+        var h263 = settings
+        h263.codec = .h263
+        h263.resolution = .qvga
+        h263.videoEncoding.gopLength = 15
+        h263.videoEncoding.rateControl = .fixedQP
+        h263.videoEncoding.fixedQP = 26
+        h263.videoEncoding.motionSearch = .fast
+        let earlyPhone = try await renderer.render(prepared, passes: [settings, h263])
+        let earlyInfo = try probe(ffprobe, earlyPhone.url)
+        XCTAssertEqual(earlyInfo.videoCodec, "h263")
+        XCTAssertEqual(earlyInfo.width, 352)
+        XCTAssertEqual(try probe(ffprobe, earlyPhone.playbackURL).videoCodec, "h264")
+
+        let audioCodecs = try await renderer.availableAudioCodecs()
+        for (codec, profile) in [(ThreeGPCodec.h264Main, "Main"), (.h264High, "High")] {
+            h264.codec = codec
+            h264.videoEncoding.rateControl = .cbr
+            h264.videoEncoding.quantizers = 12...42
+            h264.videoEncoding.deblock = true
+            h264.videoEncoding.motionSearch = .detailed
+            let mixed = try await renderer.render(prepared, passes: [settings, h263, h264])
+            XCTAssertEqual(mixed.generation, 3)
+            XCTAssertEqual(try probe(ffprobe, mixed.url).profile, profile)
+            XCTAssertEqual(try deblockingFlag(ffmpeg, mixed.url), "0")
+        }
+        let preview = try await renderer.renderPreview(prepared, range: 0.5..<1.5, passes: [h263, h264])
+        XCTAssertEqual(preview.range, 0.5..<1.5)
+        let previewInfo = try probe(ffprobe, preview.url)
+        XCTAssertEqual(previewInfo.videoCodec, "h264")
+        XCTAssertEqual(previewInfo.duration, 1, accuracy: 0.2)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: earlyPhone.url.path))
+
+        if audioCodecs.contains(.amrNB) {
+            h263.audioCodec = .amrNB
+            let amr = try await renderer.render(prepared, settings: h263, generation: 1)
+            let amrInfo = try probe(ffprobe, amr.url)
+            XCTAssertEqual(amrInfo.audioCodec, "amr_nb")
+            XCTAssertEqual(amrInfo.sampleRate, 8000)
+            XCTAssertEqual(try probe(ffprobe, amr.playbackURL).audioCodec, "aac")
+        }
+        if audioCodecs.contains(.heAAC) {
+            h264.audioCodec = .heAAC
+            let he = try await renderer.render(prepared, settings: h264, generation: 1)
+            XCTAssertEqual(try probe(ffprobe, he.url).audioProfile, "HE-AAC")
+        }
     }
 
     // MARK: - Helpers
@@ -135,6 +183,11 @@ final class ThreeGPDamageTests: XCTestCase {
         let sampleRate: Int
         let channels: Int
         let bitRate: Int
+        let videoCodec: String
+        let audioCodec: String
+        let profile: String?
+        let audioProfile: String?
+        let duration: Double
     }
 
     private final class ProgressRecorder: @unchecked Sendable {
@@ -172,11 +225,27 @@ final class ThreeGPDamageTests: XCTestCase {
         }
     }
 
+    private func deblockingFlag(_ ffmpeg: URL, _ url: URL) throws -> Substring? {
+        let process = Process()
+        process.executableURL = ffmpeg
+        process.arguments = ["-hide_banner", "-i", url.path, "-map", "0:v:0", "-c:v", "copy",
+                             "-bsf:v", "trace_headers", "-f", "null", "-"]
+        let diagnostics = Pipe()
+        process.standardError = diagnostics
+        try process.run()
+        let data = diagnostics.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileReadUnknown) }
+        let line = String(decoding: data, as: UTF8.self).split(separator: "\n")
+            .first { $0.contains("disable_deblocking_filter_idc") }
+        return line?.split(whereSeparator: \.isWhitespace).last
+    }
+
     private func probe(_ ffprobe: URL, _ url: URL) throws -> Probe {
         let process = Process()
         process.executableURL = ffprobe
         process.arguments = ["-v", "error", "-show_entries",
-                             "stream=codec_type,width,height,r_frame_rate,sample_rate,channels:format=bit_rate",
+                             "stream=codec_type,codec_name,profile,width,height,r_frame_rate,sample_rate,channels:format=bit_rate,duration",
                              "-of", "json", url.path]
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -193,7 +262,11 @@ final class ThreeGPDamageTests: XCTestCase {
               let rateText = video["r_frame_rate"] as? String,
               let sampleRate = audio["sample_rate"] as? String,
               let channels = audio["channels"] as? Int,
+              let videoCodec = video["codec_name"] as? String,
+              let audioCodec = audio["codec_name"] as? String,
               let format = root["format"] as? [String: Any],
+              let durationText = format["duration"] as? String,
+              let duration = Double(durationText),
               let bitRateText = format["bit_rate"] as? String else {
             let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? nil
             throw NSError(domain: "3gp-probe", code: 1, userInfo: [
@@ -204,6 +277,8 @@ final class ThreeGPDamageTests: XCTestCase {
         let frameRate = rate.count == 2 ? rate[0] / rate[1] : (rate.first ?? 0)
         return Probe(width: width, height: height, frameRate: frameRate,
                      sampleRate: Int(sampleRate) ?? 0, channels: channels,
-                     bitRate: Int(bitRateText) ?? 0)
+                     bitRate: Int(bitRateText) ?? 0, videoCodec: videoCodec, audioCodec: audioCodec,
+                     profile: video["profile"] as? String, audioProfile: audio["profile"] as? String,
+                     duration: duration)
     }
 }

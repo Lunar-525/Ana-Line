@@ -998,6 +998,7 @@ struct ComparisonView: View {
     var crtPreviewState: TVPreviewState? = nil
     var pasteImage: () -> Void = {}
     var pasteEnabled = true
+    var showsLabels = true
     @State private var split: CGFloat = 0.5
     private func copyProcessedImage() {
         // Copy the rendered pixels at their native size, without comparison overlays.
@@ -1028,10 +1029,12 @@ struct ComparisonView: View {
                     Rectangle().fill(.orange).frame(width: w,height: 2)
                         .position(x: w/2,y: h*scanProgress)
                 }
-                HStack {
-                Text(L("Original")); Spacer(); Text(L("Processed"))
-                }.font(.caption.weight(.semibold)).padding(10)
-                    .background(LinearGradient(colors: [.black.opacity(0.55),.clear],startPoint: .top,endPoint: .bottom))
+                if showsLabels {
+                    HStack {
+                        Text(L("Original")); Spacer(); Text(L("Processed"))
+                    }.font(.caption.weight(.semibold)).padding(10)
+                        .background(LinearGradient(colors: [.black.opacity(0.55),.clear],startPoint: .top,endPoint: .bottom))
+                }
                 Path { path in path.move(to: CGPoint(x: w*split,y: 0)); path.addLine(to: CGPoint(x: w*split,y: h)) }
                     .stroke(.black.opacity(0.5),lineWidth: 3)
                 Path { path in path.move(to: CGPoint(x: w*split,y: 0)); path.addLine(to: CGPoint(x: w*split,y: h)) }
@@ -1137,7 +1140,7 @@ struct ContentView: View {
             } else if model.tool == .jpegDamage {
                 JPEGDamageView(damage: model.jpegDamage, busy: model.busy, paste: model.pasteImage, drop: model.dropImages)
             } else if model.tool == .threeGP {
-                ThreeGPDamageView(damage: model.threeGP, busy: model.busy, paste: model.pasteImage, drop: model.dropImages)
+                ThreeGPDamageView(damage: model.threeGP, busy: model.busy, drop: model.dropImages)
             } else if model.tool == .radio {
                 RadioView()
             } else if model.tool == .tape {

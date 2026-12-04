@@ -620,6 +620,11 @@
 "Image Output" = "出图";
 
 /* JPEG Damage */
+"Image comparison" = "图片对比";
+"Compression" = "压缩";
+"Picture" = "画面";
+"Output dimensions" = "输出分辨率";
+"File size" = "文件大小";
 "Chat attachment" = "聊天小图";
 "Forum repost" = "论坛转载";
 "Old Android" = "老安卓相册";
@@ -637,6 +642,30 @@
 "JPEG processing failed:" = "JPEG 处理失败：";
 
 /* 3GP Damage */
+"Buffered %.0f%%" = "已缓冲 %.0f%%";
+"Unable to preview the original video" = "无法预览原片";
+"Edit settings for" = "编辑范围";
+"Shared settings" = "各代共用";
+"Use shared settings" = "恢复共用设置";
+"Custom" = "自定义";
+"Advanced encoding" = "高级编码";
+"Rate control" = "码率控制";
+"GOP length" = "GOP 长度";
+"Automatic" = "自动";
+"Fixed QP" = "固定 QP";
+"Quantizer limits" = "限制量化范围";
+"Motion estimation" = "运动估计";
+"Fast search" = "快速搜索";
+"Standard search" = "标准搜索";
+"Detailed search" = "精细搜索";
+"Deblocking filter" = "去块滤波";
+"Audio codec" = "音频编码器";
+"Requires %@" = "需要 %@";
+"Video preview" = "视频预览";
+"Video encoding" = "视频编码";
+"Audio" = "音频";
+"Preview source" = "预览来源";
+"Original video" = "原片";
 "MMS 2004" = "彩信 2004";
 "Street 2010" = "街拍 2010";
 "Forum loop" = "论坛五连";
