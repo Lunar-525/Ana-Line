@@ -33,6 +33,8 @@ cp -R Assets/LUTLibrary "$APP/Resources/"
 cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Resources/"
 mkdir -p "$APP/Resources/ThirdParty/CHOWTape"
 cp ThirdParty/CHOWTape/LICENSE ThirdParty/CHOWTape/NOTICE.md "$APP/Resources/ThirdParty/CHOWTape/"
+mkdir -p "$APP/Resources/ThirdParty/OnAir"
+cp ThirdParty/OnAir/* "$APP/Resources/ThirdParty/OnAir/"
 # SwiftPM places processed localized resources in a companion bundle.
 # Embed it in the app so Settings language selection works in the packaged build.
 RESOURCE_BUNDLE="$BIN_DIR/AnaLine_AnalogGUI.bundle"

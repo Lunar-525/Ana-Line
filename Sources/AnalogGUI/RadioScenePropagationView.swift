@@ -115,6 +115,7 @@ struct RadioScenePropagationView: View {
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(TVPropagationPalette.ink)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.74)
                 Spacer(minLength: 2)
                 RadioDarkTabStrip(
                     options: [true, false],
@@ -347,12 +348,15 @@ struct RadioScenePropagationView: View {
             rxXKm: rx.positionKm, rxYKm: rx.positionYKm, rxHeightM: rx.heightM,
             frequencyHz: tx.carrierHz, settings: prop
         )
+        let antennaGain = RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: report)
+        let hasAntenna = tx.antenna != .init() || rx.antenna != .init()
+        let antenna = hasAntenna ? String(format: " · ANT %+.1fdB", antennaGain) : ""
         if prop.weather.enabled {
             return String(format: "%.1fkm · %.0f/%.1f/%.1fdB",
-                          report.distanceM / 1000, report.spaceLossDB, report.diffractionLossDB, report.weatherLossDB)
+                          report.distanceM / 1000, report.spaceLossDB, report.diffractionLossDB, report.weatherLossDB) + antenna
         }
         return String(format: "%.1fkm · FSPL %.0fdB · r₁ %.0fm",
-                      report.distanceM / 1000, report.spaceLossDB, report.fresnelRadiusM)
+                      report.distanceM / 1000, report.spaceLossDB, report.fresnelRadiusM) + antenna
     }
 
     private func dragReadout(for target: DragTarget) -> String? {

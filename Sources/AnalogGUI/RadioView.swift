@@ -3,7 +3,7 @@ import AppKit
 import AnalogCore
 
 /// The Radio page is the shared environment only: sixteen fixed transmitters and
-/// up to two receivers over summed complex RF. Stations go off air with their own
+/// up to four receivers over summed complex RF. Stations go off air with their own
 /// power switch, so the page never adds or removes transmitter slots.
 @MainActor
 struct RadioView: View {

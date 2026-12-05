@@ -416,6 +416,10 @@ final class PreviewModel: ObservableObject {
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
     }
     func saveSession(asNew: Bool = false) {
+        if tool == .radio {
+            radio.saveSession(asNew: asNew)
+            return
+        }
         guard tool == .tv,!busy else { return }
         var destination = asNew ? nil : sessionURL
         if destination == nil {
@@ -433,6 +437,11 @@ final class PreviewModel: ObservableObject {
     }
     func openSession(_ url: URL) {
         if busy { queuedSessionURL = url; return }
+        if RadioSessionDocument.peekFormat(at: url) == RadioSessionDocument.expectedFormat {
+            tool = .radio
+            radio.openSession(url)
+            return
+        }
         // Decode and resolve the media before changing the active settings.
         do {
             let document = try TVSessionDocument.read(from: url)

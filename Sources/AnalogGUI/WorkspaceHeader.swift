@@ -109,12 +109,12 @@ private struct RadioHeaderStatus: View {
             .lineLimit(1)
         } else if clock.playing {
             Text(String(format: L("ON %d/%d TX · %@ · DSP %.1f ms"),
-                        onCount, RadioSceneSettings.transmitterSlots, radio.monitor.rawValue, clock.processingMS))
+                        onCount, RadioSceneSettings.transmitterSlots, radio.monitorLabel, clock.processingMS))
                 .font(.caption).monospacedDigit()
                 .foregroundStyle(EditingTool.radio.logoAccentColor)
                 .lineLimit(1)
         } else {
-            Text(L("16 TX / 2 RX · Shared RF"))
+            Text(String(format: L("%d TX / %d RX · Shared RF"), RadioSceneSettings.transmitterSlots, radio.settings.receivers.count))
                 .font(.caption)
                 .foregroundStyle(EditingTool.radio.logoAccentColor)
                 .lineLimit(1)

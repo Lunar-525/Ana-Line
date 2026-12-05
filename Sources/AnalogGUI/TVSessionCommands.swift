@@ -21,9 +21,9 @@ struct TVSessionCommands: Commands {
                 .disabled(model?.tvExporting != true)
             Divider()
             Button(L("Save Session")) { model?.saveSession() }
-                .keyboardShortcut("s").disabled(model?.tool != .tv || model?.busy == true)
+                .keyboardShortcut("s").disabled((model?.tool != .tv && model?.tool != .radio) || model?.busy == true)
             Button(L("Save Session As…")) { model?.saveSession(asNew: true) }
-                .keyboardShortcut("s",modifiers: [.command,.shift]).disabled(model?.tool != .tv || model?.busy == true)
+                .keyboardShortcut("s",modifiers: [.command,.shift]).disabled((model?.tool != .tv && model?.tool != .radio) || model?.busy == true)
         }
         CommandGroup(after: .windowList) {
             Button(L("Clean Feed")) {

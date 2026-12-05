@@ -96,6 +96,9 @@ enum RadioSceneMarkerOverlay {
 
     /// IF / sideband window of a receiver, in absolute frequencies (Hz).
     static func band(_ rx: RadioSceneRX) -> ClosedRange<Double> {
+        if rx.parameters.usesNativeAmateur(rx.mode) {
+            return (rx.tuningHz + 200)...(rx.tuningHz + 3500)
+        }
         switch rx.mode {
         case .usb:
             return (rx.tuningHz + 200)...(rx.tuningHz + max(400, rx.parameters.ssb.audioBandwidthHz))

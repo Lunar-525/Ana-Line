@@ -43,6 +43,12 @@ struct AnaLineAboutView: View {
             Link("Tape DSP: CHOW Tape Model · Jatin Chowdhury · GPLv3",
                  destination: URL(string: "https://github.com/jatinchowdhury18/AnalogTapeModel")!)
                 .font(.caption2)
+            Link("Based on OnAir by Kristijonas Adomaitis - https://on-air.dev",
+                 destination: URL(string: "https://on-air.dev")!)
+                .font(.caption2)
+            Link("OnAir contributors: https://github.com/adswill/OnAir/blob/main/CONTRIBUTORS.md",
+                 destination: URL(string: "https://github.com/adswill/OnAir/blob/main/CONTRIBUTORS.md")!)
+                .font(.caption2)
         }
         .padding(40)
         .frame(width: 440)

@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import CoreText
 import AnalogCore
 
 /// Continuous moving surface for primary transport selectors.
@@ -151,7 +152,7 @@ struct RadioRotaryParameter: View {
 
 // MARK: - SDR Per-Digit Scroll & Vertical-Drag VFO Tuner
 
-/// Native per-digit SDR frequency display (30.000 – 3000.000 MHz).
+/// Native per-digit SDR frequency display (1.800 – 3000.000 MHz).
 /// - Scroll wheel or vertical drag over any digit steps that exact decimal place
 ///   seamlessly across MHz boundaries (no `.000 MHz` hard wall).
 /// - Hold Shift for 0.1× fine step on the hovered digit.
@@ -373,10 +374,19 @@ struct RadioVFODisplay: NSViewRepresentable {
         }
 
         override func draw(_ dirtyRect: NSRect) {
+            guard let context = NSGraphicsContext.current?.cgContext else { return }
             let items = buildItems()
             let isFirstResponder = window?.firstResponder === self
-            let font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
-            let dotFont = NSFont.monospacedSystemFont(ofSize: max(8, fontSize - 1), weight: .bold)
+            let font = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold) as CTFont
+            let dotFont = NSFont.monospacedSystemFont(ofSize: max(8, fontSize - 1), weight: .bold) as CTFont
+            let textMatrix = context.textMatrix
+            let textPosition = context.textPosition
+            context.saveGState()
+            defer {
+                context.restoreGState()
+                context.textMatrix = textMatrix
+                context.textPosition = textPosition
+            }
 
             for item in items {
                 let isHovered = item.slotIndex != nil && item.slotIndex == hoveredSlot
@@ -403,18 +413,22 @@ struct RadioVFODisplay: NSViewRepresentable {
                     textColor = accentColor
                 }
 
-                let usedFont = item.stepHz == nil ? dotFont : font
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: usedFont,
-                    .foregroundColor: textColor
-                ]
-                let str = String(item.char) as NSString
-                let sz = str.size(withAttributes: attrs)
-                let drawPt = NSPoint(
-                    x: item.rect.midX - sz.width / 2,
-                    y: (bounds.height - sz.height) / 2
+                // Each slot contains one ASCII glyph. Mapping it directly avoids the
+                // attributed-string typesetter for both measurement and drawing.
+                guard let ascii = item.char.asciiValue else { continue }
+                var codeUnit = UniChar(ascii)
+                var glyph: CGGlyph = 0
+                let glyphFont = item.stepHz == nil ? dotFont : font
+                guard CTFontGetGlyphsForCharacters(glyphFont, &codeUnit, &glyph, 1) else { continue }
+                let advance = CTFontGetAdvancesForGlyphs(glyphFont, .horizontal, &glyph, nil, 1)
+                let ascent = CTFontGetAscent(glyphFont)
+                let descent = CTFontGetDescent(glyphFont)
+                var position = CGPoint(
+                    x: item.rect.midX - advance / 2,
+                    y: bounds.midY - (ascent - descent) / 2
                 )
-                str.draw(at: drawPt, withAttributes: attrs)
+                textColor.setFill()
+                CTFontDrawGlyphs(glyphFont, &glyph, &position, 1, context)
             }
         }
     }

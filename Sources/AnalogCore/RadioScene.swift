@@ -3,50 +3,151 @@ import Accelerate
 import Dispatch
 
 public enum RadioSceneMode: String, CaseIterable, Codable, Sendable {
-    case am = "AM", fm = "FM", wfm = "WFM", usb = "USB", lsb = "LSB", cw = "CW", rtty = "RTTY", pm = "PM"
+    case am = "AM", dsbsc = "DSB-SC", vsb = "VSB", fm = "FM", nbfm = "NBFM", wfm = "WFM", usb = "USB", lsb = "LSB", pm = "PM", pwm = "PWM", ppm = "PPM", cw = "CW", rtty = "RTTY", psk31 = "PSK31", psk63 = "PSK63", psk125 = "PSK125", ft8 = "FT8", aprs = "APRS", pocsag = "POCSAG", c4fm = "C4FM", lora = "LoRa", sstv = "SSTV"
+    case ft4 = "FT4", wspr = "WSPR", jt65 = "JT65", jt9 = "JT9", js8 = "JS8"
+    case olivia = "Olivia", contestia = "Contestia", mfsk16 = "MFSK16", mt63 = "MT63"
+    case hellschreiber = "Hellschreiber", thor = "THOR", dominoex = "DominoEX"
+
+    public var isDifferentialPSK: Bool { self == .psk31 || self == .psk63 || self == .psk125 }
 }
 
 public struct RadioStationParameters: Codable, Equatable, Sendable {
     public var am = AMSettings()
+    public var dsbsc = DSBSCSettings()
+    public var vsb = VSBSettings()
     public var fm = FMSettings()
+    public var nbfm = NBFMSettings()
     public var wfm = WFMSettings()
     public var ssb = SSBSettings()
     public var cw = CWSettings()
     public var rtty = RTTYSettings()
+    public var psk31 = PSK31Settings()
+    public var amateur = RadioAmateurSettings()
+    public var ft8 = FT8Settings.sceneDefault
+    public var aprs = APRSSettings()
+    public var pocsag = POCSAGSettings()
+    public var c4fm = C4FMSettings()
+    public var lora = LoRaSettings()
+    public var sstv = RadioSSTVSettings()
     public var pm = PMSettings()
+    public var pwm = PWMSettings()
+    public var ppm = PPMSettings()
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        am = try c.decodeIfPresent(AMSettings.self, forKey: .am) ?? AMSettings()
+        dsbsc = try c.decodeIfPresent(DSBSCSettings.self, forKey: .dsbsc) ?? DSBSCSettings()
+        vsb = try c.decodeIfPresent(VSBSettings.self, forKey: .vsb) ?? VSBSettings()
+        fm = try c.decodeIfPresent(FMSettings.self, forKey: .fm) ?? FMSettings()
+        nbfm = try c.decodeIfPresent(NBFMSettings.self, forKey: .nbfm) ?? NBFMSettings()
+        wfm = try c.decodeIfPresent(WFMSettings.self, forKey: .wfm) ?? WFMSettings()
+        ssb = try c.decodeIfPresent(SSBSettings.self, forKey: .ssb) ?? SSBSettings()
+        cw = try c.decodeIfPresent(CWSettings.self, forKey: .cw) ?? CWSettings()
+        rtty = try c.decodeIfPresent(RTTYSettings.self, forKey: .rtty) ?? RTTYSettings()
+        psk31 = try c.decodeIfPresent(PSK31Settings.self, forKey: .psk31) ?? PSK31Settings()
+        amateur = try c.decodeIfPresent(RadioAmateurSettings.self, forKey: .amateur) ?? RadioAmateurSettings()
+        ft8 = try c.decodeIfPresent(FT8Settings.self, forKey: .ft8) ?? FT8Settings.sceneDefault
+        aprs = try c.decodeIfPresent(APRSSettings.self, forKey: .aprs) ?? APRSSettings()
+        pocsag = try c.decodeIfPresent(POCSAGSettings.self, forKey: .pocsag) ?? POCSAGSettings()
+        c4fm = try c.decodeIfPresent(C4FMSettings.self, forKey: .c4fm) ?? C4FMSettings()
+        lora = try c.decodeIfPresent(LoRaSettings.self, forKey: .lora) ?? LoRaSettings()
+        sstv = try c.decodeIfPresent(RadioSSTVSettings.self, forKey: .sstv) ?? RadioSSTVSettings()
+        pm = try c.decodeIfPresent(PMSettings.self, forKey: .pm) ?? PMSettings()
+        pwm = try c.decodeIfPresent(PWMSettings.self, forKey: .pwm) ?? PWMSettings()
+        ppm = try c.decodeIfPresent(PPMSettings.self, forKey: .ppm) ?? PPMSettings()
+    }
+    public func pskSettings(_ mode: RadioSceneMode) -> PSK31Settings {
+        var settings = psk31
+        if mode == .psk63 { settings.baudRate = .psk63 }
+        if mode == .psk125 { settings.baudRate = .psk125 }
+        return settings
+    }
+
+    public func usesNativeAmateur(_ mode: RadioSceneMode) -> Bool {
+        mode.isAmateurData || (mode == .ft8 && ft8.speedMode == .wsjt)
+    }
+
     public func sampleRate(_ mode: RadioSceneMode) -> Double {
         switch mode {
         case .am: am.iqSampleRate
+        case .dsbsc: dsbsc.iqSampleRate
+        case .vsb: vsb.iqSampleRate
         case .fm: fm.iqSampleRate
+        case .nbfm: nbfm.iqSampleRate
         case .wfm: wfm.iqSampleRate
         case .usb, .lsb: ssb.iqSampleRate
         case .cw: cw.iqSampleRate
         case .rtty: rtty.iqSampleRate
+        case .psk31, .psk63, .psk125: psk31.iqSampleRate
+        case .ft4, .wspr, .jt65, .jt9, .js8, .olivia, .contestia, .mfsk16, .mt63, .hellschreiber, .thor, .dominoex: RadioAmateurModem.ssbSettings().iqSampleRate
+        case .ft8: ft8.speedMode == .wsjt ? RadioAmateurModem.ssbSettings().iqSampleRate : ft8.iqSampleRate
+        case .aprs: aprs.iqSampleRate
+        case .pocsag: pocsag.iqSampleRate
+        case .c4fm: c4fm.iqSampleRate
+        case .lora: lora.iqSampleRate
+        case .sstv: sstv.iqSampleRate
         case .pm: pm.iqSampleRate
+        case .pwm: pwm.iqSampleRate
+        case .ppm: ppm.iqSampleRate
         }
     }
     public func bandwidth(_ mode: RadioSceneMode) -> Double {
         switch mode {
         case .am: am.audioBandwidthHz * 3
+        case .dsbsc: dsbsc.audioBandwidthHz * 2
+        case .vsb: vsb.audioBandwidthHz + vsb.vestigeBandwidthHz
         case .fm: (fm.deviationHz + fm.audioBandwidthHz) * 2
+        case .nbfm: (nbfm.deviationHz + nbfm.audioBandwidthHz) * 2
         case .wfm: (wfm.deviationHz + 57_000) * 2
         case .usb, .lsb: ssb.audioBandwidthHz
         case .cw: cw.receiveBandwidthHz
         case .rtty: rtty.shiftHz + max(240, rtty.baudRate * 3)
+        case .psk31, .psk63, .psk125: pskSettings(mode).baudRate.rawValue * 7.68
+        case .ft4, .wspr, .jt65, .jt9, .js8, .olivia, .contestia, .mfsk16, .mt63, .hellschreiber, .thor, .dominoex: 7_000
+        case .ft8: ft8.speedMode == .wsjt ? 7_000 : max(200, ft8.speedMode.bandwidthHz * 2)
+        case .aprs: (aprs.deviationHz + 3_000) * 2
+        case .pocsag: (pocsag.deviationHz + pocsag.baudRate.rateHz * 1.5) * 2
+        case .c4fm: (c4fm.peakDeviationHz + c4fm.symbolRate.rateHz * 0.8) * 2
+        case .lora: lora.bandwidth.hz
+        case .sstv: (sstv.deviationHz + 3_000) * 2
         case .pm: (pm.phaseDeviationRadians + 1) * pm.audioBandwidthHz * 2
+        case .pwm: min(pwm.iqSampleRate * 0.44, pwm.pulseRateHz * 3.5) * 2
+        case .ppm: min(ppm.iqSampleRate * 0.44, ppm.pulseRateHz * 4.2) * 2
         }
     }
     func validate(_ mode: RadioSceneMode) throws {
         let audioRate: Int
         switch mode {
         case .am: try am.validate(); audioRate = am.audioSampleRate
+        case .dsbsc: try dsbsc.validate(); audioRate = dsbsc.audioSampleRate
+        case .vsb: try vsb.validate(); audioRate = vsb.audioSampleRate
         case .fm: try fm.validate(); audioRate = fm.audioSampleRate
+        case .nbfm: try nbfm.validate(); audioRate = nbfm.audioSampleRate
         case .wfm: try wfm.validate(); audioRate = wfm.audioSampleRate
         case .usb, .lsb: try ssb.validate(); audioRate = ssb.audioSampleRate
         case .cw: try cw.validate(); audioRate = cw.audioSampleRate
         case .rtty: try rtty.validate(); audioRate = rtty.audioSampleRate
+        case .psk31, .psk63, .psk125: try pskSettings(mode).validate(); audioRate = psk31.audioSampleRate
+        case .ft4, .wspr, .jt65, .jt9, .js8, .olivia, .contestia, .mfsk16, .mt63, .hellschreiber, .thor, .dominoex:
+            guard amateur.isValid(for: mode) else { throw FMError.invalidSettings }
+            audioRate = 48_000
+        case .ft8:
+            if ft8.speedMode == .wsjt {
+                guard amateur.isValid(for: mode) else { throw FMError.invalidSettings }
+                audioRate = 48_000
+            } else {
+                try ft8.validate()
+                audioRate = ft8.audioSampleRate
+            }
+        case .aprs: try aprs.validate(); audioRate = aprs.audioSampleRate
+        case .pocsag: try pocsag.validate(); audioRate = pocsag.audioSampleRate
+        case .c4fm: try c4fm.validate(); audioRate = c4fm.audioSampleRate
+        case .lora: try lora.validate(); audioRate = lora.audioSampleRate
+        case .sstv: try sstv.validate(); audioRate = sstv.audioSampleRate
         case .pm: try pm.validate(); audioRate = pm.audioSampleRate
+        case .pwm: try pwm.validate(); audioRate = pwm.audioSampleRate
+        case .ppm: try ppm.validate(); audioRate = ppm.audioSampleRate
         }
         guard audioRate == 48_000, [96_000.0, 192_000, 384_000].contains(sampleRate(mode)) else {
             throw FMError.invalidSettings
@@ -58,7 +159,7 @@ public struct RadioSceneTX: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var enabled = true
     public var mode: RadioSceneMode = .am
-    /// Absolute carrier frequency in Hz (30 MHz – 3000 MHz).
+    /// Absolute carrier frequency in Hz (1.8 MHz – 3000 MHz).
     public var carrierHz = RadioSceneSettings.defaultFrequencyHz
     /// Relative carrier drive; 0 dB is unit amplitude before propagation.
     public var powerDB: Float = 0
@@ -73,14 +174,25 @@ public struct RadioSceneTX: Identifiable, Codable, Equatable, Sendable {
     public var wordsPerMinute = 20.0
     public var rttyText = "RYRYRY CQ DE ANA LINE 73"
     public var parameters = RadioStationParameters()
+    private(set) var antennaConfiguration: RadioAntennaSettings?
+    public var antenna: RadioAntennaSettings {
+        get { antennaConfiguration ?? .init() }
+        set { antennaConfiguration = newValue == .init() ? nil : newValue }
+    }
     public init(id: UUID = UUID()) { self.id = id }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, enabled, mode, carrierHz, powerDB, positionKm, positionYKm, heightM
+        case toneHz, morseText, wordsPerMinute, rttyText, parameters
+        case antennaConfiguration = "antenna"
+    }
 }
 
 public struct RadioSceneRX: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var enabled = true
     public var mode: RadioSceneMode = .am
-    /// Absolute tuning frequency in Hz (30 MHz – 3000 MHz).
+    /// Absolute tuning frequency in Hz (1.8 MHz – 3000 MHz).
     public var tuningHz = RadioSceneSettings.defaultFrequencyHz
     public var gainDB: Float = 0
     /// Horizontal X position in km (-10...10). Used in both 1D and 2D modes.
@@ -91,19 +203,30 @@ public struct RadioSceneRX: Identifiable, Codable, Equatable, Sendable {
     public var heightM = 15.0
     public var overloadEnabled = false
     public var parameters = RadioStationParameters()
+    private(set) var antennaConfiguration: RadioAntennaSettings?
+    public var antenna: RadioAntennaSettings {
+        get { antennaConfiguration ?? .init() }
+        set { antennaConfiguration = newValue == .init() ? nil : newValue }
+    }
     public init(id: UUID = UUID()) { self.id = id }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, enabled, mode, tuningHz, gainDB, positionKm, positionYKm, heightM
+        case overloadEnabled, parameters
+        case antennaConfiguration = "antenna"
+    }
 }
 
 public struct RadioSceneSettings: Codable, Equatable, Sendable {
     /// Per-receiver local RF observation window sample rate (768 kHz = ±384 kHz).
     public static let sampleRate = 768_000.0
-    public static let minFrequencyHz = 30_000_000.0
+    public static let minFrequencyHz = 1_800_000.0
     public static let maxFrequencyHz = 3_000_000_000.0
     public static let defaultFrequencyHz = 100_000_000.0
     /// Fixed 16-channel mixer rack: stations are muted/powered rather than added/removed.
     public static let transmitterSlots = 16
     public static let defaultEnabledTransmitters = 4
-    public static let receiverSlots = 2
+    public static let receiverSlots = 4
 
     public var transmitters: [RadioSceneTX] = []
     public var receivers: [RadioSceneRX] = []
@@ -131,6 +254,7 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
         }
         for tx in transmitters {
             try tx.parameters.validate(tx.mode)
+            try tx.antennaConfiguration?.validate()
             guard tx.carrierHz.isFinite,
                   (Self.minFrequencyHz...Self.maxFrequencyHz).contains(tx.carrierHz),
                   tx.powerDB.isFinite, (-60...12).contains(tx.powerDB),
@@ -146,6 +270,7 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
         }
         for rx in receivers {
             try rx.parameters.validate(rx.mode)
+            try rx.antennaConfiguration?.validate()
             guard rx.tuningHz.isFinite,
                   (Self.minFrequencyHz...Self.maxFrequencyHz).contains(rx.tuningHz),
                   rx.gainDB.isFinite, (-24...24).contains(rx.gainDB),
@@ -191,24 +316,46 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
 }
 
 private enum SceneModulator: Sendable {
-    case am(AMTransmitter), fm(FMTransmitter), wfm(WFMTransmitter), ssb(SSBTransmitter), cw(CWTransmitter), rtty(RTTYTransmitter), pm(PMTransmitter)
-    init(_ tx: RadioSceneTX) throws {
+    case am(AMTransmitter), dsbsc(DSBSCTransmitter), vsb(VSBTransmitter), fm(FMTransmitter), nbfm(NBFMTransmitter), wfm(WFMTransmitter), ssb(SSBTransmitter), cw(CWTransmitter), rtty(RTTYTransmitter), psk31(PSK31Transmitter), ft8(FT8Transmitter), aprs(APRSTransmitter), pocsag(POCSAGTransmitter), c4fm(C4FMTransmitter), lora(LoRaTransmitter), sstv(RadioSSTVTransmitter), pm(PMTransmitter), pwm(PWMTransmitter), ppm(PPMTransmitter)
+    case amateur(RadioAmateurTransmitter)
+    init(_ tx: RadioSceneTX, startTime: Double) throws {
         switch tx.mode {
         case .am: self = .am(try AMTransmitter(settings: tx.parameters.am))
+        case .dsbsc: self = .dsbsc(try DSBSCTransmitter(settings: tx.parameters.dsbsc))
+        case .vsb: self = .vsb(try VSBTransmitter(settings: tx.parameters.vsb))
         case .fm: self = .fm(try FMTransmitter(settings: tx.parameters.fm))
+        case .nbfm: self = .nbfm(try NBFMTransmitter(settings: tx.parameters.nbfm))
         case .wfm: self = .wfm(try WFMTransmitter(settings: tx.parameters.wfm))
         case .usb, .lsb:
             var s = tx.parameters.ssb; s.sideband = tx.mode == .usb ? .usb : .lsb
             self = .ssb(try SSBTransmitter(settings: s))
         case .cw: self = .cw(try CWTransmitter(settings: tx.parameters.cw))
         case .rtty: self = .rtty(try RTTYTransmitter(settings: tx.parameters.rtty))
+        case .psk31, .psk63, .psk125: self = .psk31(try PSK31Transmitter(settings: tx.parameters.pskSettings(tx.mode)))
+        case .ft4, .wspr, .jt65, .jt9, .js8, .olivia, .contestia, .mfsk16, .mt63, .hellschreiber, .thor, .dominoex: self = .amateur(try RadioAmateurTransmitter(mode: tx.mode, settings: tx.parameters.amateur, startTime: startTime))
+        case .ft8:
+            if tx.parameters.usesNativeAmateur(tx.mode) {
+                self = .amateur(try RadioAmateurTransmitter(mode: tx.mode, settings: tx.parameters.amateur, startTime: startTime))
+            } else {
+                self = .ft8(try FT8Transmitter(settings: tx.parameters.ft8))
+            }
+        case .aprs: self = .aprs(try APRSTransmitter(settings: tx.parameters.aprs))
+        case .pocsag: self = .pocsag(try POCSAGTransmitter(settings: tx.parameters.pocsag))
+        case .c4fm: self = .c4fm(try C4FMTransmitter(settings: tx.parameters.c4fm))
+        case .lora: self = .lora(try LoRaTransmitter(settings: tx.parameters.lora))
+        case .sstv: self = .sstv(try RadioSSTVTransmitter(settings: tx.parameters.sstv))
         case .pm: self = .pm(try PMTransmitter(settings: tx.parameters.pm))
+        case .pwm: self = .pwm(try PWMTransmitter(settings: tx.parameters.pwm))
+        case .ppm: self = .ppm(try PPMTransmitter(settings: tx.parameters.ppm))
         }
     }
     mutating func process(_ pcm: [Float], right: [Float]? = nil) throws -> FMIQ {
         switch self {
         case .am(var x): let result = try x.transmit(pcm); self = .am(x); return result
+        case .dsbsc(var x): let result = try x.transmit(pcm); self = .dsbsc(x); return result
+        case .vsb(var x): let result = try x.transmit(pcm); self = .vsb(x); return result
         case .fm(var x): let result = try x.transmit(pcm); self = .fm(x); return result
+        case .nbfm(var x): let result = try x.transmit(pcm); self = .nbfm(x); return result
         case .wfm(var x):
             let result = try x.transmit(left: pcm, right: right ?? pcm)
             self = .wfm(x)
@@ -216,35 +363,85 @@ private enum SceneModulator: Sendable {
         case .ssb(var x): let result = try x.transmit(pcm); self = .ssb(x); return result
         case .cw(var x): let result = try x.transmit(pcm); self = .cw(x); return result
         case .rtty(var x): let result = try x.transmit(pcm); self = .rtty(x); return result
+        case .psk31(var x): let result = try x.transmit(pcm); self = .psk31(x); return result
+        case .amateur(var transmitter):
+            let result = try transmitter.transmit(count: pcm.count)
+            self = .amateur(transmitter)
+            return result
+        case .ft8(var x): let result = try x.transmit(pcm); self = .ft8(x); return result
+        case .aprs(var x): let result = try x.transmit(pcm); self = .aprs(x); return result
+        case .pocsag(var x): let result = try x.transmit(pcm); self = .pocsag(x); return result
+        case .c4fm(var x): let result = try x.transmit(pcm); self = .c4fm(x); return result
+        case .lora(var x): let result = try x.transmit(pcm); self = .lora(x); return result
+        case .sstv(var x): let result = try x.transmit(pcm); self = .sstv(x); return result
         case .pm(var x): let result = try x.transmit(pcm); self = .pm(x); return result
+        case .pwm(var x): let result = try x.transmit(pcm); self = .pwm(x); return result
+        case .ppm(var x): let result = try x.transmit(pcm); self = .ppm(x); return result
         }
     }
 }
 
 private enum SceneDemodulator: Sendable {
-    case am(AMReceiver), fm(FMReceiver), wfm(WFMReceiver), ssb(SSBReceiver), cw(CWReceiver), rtty(RTTYReceiver), pm(PMReceiver)
-    init(_ rx: RadioSceneRX) throws {
+    case am(AMReceiver), dsbsc(DSBSCReceiver), vsb(VSBReceiver), fm(FMReceiver), nbfm(NBFMReceiver), wfm(WFMReceiver), ssb(SSBReceiver), cw(CWReceiver), rtty(RTTYReceiver), psk31(PSK31Receiver), ft8(FT8Receiver), aprs(APRSReceiver), pocsag(POCSAGReceiver), c4fm(C4FMReceiver), lora(LoRaReceiver), sstv(RadioSSTVReceiver), pm(PMReceiver), pwm(PWMReceiver), ppm(PPMReceiver)
+    case amateur(RadioAmateurReceiver)
+    init(_ rx: RadioSceneRX, startTime: Double) throws {
         switch rx.mode {
         case .am: var s = rx.parameters.am; s.tuningOffsetHz = 0; self = .am(try AMReceiver(settings: s))
+        case .dsbsc: var s = rx.parameters.dsbsc; s.tuningOffsetHz = 0; self = .dsbsc(try DSBSCReceiver(settings: s))
+        case .vsb: var s = rx.parameters.vsb; s.tuningOffsetHz = 0; self = .vsb(try VSBReceiver(settings: s))
         case .fm: var s = rx.parameters.fm; s.tuningOffsetHz = 0; self = .fm(try FMReceiver(settings: s))
+        case .nbfm: var s = rx.parameters.nbfm; s.tuningOffsetHz = 0; self = .nbfm(try NBFMReceiver(settings: s))
         case .wfm: var s = rx.parameters.wfm; s.tuningOffsetHz = 0; self = .wfm(try WFMReceiver(settings: s))
         case .usb, .lsb:
             var s = rx.parameters.ssb; s.sideband = rx.mode == .usb ? .usb : .lsb; s.tuningOffsetHz = 0
             self = .ssb(try SSBReceiver(settings: s))
         case .cw: var s = rx.parameters.cw; s.tuningOffsetHz = 0; self = .cw(try CWReceiver(settings: s))
         case .rtty: var s = rx.parameters.rtty; s.tuningOffsetHz = 0; self = .rtty(try RTTYReceiver(settings: s))
+        case .psk31, .psk63, .psk125: var s = rx.parameters.pskSettings(rx.mode); s.tuningOffsetHz = 0; self = .psk31(try PSK31Receiver(settings: s))
+        case .ft4, .wspr, .jt65, .jt9, .js8, .olivia, .contestia, .mfsk16, .mt63, .hellschreiber, .thor, .dominoex: self = .amateur(try RadioAmateurReceiver(mode: rx.mode, startTime: startTime))
+        case .ft8:
+            if rx.parameters.usesNativeAmateur(rx.mode) {
+                self = .amateur(try RadioAmateurReceiver(mode: rx.mode, startTime: startTime))
+            } else {
+                var settings = rx.parameters.ft8
+                settings.tuningOffsetHz = 0
+                self = .ft8(try FT8Receiver(settings: settings))
+            }
+        case .aprs: var s = rx.parameters.aprs; s.tuningOffsetHz = 0; self = .aprs(try APRSReceiver(settings: s))
+        case .pocsag: var s = rx.parameters.pocsag; s.tuningOffsetHz = 0; self = .pocsag(try POCSAGReceiver(settings: s))
+        case .c4fm: var s = rx.parameters.c4fm; s.tuningOffsetHz = 0; self = .c4fm(try C4FMReceiver(settings: s))
+        case .lora: var s = rx.parameters.lora; s.tuningOffsetHz = 0; self = .lora(try LoRaReceiver(settings: s))
+        case .sstv: var s = rx.parameters.sstv; s.tuningOffsetHz = 0; self = .sstv(try RadioSSTVReceiver(settings: s))
         case .pm: var s = rx.parameters.pm; s.tuningOffsetHz = 0; self = .pm(try PMReceiver(settings: s))
+        case .pwm: var s = rx.parameters.pwm; s.tuningOffsetHz = 0; self = .pwm(try PWMReceiver(settings: s))
+        case .ppm: var s = rx.parameters.ppm; s.tuningOffsetHz = 0; self = .ppm(try PPMReceiver(settings: s))
         }
     }
     mutating func process(_ iq: FMIQ) throws -> (left: [Float], right: [Float]?) {
         switch self {
         case .am(var x): let result = try x.receive(iq); self = .am(x); return (result, nil)
+        case .dsbsc(var x): let result = try x.receive(iq); self = .dsbsc(x); return (result, nil)
+        case .vsb(var x): let result = try x.receive(iq); self = .vsb(x); return (result, nil)
         case .fm(var x): let result = try x.receive(iq); self = .fm(x); return (result, nil)
+        case .nbfm(var x): let result = try x.receive(iq); self = .nbfm(x); return (result, nil)
         case .wfm(var x): let result = try x.receiveStereo(iq); self = .wfm(x); return (result.left, result.right)
         case .ssb(var x): let result = try x.receive(iq); self = .ssb(x); return (result, nil)
         case .cw(var x): let result = try x.receive(iq); self = .cw(x); return (result, nil)
         case .rtty(var x): let result = try x.receive(iq); self = .rtty(x); return (result, nil)
+        case .psk31(var x): let result = try x.receive(iq); self = .psk31(x); return (result, nil)
+        case .amateur(var receiver):
+            let result = try receiver.receive(iq)
+            self = .amateur(receiver)
+            return (result, nil)
+        case .ft8(var x): let result = try x.receive(iq); self = .ft8(x); return (result, nil)
+        case .aprs(var x): let result = try x.receive(iq); self = .aprs(x); return (result, nil)
+        case .pocsag(var x): let result = try x.receive(iq); self = .pocsag(x); return (result, nil)
+        case .c4fm(var x): let result = try x.receive(iq); self = .c4fm(x); return (result, nil)
+        case .lora(var x): let result = try x.receive(iq); self = .lora(x); return (result, nil)
+        case .sstv(var x): let result = try x.receive(iq); self = .sstv(x); return (result, nil)
         case .pm(var x): let result = try x.receive(iq); self = .pm(x); return (result, nil)
+        case .pwm(var x): let result = try x.receive(iq); self = .pwm(x); return (result, nil)
+        case .ppm(var x): let result = try x.receive(iq); self = .ppm(x); return (result, nil)
         }
     }
     var cwDecode: CWDecodeSnapshot? {
@@ -257,6 +454,46 @@ private enum SceneDemodulator: Sendable {
     }
     var wfmDecode: WFMDecodeSnapshot? {
         if case .wfm(let x) = self { return x.decoded }
+        return nil
+    }
+    var aprsDecode: APRSDecodeSnapshot? {
+        if case .aprs(let x) = self { return x.decoded }
+        return nil
+    }
+    var pocsagDecode: POCSAGDecodeSnapshot? {
+        if case .pocsag(let x) = self { return x.decoded }
+        return nil
+    }
+    var amateurDecode: RadioAmateurSnapshot? {
+        if case .amateur(let receiver) = self { return receiver.decoded }
+        return nil
+    }
+    var psk31Decode: PSK31DecodeSnapshot? {
+        if case .psk31(let x) = self { return x.decoded }
+        return nil
+    }
+    var loraDecode: LoRaDecodeSnapshot? {
+        if case .lora(let x) = self { return x.decoded }
+        return nil
+    }
+    var dsbscDecode: DSBSCDecodeSnapshot? {
+        if case .dsbsc(let x) = self { return x.decoded }
+        return nil
+    }
+    var sstvDecode: RadioSSTVDecodeSnapshot? {
+        if case .sstv(let x) = self { return x.decoded }
+        return nil
+    }
+    var ft8Decode: FT8DecodeSnapshot? {
+        if case .ft8(let x) = self { return x.decoded }
+        return nil
+    }
+    var c4fmDecode: C4FMDecodeSnapshot? {
+        if case .c4fm(let x) = self { return x.decoded }
+        return nil
+    }
+    var nbfmDecode: NBFMDecodeSnapshot? {
+        if case .nbfm(let x) = self { return x.decodeSnapshot }
         return nil
     }
 }
@@ -279,10 +516,12 @@ private struct SceneTXState: Sendable {
     /// input/output indices stay locked even after power-off culling or mode swaps.
     var modulatorRFCursor: Int64 = 0
     var amplitude = 0.0
+    private var skippedModulation = false
 
-    init(_ tx: RadioSceneTX) throws {
+    init(_ tx: RadioSceneTX, rfStart: Int64) throws {
         configuration = tx
-        modulator = try SceneModulator(tx)
+        rfCursor = rfStart
+        modulator = try SceneModulator(tx, startTime: Double(rfStart) / RadioSceneSettings.sampleRate)
         resampler = TVComplexResampler(
             inputRate: tx.parameters.sampleRate(tx.mode),
             outputRate: RadioSceneSettings.sampleRate,
@@ -296,10 +535,8 @@ private struct SceneTXState: Sendable {
     mutating func process(_ pcm: [Float], right: [Float]? = nil, tx: RadioSceneTX, neededByAnyRX: Bool, measure: Bool) throws -> SceneTXBaseband {
         if configuration.mode != tx.mode || configuration.parameters != tx.parameters {
             let oldAmplitude = amplitude
-            let oldCursor = rfCursor
-            self = try Self(tx)
+            self = try Self(tx, rfStart: rfCursor)
             amplitude = oldAmplitude
-            rfCursor = oldCursor
             // `modulator` & `resampler` start fresh at index 0 -> keep `modulatorRFCursor = 0`.
         }
         configuration = tx
@@ -309,6 +546,7 @@ private struct SceneTXState: Sendable {
         // Fast cull: powered off and ramp settled -> zero DSP cost.
         if !tx.enabled && amplitude < 1e-6 {
             amplitude = 0
+            skippedModulation = true
             rfCursor += Int64(count)
             return SceneTXBaseband(i: [], q: [], active: false)
         }
@@ -317,10 +555,17 @@ private struct SceneTXState: Sendable {
         if !neededByAnyRX && !measure {
             let decay = exp(-Double(count) / (RadioSceneSettings.sampleRate * 0.003))
             amplitude = target + (amplitude - target) * decay
+            skippedModulation = true
             rfCursor += Int64(count)
             return SceneTXBaseband(i: [], q: [], active: false)
         }
 
+        if skippedModulation && tx.parameters.usesNativeAmateur(tx.mode) && tx.mode.amateurSlotSeconds != nil {
+            let oldAmplitude = amplitude
+            self = try Self(tx, rfStart: rfCursor)
+            amplitude = oldAmplitude
+        }
+        skippedModulation = false
         let iq = try modulator.process(pcm, right: right)
         var (i, q) = resampler.process(
             i: iq.i, q: iq.q,
@@ -516,6 +761,9 @@ private struct ScenePath: Sendable {
         let fullI = historyI + i, fullQ = historyQ + q
         var a = Self.delayed(fullI, delay: directDelay, kernel: directKernel, count: count)
         var b = Self.delayed(fullQ, delay: directDelay, kernel: directKernel, count: count)
+        let directAntennaDB = RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: report)
+        let directAntenna = directAntennaDB == 0 ? 1 : Float(pow(10, directAntennaDB / 20))
+        var mixerAntenna = directAntenna
 
         // Two-ray specular ground reflection (phase inverted by pi plus path delay phase).
         if report.groundAmplitude > 1e-4 {
@@ -525,8 +773,10 @@ private struct ScenePath: Sendable {
             let gq = Self.delayed(fullQ, delay: groundDelay, kernel: groundKernel, count: count)
             let cycles = (tx.carrierHz * report.groundDelaySeconds).truncatingRemainder(dividingBy: 1.0)
             let gPhase = Double.pi - 2 * Double.pi * cycles
-            let gc = Float(cos(gPhase) * report.groundAmplitude)
-            let gs = Float(sin(gPhase) * report.groundAmplitude)
+            let groundAntennaDB = RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: report, groundReflection: true)
+            let groundAmplitude = report.groundAmplitude * (groundAntennaDB == 0 ? 1 : pow(10, groundAntennaDB / 20))
+            let gc = Float(cos(gPhase) * groundAmplitude)
+            let gs = Float(sin(gPhase) * groundAmplitude)
             a.withUnsafeMutableBufferPointer { ap in
                 b.withUnsafeMutableBufferPointer { bp in
                     gi.withUnsafeBufferPointer { gip in
@@ -534,14 +784,18 @@ private struct ScenePath: Sendable {
                             let ra = ap.baseAddress!, rb = bp.baseAddress!
                             let rgi = gip.baseAddress!, rgq = gqp.baseAddress!
                             for n in 0..<count {
-                                ra[n] += rgi[n] * gc - rgq[n] * gs
-                                rb[n] += rgi[n] * gs + rgq[n] * gc
+                                ra[n] = ra[n] * directAntenna + (rgi[n] * gc - rgq[n] * gs)
+                                rb[n] = rb[n] * directAntenna + (rgi[n] * gs + rgq[n] * gc)
                             }
                         }
                     }
                 }
             }
+            mixerAntenna = 1
         }
+
+        // The synthetic echo and clutter have no independent ray bearings.
+        let syntheticPathAntenna = report.groundAmplitude > 1e-4 ? directAntenna : 1
 
         // Extra user-controlled multipath reflection.
         if settings.echoGain > 0 {
@@ -552,8 +806,8 @@ private struct ScenePath: Sendable {
             let eq = Self.delayed(fullQ, delay: echoDelay, kernel: echoKernel, count: count)
             let cycles = (tx.carrierHz * echoDelaySeconds).truncatingRemainder(dividingBy: 1.0)
             let echoPhase = -2 * Double.pi * cycles
-            let ec = Float(cos(echoPhase)) * settings.echoGain
-            let es = Float(sin(echoPhase)) * settings.echoGain
+            let ec = Float(cos(echoPhase)) * settings.echoGain * syntheticPathAntenna
+            let es = Float(sin(echoPhase)) * settings.echoGain * syntheticPathAntenna
             a.withUnsafeMutableBufferPointer { ap in
                 b.withUnsafeMutableBufferPointer { bp in
                     ei.withUnsafeBufferPointer { eip in
@@ -580,7 +834,7 @@ private struct ScenePath: Sendable {
             let step = 2 * Double.pi * report.clutterDopplerHz / rate
             let dc = cos(step), ds = sin(step)
             var cx = cos(clutterPhase), cy = sin(clutterPhase)
-            let amp = Float(report.clutterAmplitude)
+            let amp = Float(report.clutterAmplitude) * syntheticPathAntenna
             a.withUnsafeMutableBufferPointer { ap in
                 b.withUnsafeMutableBufferPointer { bp in
                     ci.withUnsafeBufferPointer { cip in
@@ -601,7 +855,7 @@ private struct ScenePath: Sendable {
         }
 
         // Net amplitude gain from link budget (clamped at short range to avoid blow-up).
-        let gain = Float(min(4.0, pow(10, report.relativeGainDB / 20)))
+        let gain = Float(min(4.0, pow(10, report.relativeGainDB / 20))) * mixerAntenna
         let propCycles = (tx.carrierHz * report.directDelaySeconds).truncatingRemainder(dividingBy: 1.0)
         let propPhase = -2 * Double.pi * propCycles
 
@@ -641,10 +895,81 @@ private struct ScenePath: Sendable {
     }
 }
 
+/// High-resolution decimated FFT tap for narrowband RX waterfall zoom
+/// (gives ~2.9 Hz RBW for FT8/PSK31/RTTY/CW and ~15.6 Hz RBW for SSB/AM/C4FM/APRS).
+private struct SceneZoomSpectrumTap: Sendable {
+    let decimation: Int
+    let outputRate: Double
+    private var ringI: [Float]
+    private var ringQ: [Float]
+    private var writePos = 0
+    private var accI: Float = 0
+    private var accQ: Float = 0
+    private var accCount = 0
+    private var lpfI: Float = 0
+    private var lpfQ: Float = 0
+    private let lpfAlpha: Float
+
+    init?(inputRate: Double, bandwidthHz: Double) {
+        let dec: Int
+        if inputRate == 96_000 && bandwidthHz <= 2_500 {
+            dec = 16 // 6,000 Hz -> 2.93 Hz/bin at 2048-pt FFT
+        } else if inputRate == 96_000 && bandwidthHz <= 24_000 {
+            dec = 3 // 32,000 Hz -> 15.6 Hz/bin at 2048-pt FFT
+        } else {
+            return nil
+        }
+        self.decimation = dec
+        self.outputRate = inputRate / Double(dec)
+        self.ringI = [Float](repeating: 0, count: 2048)
+        self.ringQ = [Float](repeating: 0, count: 2048)
+        let cutoff = self.outputRate * 0.42
+        self.lpfAlpha = Float(min(0.9, 1.0 - exp(-2.0 * Double.pi * cutoff / inputRate)))
+    }
+
+    mutating func push(i: [Float], q: [Float]) {
+        let invD = 1.0 / Float(decimation)
+        let a = lpfAlpha
+        let nRing = ringI.count
+        for idx in i.indices {
+            lpfI += a * (i[idx] - lpfI)
+            lpfQ += a * (q[idx] - lpfQ)
+            accI += lpfI
+            accQ += lpfQ
+            accCount += 1
+            if accCount == decimation {
+                ringI[writePos] = accI * invD
+                ringQ[writePos] = accQ * invD
+                writePos += 1
+                if writePos == nRing { writePos = 0 }
+                accI = 0; accQ = 0; accCount = 0
+            }
+        }
+    }
+
+    func analyze(centerHz: Double, analyzer: TVSpectrumAnalyzer) -> TVSpectrum? {
+        let n = ringI.count
+        var orderedI = [Float](repeating: 0, count: n)
+        var orderedQ = [Float](repeating: 0, count: n)
+        let tail = n - writePos
+        for k in 0..<tail {
+            orderedI[k] = ringI[writePos + k]
+            orderedQ[k] = ringQ[writePos + k]
+        }
+        for k in 0..<writePos {
+            orderedI[tail + k] = ringI[k]
+            orderedQ[tail + k] = ringQ[k]
+        }
+        return analyzer.analyze(i: orderedI, q: orderedQ, rate: outputRate, centerHz: centerHz, windows: 1)
+    }
+}
+
 private struct SceneRXState: Sendable {
     var configuration: RadioSceneRX
+    var paths: [UUID: ScenePath] = [:]
     var demodulator: SceneDemodulator
     var resampler: TVComplexResampler
+    var zoomTap: SceneZoomSpectrumTap?
     var rfCursor: Int64 = 0
     /// Input cursor aligned to the current `resampler` + `demodulator` epoch
     /// (resets to 0 together with `nativeCursor` whenever demodulator rebuilds).
@@ -653,11 +978,13 @@ private struct SceneRXState: Sendable {
     var amplifier = TVReceiverAmplifier()
     var internalSeed: UInt64 = 0x5258
 
-    init(_ rx: RadioSceneRX, seed: UInt64) throws {
+    init(_ rx: RadioSceneRX, seed: UInt64, rfStart: Int64) throws {
         configuration = rx
-        demodulator = try SceneDemodulator(rx)
+        rfCursor = rfStart
+        demodulator = try SceneDemodulator(rx, startTime: Double(rfStart) / RadioSceneSettings.sampleRate)
         let rate = rx.parameters.sampleRate(rx.mode)
         resampler = TVComplexResampler(inputRate: RadioSceneSettings.sampleRate, outputRate: rate, radius: 128)
+        zoomTap = SceneZoomSpectrumTap(inputRate: rate, bandwidthHz: rx.parameters.bandwidth(rx.mode))
         internalSeed = seed
     }
 
@@ -667,9 +994,9 @@ private struct SceneRXState: Sendable {
                           measure: Bool, analyzer: TVSpectrumAnalyzer) throws -> RadioSceneReception {
         if configuration.mode != rx.mode || configuration.parameters != rx.parameters {
             let oldSeed = internalSeed
-            let oldRFCursor = rfCursor
-            self = try Self(rx, seed: oldSeed)
-            rfCursor = oldRFCursor
+            var next = try Self(rx, seed: oldSeed, rfStart: rfCursor)
+            next.paths = paths
+            self = next
             // Fresh `demodulator` & `resampler` start at cursor 0, so both
             // `resamplerRFCursor` and `nativeCursor` must remain 0 to avoid
             // `FMError.discontinuity` and sample-rate timeline mismatch.
@@ -776,8 +1103,12 @@ private struct SceneRXState: Sendable {
         let audioCount = count / 16
         let nativeCount = audioCount * Int(rate / 48_000)
         let narrow = resampler.process(i: re, q: im, inputStart: resamplerRFCursor, outputStart: nativeCursor, outputCount: nativeCount)
+        zoomTap?.push(i: narrow.0, q: narrow.1)
         let spectrum = measure
             ? analyzer.analyze(i: narrow.0, q: narrow.1, rate: rate, centerHz: rx.tuningHz, windows: 2)
+            : nil
+        let zoomSpectrum = measure
+            ? zoomTap?.analyze(centerHz: rx.tuningHz, analyzer: analyzer)
             : nil
         let iq = FMIQ(sampleRate: rate, firstSampleIndex: nativeCursor, i: narrow.0, q: narrow.1)
         let (pcmLeft, pcmRight) = try demodulator.process(iq)
@@ -792,12 +1123,23 @@ private struct SceneRXState: Sendable {
             samples: samples,
             rightSamples: rightSamples,
             spectrum: spectrum,
+            zoomSpectrum: zoomSpectrum,
             environment: environment,
             overloaded: overloaded,
             levelDB: peakDB,
             cwDecode: rx.enabled ? demodulator.cwDecode : nil,
             rttyDecode: rx.enabled ? demodulator.rttyDecode : nil,
-            wfmDecode: rx.enabled ? demodulator.wfmDecode : nil
+            wfmDecode: rx.enabled ? demodulator.wfmDecode : nil,
+            aprsDecode: rx.enabled ? demodulator.aprsDecode : nil,
+            pocsagDecode: rx.enabled ? demodulator.pocsagDecode : nil,
+            psk31Decode: rx.enabled ? demodulator.psk31Decode : nil,
+            loraDecode: rx.enabled ? demodulator.loraDecode : nil,
+            dsbscDecode: rx.enabled ? demodulator.dsbscDecode : nil,
+            sstvDecode: rx.enabled ? demodulator.sstvDecode : nil,
+            ft8Decode: rx.enabled ? demodulator.ft8Decode : nil,
+            c4fmDecode: rx.enabled ? demodulator.c4fmDecode : nil,
+            nbfmDecode: rx.enabled ? demodulator.nbfmDecode : nil,
+            amateurDecode: rx.enabled ? demodulator.amateurDecode : nil
         )
     }
 }
@@ -808,6 +1150,8 @@ public struct RadioSceneReception: Sendable {
     public let rightSamples: [Float]?
     /// Narrowband I/Q after decimation, before the IF filter.
     public let spectrum: TVSpectrum?
+    /// High-resolution decimated narrowband spectrum for zoomed RX waterfall display.
+    public let zoomSpectrum: TVSpectrum?
     /// Wideband 768 kHz RF at this receiver's observation window (centered at rx.tuningHz).
     public let environment: TVSpectrum?
     public let overloaded: Bool
@@ -819,18 +1163,54 @@ public struct RadioSceneReception: Sendable {
     public let rttyDecode: RTTYDecodeSnapshot?
     /// Live stereo pilot & RDS decode state when demodulating WFM.
     public let wfmDecode: WFMDecodeSnapshot?
-    public init(samples: [Float], rightSamples: [Float]? = nil, spectrum: TVSpectrum?, environment: TVSpectrum?,
+    /// Live Bell 202 AFSK / AX.25 APRS decode state.
+    public let aprsDecode: APRSDecodeSnapshot?
+    /// Live POCSAG pager decode state.
+    public let pocsagDecode: POCSAGDecodeSnapshot?
+    /// Live BPSK31 / BPSK63 Varicode decode state.
+    public let psk31Decode: PSK31DecodeSnapshot?
+    /// Live LoRa / CSS FFT de-chirp decode state.
+    public let loraDecode: LoRaDecodeSnapshot?
+    /// Live DSB-SC Costas Loop carrier recovery state.
+    public let dsbscDecode: DSBSCDecodeSnapshot?
+    /// Live streaming SSTV image decode state.
+    public let sstvDecode: RadioSSTVDecodeSnapshot?
+    /// Live FT8 8-FSK Costas/Hamming decode state.
+    public let ft8Decode: FT8DecodeSnapshot?
+    /// Live 4-FSK / C4FM eye & frame decode state.
+    public let c4fmDecode: C4FMDecodeSnapshot?
+    /// Live NBFM RSSI & carrier squelch state.
+    public let nbfmDecode: NBFMDecodeSnapshot?
+    public let amateurDecode: RadioAmateurSnapshot?
+    public init(samples: [Float], rightSamples: [Float]? = nil, spectrum: TVSpectrum?, zoomSpectrum: TVSpectrum? = nil,
+                environment: TVSpectrum?,
                 overloaded: Bool, levelDB: Float, cwDecode: CWDecodeSnapshot? = nil,
-                rttyDecode: RTTYDecodeSnapshot? = nil, wfmDecode: WFMDecodeSnapshot? = nil) {
+                rttyDecode: RTTYDecodeSnapshot? = nil, wfmDecode: WFMDecodeSnapshot? = nil,
+                aprsDecode: APRSDecodeSnapshot? = nil, pocsagDecode: POCSAGDecodeSnapshot? = nil,
+                psk31Decode: PSK31DecodeSnapshot? = nil, loraDecode: LoRaDecodeSnapshot? = nil,
+                dsbscDecode: DSBSCDecodeSnapshot? = nil, sstvDecode: RadioSSTVDecodeSnapshot? = nil,
+                ft8Decode: FT8DecodeSnapshot? = nil, c4fmDecode: C4FMDecodeSnapshot? = nil,
+                nbfmDecode: NBFMDecodeSnapshot? = nil, amateurDecode: RadioAmateurSnapshot? = nil) {
         self.samples = samples
         self.rightSamples = rightSamples
         self.spectrum = spectrum
+        self.zoomSpectrum = zoomSpectrum
         self.environment = environment
         self.overloaded = overloaded
         self.levelDB = levelDB
         self.cwDecode = cwDecode
         self.rttyDecode = rttyDecode
         self.wfmDecode = wfmDecode
+        self.aprsDecode = aprsDecode
+        self.pocsagDecode = pocsagDecode
+        self.psk31Decode = psk31Decode
+        self.loraDecode = loraDecode
+        self.dsbscDecode = dsbscDecode
+        self.sstvDecode = sstvDecode
+        self.ft8Decode = ft8Decode
+        self.c4fmDecode = c4fmDecode
+        self.nbfmDecode = nbfmDecode
+        self.amateurDecode = amateurDecode
     }
     public var isClipping: Bool { levelDB > -0.5 }
     static func level(of samples: [Float]) -> Float {
@@ -878,6 +1258,43 @@ private final class SceneTXWork: @unchecked Sendable {
     }
 }
 
+/// One worker owns a receiver's demodulator and propagation histories for the
+/// duration of the block. The engine reads its state after all workers join.
+private final class SceneRXWork: @unchecked Sendable {
+    let rx: RadioSceneRX
+    private(set) var state: SceneRXState
+    private(set) var result: Result<RadioSceneReception, Error>?
+
+    init(rx: RadioSceneRX, state: SceneRXState) {
+        self.rx = rx
+        self.state = state
+    }
+
+    func run(transmissions: [(tx: RadioSceneTX, baseband: SceneTXBaseband)], txIDs: Set<UUID>,
+             settings: RadioSceneSettings, noise: (i: [Float], q: [Float]), count: Int,
+             measure: Bool, analyzer: TVSpectrumAnalyzer) {
+        result = Result {
+            if !state.paths.keys.allSatisfy(txIDs.contains) {
+                state.paths = state.paths.filter { txIDs.contains($0.key) }
+            }
+            var i = [Float](repeating: 0, count: count)
+            var q = [Float](repeating: 0, count: count)
+            // Preserve TX summing order and phase continuity inside each receiver.
+            for (tx, signal) in transmissions {
+                if signal.active, RadioSceneEngine.isVisible(tx: tx, to: rx) {
+                    state.paths[tx.id, default: ScenePath()].add(
+                        i: signal.i, q: signal.q, tx: tx, rx: rx, settings: settings, to: &i, &q
+                    )
+                } else {
+                    state.paths[tx.id]?.clearHistory()
+                }
+            }
+            return try state.process(i: i, q: q, envNoiseI: noise.i, envNoiseQ: noise.q,
+                                     rx: rx, settings: settings, measure: measure, analyzer: analyzer)
+        }
+    }
+}
+
 /// Shared 30–3000 MHz multi-station RF environment.
 ///
 /// Each receiver observes a local 768 kHz complex window around its own absolute
@@ -887,8 +1304,6 @@ private final class SceneTXWork: @unchecked Sendable {
 public struct RadioSceneEngine: Sendable {
     private var transmitters: [UUID: SceneTXState] = [:]
     private var receivers: [UUID: SceneRXState] = [:]
-    private struct PathID: Hashable, Sendable { let tx: UUID, rx: UUID }
-    private var paths: [PathID: ScenePath] = [:]
     private let analyzer = TVSpectrumAnalyzer(log2Size: 11)
     public private(set) var audioCursor: Int64 = 0
 
@@ -919,11 +1334,6 @@ public struct RadioSceneEngine: Sendable {
         }
 
         let txIDs = Set(settings.transmitters.map(\.id))
-        let rxIDs = Set(settings.receivers.map(\.id))
-        transmitters = transmitters.filter { txIDs.contains($0.key) }
-        receivers = receivers.filter { rxIDs.contains($0.key) }
-        paths = paths.filter { txIDs.contains($0.key.tx) && rxIDs.contains($0.key.rx) }
-
         let silence = [Float](repeating: 0, count: count)
         let rfCount = count * 16
         let rfStart = audioCursor * 16
@@ -932,7 +1342,7 @@ public struct RadioSceneEngine: Sendable {
         var works: [SceneTXWork] = []
         works.reserveCapacity(settings.transmitters.count)
         for tx in settings.transmitters {
-            let state = try transmitters[tx.id] ?? SceneTXState(tx)
+            let state = try transmitters[tx.id] ?? SceneTXState(tx, rfStart: rfStart)
             let visible = settings.receivers.contains { rx in Self.isVisible(tx: tx, to: rx) }
             works.append(SceneTXWork(
                 id: tx.id, tx: tx, pcm: inputs[tx.id] ?? silence, rightPCM: rightInputs[tx.id],
@@ -952,14 +1362,12 @@ public struct RadioSceneEngine: Sendable {
             for work in batch { work.run(analyzer: analyzer) }
         }
 
-        var signals: [UUID: SceneTXBaseband] = [:]
         var spectra: [UUID: TVSpectrum] = [:]
         for work in works {
             if let error = work.failure { throw error }
-            transmitters[work.id] = work.state
-            signals[work.id] = work.baseband
             if let spec = work.spectrum { spectra[work.id] = spec }
         }
+        let transmissions = works.map { (tx: $0.tx, baseband: $0.baseband) }
 
         // 2. Shared coherent AWGN across overlapping RX windows; statistically
         // independent AWGN for non-overlapping frequency bands.
@@ -973,12 +1381,14 @@ public struct RadioSceneEngine: Sendable {
 
             for index in 1..<settings.receivers.count {
                 let rxFreq = settings.receivers[index].tuningHz
-                let delta = rx0Freq - rxFreq
-                if abs(delta) < RadioSceneSettings.sampleRate {
-                    // Overlapping windows share the exact same coherent noise field, frequency-shifted.
+                if let reference = (0..<index).first(where: {
+                    abs(settings.receivers[$0].tuningHz - rxFreq) < RadioSceneSettings.sampleRate
+                }) {
+                    // Start from an overlapping window, including bands outside RX 1.
+                    let noise = envNoisePerRX[reference]
                     let shifted = RadioEnvironmentNoise.frequencyShift(
-                        i: shared0.0, q: shared0.1,
-                        deltaHz: delta, rate: RadioSceneSettings.sampleRate, startSample: rfStart
+                        i: noise.0, q: noise.1,
+                        deltaHz: settings.receivers[reference].tuningHz - rxFreq, rate: RadioSceneSettings.sampleRate, startSample: rfStart
                     )
                     envNoisePerRX.append(shifted)
                 } else {
@@ -990,32 +1400,30 @@ public struct RadioSceneEngine: Sendable {
             }
         }
 
-        // 3. Project visible TX paths into each RX window and demodulate.
-        var receptions: [UUID: RadioSceneReception] = [:]
-        for (index, rx) in settings.receivers.enumerated() {
-            var i = [Float](repeating: 0, count: rfCount)
-            var q = [Float](repeating: 0, count: rfCount)
-            for tx in settings.transmitters {
-                let id = PathID(tx: tx.id, rx: rx.id)
-                var path = paths[id] ?? ScenePath()
-                if let signal = signals[tx.id], signal.active, Self.isVisible(tx: tx, to: rx) {
-                    path.add(i: signal.i, q: signal.q, tx: tx, rx: rx, settings: settings, to: &i, &q)
-                } else {
-                    path.clearHistory()
-                }
-                paths[id] = path
-            }
-            var state = try receivers[rx.id] ?? SceneRXState(rx, seed: settings.seed ^ UInt64(index + 1) &* 0x5258_9e37)
-            let (noiseI, noiseQ) = envNoisePerRX[index]
-            receptions[rx.id] = try state.process(
-                i: i, q: q,
-                envNoiseI: noiseI, envNoiseQ: noiseQ,
-                rx: rx, settings: settings,
-                measure: measure, analyzer: analyzer
-            )
-            receivers[rx.id] = state
+        // 3. Compute independent RX windows in parallel, then commit the block.
+        let rxWork = try settings.receivers.enumerated().map { index, rx in
+            let state = try receivers[rx.id] ?? SceneRXState(rx, seed: settings.seed ^ UInt64(index + 1) &* 0x5258_9e37, rfStart: rfStart)
+            return SceneRXWork(rx: rx, state: state)
+        }
+        let noise = envNoisePerRX
+        let spectrumAnalyzer = analyzer
+        let receive: @Sendable (Int) -> Void = { index in
+            rxWork[index].run(transmissions: transmissions, txIDs: txIDs, settings: settings, noise: noise[index],
+                              count: rfCount, measure: measure, analyzer: spectrumAnalyzer)
+        }
+        if rxWork.count > 1 {
+            DispatchQueue.concurrentPerform(iterations: rxWork.count, execute: receive)
+        } else if !rxWork.isEmpty {
+            receive(0)
         }
 
+        var receptions: [UUID: RadioSceneReception] = [:]
+        for work in rxWork {
+            guard let reception = work.result else { preconditionFailure("Receiver worker did not finish") }
+            receptions[work.rx.id] = try reception.get()
+        }
+        transmitters = Dictionary(uniqueKeysWithValues: works.map { ($0.id, $0.state) })
+        receivers = Dictionary(uniqueKeysWithValues: rxWork.map { ($0.rx.id, $0.state) })
         let result = RadioSceneFrame(firstAudioSample: audioCursor, transmitSpectra: spectra, receptions: receptions)
         audioCursor += Int64(count)
         return result

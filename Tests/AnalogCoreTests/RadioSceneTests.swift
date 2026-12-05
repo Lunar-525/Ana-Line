@@ -19,7 +19,7 @@ final class RadioSceneTests: XCTestCase {
     private func inputs(_ settings: RadioSceneSettings, start: Int, count: Int) -> [UUID: [Float]] {
         Dictionary(uniqueKeysWithValues: settings.transmitters.map { tx in
             (tx.id, (0..<count).map { n in
-                tx.mode == .cw
+                (tx.mode == .cw || tx.mode == .rtty)
                     ? Float(((start + n) / 2880) % 2)
                     : Float(0.12 * sin(2 * Double.pi * tx.toneHz * Double(start + n) / 48_000))
             })
@@ -44,6 +44,106 @@ final class RadioSceneTests: XCTestCase {
             for (id, reception) in frame.receptions { outputs[id, default: []] += reception.samples }
         }
         return outputs
+    }
+
+    func testAntennaPresetsAndCustomSettingsRoundTrip() throws {
+        for type in RadioAntennaType.allCases {
+            XCTAssertNoThrow(try RadioAntennaSettings(type: type).validate())
+        }
+        for preset in RadioAntennaPreset.allCases {
+            XCTAssertNoThrow(try preset.settings.validate())
+            XCTAssertEqual(preset.settings.preset, preset)
+        }
+        let diamond = RadioAntennaPreset.diamondX50A.settings
+        XCTAssertEqual(diamond.gainDBi(frequencyHz: 146e6, azimuthDegrees: 0, elevationDegrees: 0), 4.5)
+        XCTAssertEqual(diamond.gainDBi(frequencyHz: 445e6, azimuthDegrees: 180, elevationDegrees: 0), 7.2)
+        XCTAssertLessThan(diamond.gainDBi(frequencyHz: 300e6, azimuthDegrees: 0, elevationDegrees: 0), -20)
+
+        let legacy = RadioSceneSettings.crosstalkDemo()
+        let encoded = try JSONEncoder().encode(legacy)
+        let originalJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        let storedTransmitters = try XCTUnwrap(originalJSON["transmitters"] as? [[String: Any]])
+        let storedReceivers = try XCTUnwrap(originalJSON["receivers"] as? [[String: Any]])
+        XCTAssertTrue(storedTransmitters.allSatisfy { $0["antenna"] == nil })
+        XCTAssertTrue(storedReceivers.allSatisfy { $0["antenna"] == nil })
+        let decodedLegacy = try JSONDecoder().decode(RadioSceneSettings.self, from: encoded)
+        XCTAssertEqual(decodedLegacy, legacy)
+        XCTAssertEqual(decodedLegacy.transmitters[0].antenna.type, .isotropic)
+        XCTAssertEqual(decodedLegacy.receivers[0].antenna.type, .isotropic)
+
+        var settings = decodedLegacy
+        settings.transmitters[0].antenna = diamond
+        settings.receivers[0].antenna = RadioAntennaSettings(type: .custom)
+        settings.receivers[0].antenna.elevationDegrees = -19
+        settings.receivers[0].antenna.bands = [.init(144, 148, gainDBi: 5.3), .init(435, 450, gainDBi: 6.1)]
+        let custom = try JSONEncoder().encode(settings)
+        XCTAssertEqual(try JSONDecoder().decode(RadioSceneSettings.self, from: custom), settings)
+        settings.receivers[0].antenna.bands[0].upperMHz = 140
+        XCTAssertThrowsError(try settings.validate())
+    }
+
+    func testAntennaBoresightAndGroundRayPolarization() throws {
+        let sector = RadioAntennaPreset.airmaxSector.settings
+        XCTAssertEqual(sector.patternGainDB(azimuthDegrees: 0, elevationDegrees: -4), 0, accuracy: 1e-9)
+        // A horizontal cut through the tilted boresight is rotated in world space.
+        let halfWidth = sector.horizontalBeamwidthDegrees * .pi / 360
+        let tilt = sector.elevationDegrees * .pi / 180
+        let azimuth = atan2(sin(halfWidth), cos(halfWidth) * cos(tilt)) * 180 / .pi
+        let elevation = asin(cos(halfWidth) * sin(tilt)) * 180 / .pi
+        XCTAssertEqual(sector.patternGainDB(azimuthDegrees: azimuth, elevationDegrees: elevation), -3, accuracy: 1e-9)
+
+        var tx = RadioSceneTX()
+        tx.positionKm = -1
+        tx.heightM = 25
+        tx.antenna = RadioAntennaSettings(type: .helical)
+        tx.antenna.pattern = .uniform
+        var rx = RadioSceneRX()
+        rx.heightM = 25
+        rx.antenna = tx.antenna
+        let path = RadioPropagationModel.evaluate(txXKm: tx.positionKm, txYKm: tx.positionYKm, txHeightM: tx.heightM,
+                                                  rxXKm: rx.positionKm, rxYKm: rx.positionYKm, rxHeightM: rx.heightM,
+                                                  frequencyHz: tx.carrierHz, settings: .init())
+        let direct = RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: path)
+        let ground = RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: path, groundReflection: true)
+        XCTAssertEqual(direct, 24, accuracy: 1e-9)
+        XCTAssertEqual(ground, direct - 60, accuracy: 1e-9)
+        rx.antenna.polarization = .leftCircular
+        XCTAssertEqual(RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: path), ground, accuracy: 1e-9)
+        XCTAssertEqual(RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: path, groundReflection: true), direct, accuracy: 1e-9)
+    }
+
+    func testLiveAntennaSteeringRejectsCochannelTXAtEitherEndpoint() throws {
+        var settings = RadioSceneSettings.crosstalkDemo()
+        settings.noiseDB = -120
+        settings.propagation.dimension = .twoD
+        settings.receivers = [settings.receivers[0]]
+        settings.receivers[0].heightM = 40
+        let receiver = settings.receivers[0].id
+        settings.transmitters[0].positionKm = 1
+        settings.transmitters[1].positionKm = -1
+        settings.transmitters[1].carrierHz = settings.transmitters[0].carrierHz
+        settings.transmitters[1].powerDB = 0
+
+        var engine = RadioSceneEngine()
+        let isotropic = try XCTUnwrap(render(settings, engine: &engine)[receiver])
+        let original = amplitudes(isotropic, frequency: 880)
+        XCTAssertGreaterThan(original, 0.05)
+
+        settings.receivers[0].antenna = RadioAntennaSettings(type: .custom)
+        settings.receivers[0].antenna.offAxisLimitDB = 40
+        let steered = try XCTUnwrap(render(settings, engine: &engine)[receiver])
+        XCTAssertLessThan(amplitudes(steered, frequency: 880), original * 0.03)
+        XCTAssertGreaterThan(amplitudes(steered, frequency: 440), 0.05)
+
+        settings.receivers[0].antenna = RadioAntennaSettings()
+        settings.transmitters[1].antenna = RadioAntennaSettings(type: .custom)
+        settings.transmitters[1].antenna.azimuthDegrees = 180
+        settings.transmitters[1].antenna.offAxisLimitDB = 40
+        let turnedAway = try XCTUnwrap(render(settings, engine: &engine)[receiver])
+        XCTAssertLessThan(amplitudes(turnedAway, frequency: 880), original * 0.03)
+        settings.transmitters[1].antenna.azimuthDegrees = 0
+        let turnedBack = try XCTUnwrap(render(settings, engine: &engine)[receiver])
+        XCTAssertEqual(amplitudes(turnedBack, frequency: 880), original, accuracy: original * 0.03)
     }
 
     func testCochannelInterferenceDisappearsWhenTXIsOff() throws {
@@ -117,6 +217,30 @@ final class RadioSceneTests: XCTestCase {
         XCTAssertLessThan(amplitudes(a, frequency: 880), 0.006)
         XCTAssertGreaterThan(amplitudes(b, frequency: 880), 0.08)
         XCTAssertLessThan(amplitudes(b, frequency: 440), 0.006)
+    }
+
+    func testReceiverOrderKeepsIndependentPropagationHistories() throws {
+        var settings = RadioSceneSettings.crosstalkDemo()
+        settings.receivers[1].positionKm = -0.7
+        settings.propagation.groundReflection = 0.4
+        settings.echoGain = 0.3
+        settings.echoDelayMicroseconds = 180
+        var reordered = settings
+        reordered.receivers.reverse()
+        var reference = RadioSceneEngine()
+        var changedOrder = RadioSceneEngine()
+
+        for block in 0..<8 {
+            let input = inputs(settings, start: block * 1024, count: 1024)
+            let expected = try reference.process(input, count: 1024, settings: settings)
+            let actual = try changedOrder.process(input, count: 1024, settings: block < 4 ? settings : reordered)
+            for rx in settings.receivers {
+                let expectedRX = try XCTUnwrap(expected.receptions[rx.id])
+                let actualRX = try XCTUnwrap(actual.receptions[rx.id])
+                XCTAssertEqual(actualRX.samples, expectedRX.samples)
+                XCTAssertEqual(actualRX.environment?.powerDB, expectedRX.environment?.powerDB)
+            }
+        }
     }
 
     func testReceiverPositionsProduceIndependentFieldStrength() throws {
@@ -227,6 +351,20 @@ final class RadioSceneTests: XCTestCase {
         let vhfRMS = sqrt(vhfNoise.map { $0 * $0 }.reduce(0, +) / Float(vhfNoise.count))
         let sbandRMS = sqrt(sbandNoise.map { $0 * $0 }.reduce(0, +) / Float(sbandNoise.count))
         XCTAssertGreaterThan(vhfRMS, sbandRMS * 4.0, "30 MHz external noise must exceed 2.4 GHz floor")
+
+        // RX 3 and RX 4 share a band outside both initial receivers' windows.
+        var third = RadioSceneRX()
+        third.mode = .usb
+        third.tuningHz = 915_000_000
+        var fourth = RadioSceneRX()
+        fourth.mode = third.mode
+        fourth.tuningHz = third.tuningHz
+        settings.receivers.append(contentsOf: [third, fourth])
+        var fourRX = RadioSceneEngine()
+        let fourOutputs = try render(settings, engine: &fourRX, blocks: 8)
+        let thirdNoise = Array(try XCTUnwrap(fourOutputs[third.id]).suffix(4096))
+        let fourthNoise = Array(try XCTUnwrap(fourOutputs[fourth.id]).suffix(4096))
+        XCTAssertGreaterThan(pearson(thirdNoise, fourthNoise), 0.8)
     }
 
     private func pearson(_ x: [Float], _ y: [Float]) -> Double {
@@ -300,7 +438,14 @@ final class RadioSceneTests: XCTestCase {
         XCTAssertTrue(frame.receptions.values.allSatisfy { $0.samples.count == 1024 && $0.samples.allSatisfy(\.isFinite) })
         settings.transmitters.append(RadioSceneTX())
         XCTAssertThrowsError(try settings.validate())
-        settings.transmitters.removeLast(); settings.receivers.append(RadioSceneRX())
+        settings.transmitters.removeLast()
+        while settings.receivers.count < RadioSceneSettings.receiverSlots {
+            settings.receivers.append(RadioSceneRX())
+        }
+        let expanded = try whole.process(inputs(settings, start: count + 1024, count: 1024),
+                                          count: 1024, settings: settings, measure: false)
+        XCTAssertEqual(Set(expanded.receptions.keys), Set(settings.receivers.map(\.id)))
+        settings.receivers.append(RadioSceneRX())
         XCTAssertThrowsError(try settings.validate())
     }
 
@@ -363,7 +508,7 @@ final class RadioSceneTests: XCTestCase {
         XCTAssertEqual(engine.audioCursor, 0)
         settings.transmitters[1].id = settings.transmitters[0].id
         XCTAssertThrowsError(try settings.validate())
-        settings = .crosstalkDemo(); settings.transmitters[0].carrierHz = 10_000_000 // below 30 MHz
+        settings = .crosstalkDemo(); settings.transmitters[0].carrierHz = 1_000_000 // below 1.8 MHz
         XCTAssertThrowsError(try settings.validate())
         settings = .crosstalkDemo(); settings.transmitters[0].carrierHz = 3_500_000_000 // above 3000 MHz
         XCTAssertThrowsError(try settings.validate())
@@ -394,6 +539,65 @@ final class RadioSceneTests: XCTestCase {
         let mean = (Double(d.seconds) + Double(d.attoseconds) / 1e18) / 24
         print("RADIO_SCENE_REALTIME 16 TX / 2 RX (all on-air same window): \(mean * 1000) ms / 21.33 ms")
         XCTAssertLessThan(mean, 1024 / 48_000.0)
+        #endif
+    }
+
+    func testSixteenTXTwoRXAntennaOverhead() throws {
+        #if DEBUG
+        throw XCTSkip("Measure production DSP with -c release")
+        #else
+        var baseline = RadioSceneSettings.defaultScene()
+        baseline.propagation.dimension = .twoD
+        baseline.propagation.groundReflection = 0.4
+        for index in baseline.transmitters.indices {
+            baseline.transmitters[index].enabled = true
+            baseline.transmitters[index].mode = .fm
+            baseline.transmitters[index].carrierHz = RadioSceneSettings.testBaseHz + Double(index - 7) * 40_000
+        }
+        for index in baseline.receivers.indices {
+            baseline.receivers[index].mode = .fm
+            baseline.receivers[index].tuningHz = RadioSceneSettings.testBaseHz
+        }
+        var directional = baseline
+        for index in directional.transmitters.indices {
+            directional.transmitters[index].antenna = RadioAntennaSettings(type: .yagi)
+            directional.transmitters[index].antenna.azimuthDegrees = Double(index) * 22.5
+            directional.transmitters[index].antenna.bands = [.init(99, 101, gainDBi: 5)]
+        }
+        for index in directional.receivers.indices {
+            directional.receivers[index].antenna = RadioAntennaSettings(type: .panel)
+            directional.receivers[index].antenna.azimuthDegrees = Double(index) * 90
+            directional.receivers[index].antenna.bands = [.init(99, 101, gainDBi: 5)]
+        }
+
+        let blocks = (0..<24).map { inputs(baseline, start: $0 * 1024, count: 1024) }
+        func measure(_ settings: RadioSceneSettings, engine: inout RadioSceneEngine) throws -> Double {
+            let start = ContinuousClock.now
+            for (index, input) in blocks.enumerated() {
+                _ = try engine.process(input, count: 1024, settings: settings, measure: index % 4 == 0)
+            }
+            let elapsed = start.duration(to: .now).components
+            return (Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15) / Double(blocks.count)
+        }
+        var plainEngine = RadioSceneEngine()
+        var antennaEngine = RadioSceneEngine()
+        _ = try measure(baseline, engine: &plainEngine)
+        _ = try measure(directional, engine: &antennaEngine)
+        var baselineTimes: [Double] = []
+        var antennaTimes: [Double] = []
+        for run in 0..<5 {
+            if run.isMultiple(of: 2) {
+                baselineTimes.append(try measure(baseline, engine: &plainEngine))
+                antennaTimes.append(try measure(directional, engine: &antennaEngine))
+            } else {
+                antennaTimes.append(try measure(directional, engine: &antennaEngine))
+                baselineTimes.append(try measure(baseline, engine: &plainEngine))
+            }
+        }
+        let medianBaseline = baselineTimes.sorted()[2]
+        let medianAntenna = antennaTimes.sorted()[2]
+        print("RADIO_ANTENNA_REALTIME 16 TX / 2 RX with ground reflection: \(medianBaseline) ms isotropic / \(medianAntenna) ms directional")
+        XCTAssertLessThan(medianAntenna, 1024 / 48.0)
         #endif
     }
 
@@ -597,5 +801,617 @@ final class RadioSceneTests: XCTestCase {
         let rec = try XCTUnwrap(lastRec)
         XCTAssertNotNil(rec.rightSamples, "WFM receiver must deliver stereo rightSamples")
         XCTAssertEqual(rec.wfmDecode?.stereoLocked, true)
+    }
+
+    func testAPRS1200Bell202AX25CRCAndRFDecode() throws {
+        // 1. AX.25 UI frame + CRC-16/CCITT roundtrip & corruption rejection
+        var frame = APRSAX25Codec.encodeUIFrame(
+            source: "BG1ANA-9",
+            destination: "APRS",
+            path: "WIDE1-1",
+            payload: "!3954.25N/11623.85E>AnaLine APRS Beacon"
+        )
+        let parsed = try XCTUnwrap(APRSAX25Codec.decodeUIFrame(frame, id: 1))
+        XCTAssertEqual(parsed.source, "BG1ANA-9")
+        XCTAssertEqual(parsed.destination, "APRS")
+        XCTAssertEqual(parsed.path, "WIDE1-1")
+        XCTAssertEqual(parsed.payload, "!3954.25N/11623.85E>AnaLine APRS Beacon")
+        frame[10] ^= 0x04
+        XCTAssertNil(APRSAX25Codec.decodeUIFrame(frame, id: 2), "Corrupted AX.25 frame must fail CRC-16 FCS")
+
+        // 2. Direct APRSEngine Bell 202 AFSK -> FM -> RX decode
+        var aprs = APRSSettings()
+        aprs.sourceCallsign = "BG1ANA-9"
+        aprs.destinationCallsign = "APRS"
+        aprs.digipeaterPath = "WIDE1-1"
+        aprs.payload = "!3954.25N/11623.85E>AnaLine APRS Beacon"
+        aprs.repeatIntervalSeconds = 1.5
+        let pcm = APRSAX25Codec.synthesizeLoopPCM(settings: aprs)
+        var engine = try APRSEngine(settings: aprs)
+        for offset in stride(from: 0, to: pcm.count, by: 1024) {
+            let chunk = Array(pcm[offset..<min(pcm.count, offset + 1024)])
+            _ = try engine.process(chunk)
+        }
+        XCTAssertGreaterThanOrEqual(engine.decoded.validPacketCount, 1, "Bell 202 AFSK must decode AX.25 packet")
+        XCTAssertEqual(engine.decoded.packets.last?.source, "BG1ANA-9")
+        XCTAssertEqual(engine.decoded.packets.last?.payload, "!3954.25N/11623.85E>AnaLine APRS Beacon")
+
+        // 3. Full 768 kHz RadioSceneEngine end-to-end APRS TX -> RX
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -120
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .aprs
+        sceneSettings.transmitters[0].carrierHz = 144_800_000
+        sceneSettings.transmitters[0].parameters.aprs = aprs
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .aprs
+        sceneSettings.receivers[0].tuningHz = 144_800_000
+        sceneSettings.receivers[0].parameters.aprs = aprs
+
+        var scene = RadioSceneEngine()
+        var lastSnap: APRSDecodeSnapshot?
+        for offset in stride(from: 0, to: pcm.count, by: 1024) {
+            var block = Array(pcm[offset..<min(pcm.count, offset + 1024)])
+            if block.count < 1024 { block.append(contentsOf: repeatElement(0, count: 1024 - block.count)) }
+            let frame = try scene.process([sceneSettings.transmitters[0].id: block],
+                                          count: 1024, settings: sceneSettings, measure: false)
+            lastSnap = frame.receptions[sceneSettings.receivers[0].id]?.aprsDecode
+        }
+        let snap = try XCTUnwrap(lastSnap)
+        XCTAssertGreaterThanOrEqual(snap.validPacketCount, 1, "768 kHz RF scene must decode APRS packet")
+        XCTAssertEqual(snap.packets.last?.summary, "BG1ANA-9>APRS,WIDE1-1: !3954.25N/11623.85E>AnaLine APRS Beacon")
+        XCTAssertEqual(snap.recentFrames.last?.fcsValid, true, "APRS trace must record verified FCS frame")
+    }
+
+    func testPOCSAGBCHErrorCorrectionBaudRatesPolarityAndRFDecode() throws {
+        // 1. BCH(31,21) + even parity 1-bit error correction across all 32 bit positions
+        let validWord = POCSAGCodec.encodeAddressCodeword(ric: 1_234_560, functionBits: 3)
+        XCTAssertEqual(POCSAGCodec.decodeCodeword(validWord).correctedErrors, 0)
+        for bit in 0..<32 {
+            let corrupted = validWord ^ (UInt32(1) << bit)
+            let repaired = POCSAGCodec.decodeCodeword(corrupted)
+            XCTAssertTrue(repaired.valid, "Single-bit error at bit \(bit) must be recoverable")
+            XCTAssertEqual(repaired.word, validWord, "Repaired word must match original at bit \(bit)")
+            XCTAssertEqual(repaired.correctedErrors, 1)
+        }
+
+        // 2. Direct POCSAGEngine across 512 Numeric, 1200 Alpha Normal, and 2400 Alpha Inverted
+        let cases: [(POCSAGBaudRate, POCSAGPolarity, POCSAGEncoding, Int, Int, String)] = [
+            (.baud512, .normal, .numeric, 421_337, 0, "138-0013-8000"),
+            (.baud1200, .normal, .alphanumeric, 1_234_560, 3, "ANA-LINE PAGER TEST 73"),
+            (.baud2400, .inverted, .alphanumeric, 987_654, 2, "FAST 2400 INVERTED")
+        ]
+        for (baud, polarity, encoding, ric, fn, text) in cases {
+            var s = POCSAGSettings()
+            s.baudRate = baud
+            s.polarity = polarity
+            s.encoding = encoding
+            s.ric = ric
+            s.functionBits = fn
+            s.message = text
+            s.repeatIntervalSeconds = 2.0
+            let nrz = POCSAGCodec.synthesizeLoopNRZ(settings: s)
+            var engine = try POCSAGEngine(settings: s)
+            for offset in stride(from: 0, to: nrz.count, by: 1024) {
+                let chunk = Array(nrz[offset..<min(nrz.count, offset + 1024)])
+                _ = try engine.process(chunk)
+            }
+            let msg = try XCTUnwrap(engine.decoded.messages.last, "POCSAG \(baud.rawValue) \(polarity.rawValue) must decode")
+            XCTAssertEqual(msg.ric, ric)
+            XCTAssertEqual(msg.functionBits, fn)
+            XCTAssertEqual(msg.text, text)
+        }
+
+        // 3. Full 768 kHz RadioSceneEngine end-to-end POCSAG 1200 TX -> RX
+        var pocsag = POCSAGSettings()
+        pocsag.baudRate = .baud1200
+        pocsag.ric = 1_234_560
+        pocsag.functionBits = 3
+        pocsag.encoding = .alphanumeric
+        pocsag.message = "ANA-LINE PAGER TEST 73"
+        pocsag.repeatIntervalSeconds = 1.5
+        let nrz = POCSAGCodec.synthesizeLoopNRZ(settings: pocsag)
+
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -120
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .pocsag
+        sceneSettings.transmitters[0].carrierHz = 152_480_000
+        sceneSettings.transmitters[0].parameters.pocsag = pocsag
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .pocsag
+        sceneSettings.receivers[0].tuningHz = 152_480_000
+        sceneSettings.receivers[0].parameters.pocsag = pocsag
+
+        var scene = RadioSceneEngine()
+        var lastSnap: POCSAGDecodeSnapshot?
+        for offset in stride(from: 0, to: nrz.count, by: 1024) {
+            var block = Array(nrz[offset..<min(nrz.count, offset + 1024)])
+            if block.count < 1024 { block.append(contentsOf: repeatElement(0, count: 1024 - block.count)) }
+            let frame = try scene.process([sceneSettings.transmitters[0].id: block],
+                                          count: 1024, settings: sceneSettings, measure: false)
+            lastSnap = frame.receptions[sceneSettings.receivers[0].id]?.pocsagDecode
+        }
+        let snap = try XCTUnwrap(lastSnap)
+        let decoded = try XCTUnwrap(snap.messages.last, "768 kHz RF scene must decode POCSAG page")
+        XCTAssertEqual(decoded.ric, 1_234_560)
+        XCTAssertEqual(decoded.functionBits, 3)
+        XCTAssertEqual(decoded.text, "ANA-LINE PAGER TEST 73")
+        XCTAssertTrue(snap.recentCodewords.contains(where: { $0.kind == .sync }), "POCSAG trace must include FSC sync event")
+        XCTAssertTrue(snap.recentCodewords.contains(where: { $0.kind == .address }), "POCSAG trace must include ADDR codeword")
+        XCTAssertTrue(snap.recentCodewords.contains(where: { $0.kind == .message }), "POCSAG trace must include MSG codeword")
+    }
+
+    func testPSK31VaricodeDifferentialBPSKAndRFDecode() throws {
+        var psk = PSK31Settings()
+        psk.baudRate = .psk63 // faster for crisp unit test
+        psk.text = "CQ DE ANA-LINE 73 "
+        var engine = try PSK31Engine(settings: psk)
+        let silence = [Float](repeating: 0, count: 1024)
+        for _ in 0..<180 {
+            _ = try engine.process(silence)
+        }
+        XCTAssertTrue(engine.decoded.signalLocked, "PSK31/63 receiver must lock phase")
+        XCTAssertTrue(engine.decoded.text.contains("ANA-LINE 73"), "Decoded PSK text was: '\(engine.decoded.text)'")
+
+        // End-to-end 768 kHz RadioSceneEngine PSK31 test
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -120
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .psk31
+        sceneSettings.transmitters[0].carrierHz = 145_070_000
+        sceneSettings.transmitters[0].parameters.psk31 = psk
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .psk31
+        sceneSettings.receivers[0].tuningHz = 145_070_000
+        sceneSettings.receivers[0].parameters.psk31 = psk
+
+        var scene = RadioSceneEngine()
+        var lastSnap: PSK31DecodeSnapshot?
+        for _ in 0..<160 {
+            let frame = try scene.process([sceneSettings.transmitters[0].id: silence],
+                                          count: 1024, settings: sceneSettings, measure: false)
+            lastSnap = frame.receptions[sceneSettings.receivers[0].id]?.psk31Decode
+        }
+        let snap = try XCTUnwrap(lastSnap)
+        XCTAssertTrue(snap.text.contains("ANA-LINE"), "768 kHz RF scene PSK decode was: '\(snap.text)'")
+    }
+
+    func testLoRaCSSDechirpNegativeSNRAndRFDecode() throws {
+        // 1. Direct LoRaEngine SF7 / 128 kHz with CRC-8 verification
+        var lora = LoRaSettings()
+        lora.spreadingFactor = .sf7
+        lora.bandwidth = .bw128k
+        lora.payload = "ANA-LINE LORA CSS 73"
+        lora.repeatIntervalSeconds = 1.0
+
+        var engine = try LoRaEngine(settings: lora)
+        let silence = [Float](repeating: 0, count: 1024)
+        for _ in 0..<60 {
+            _ = try engine.process(silence)
+        }
+        let pkt = try XCTUnwrap(engine.decoded.packets.last, "LoRa SF7 CSS must decode packet")
+        XCTAssertEqual(pkt.payload, "ANA-LINE LORA CSS 73")
+        XCTAssertTrue(pkt.crcValid)
+
+        // 2. End-to-end 768 kHz RadioSceneEngine LoRa SF7 CSS with heavy AWGN (-50 dB noise floor)
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -65
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .lora
+        sceneSettings.transmitters[0].carrierHz = 433_920_000
+        sceneSettings.transmitters[0].parameters.lora = lora
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .lora
+        sceneSettings.receivers[0].tuningHz = 433_920_000
+        sceneSettings.receivers[0].parameters.lora = lora
+
+        var scene = RadioSceneEngine()
+        var lastSnap: LoRaDecodeSnapshot?
+        for _ in 0..<60 {
+            let frame = try scene.process([sceneSettings.transmitters[0].id: silence],
+                                          count: 1024, settings: sceneSettings, measure: false)
+            lastSnap = frame.receptions[sceneSettings.receivers[0].id]?.loraDecode
+        }
+        let snap = try XCTUnwrap(lastSnap)
+        let rfPkt = try XCTUnwrap(snap.packets.last, "768 kHz RF scene LoRa must decode packet")
+        XCTAssertEqual(rfPkt.payload, "ANA-LINE LORA CSS 73")
+    }
+
+    func testDSBSCSuppressedCarrierAndCostasLoopLock() throws {
+        // 1. Verify carrier suppression (zero DC on TX IQ) & Costas lock under tuning phase offset
+        var dsb = DSBSCSettings()
+        dsb.audioBandwidthHz = 5_000
+        dsb.costasEnabled = true
+        dsb.tuningOffsetHz = 12.0 // small carrier offset for Costas loop to track and lock!
+        var tx = try DSBSCTransmitter(settings: dsb)
+        var rx = try DSBSCReceiver(settings: dsb)
+
+        var output: [Float] = []
+        var dcSum: Double = 0
+        var totalIQ = 0
+        for block in 0..<32 {
+            let start = block * 1024
+            let tone = (0..<1024).map { Float(0.5 * sin(2 * Double.pi * 660.0 * Double(start + $0) / 48_000)) }
+            let iq = try tx.transmit(tone)
+            for v in iq.i { dcSum += Double(v) }
+            totalIQ += iq.i.count
+            // Rotate IQ by 35 degrees to simulate arbitrary carrier phase
+            let rot = 35.0 * Double.pi / 180.0
+            let c = Float(cos(rot)), s = Float(sin(rot))
+            let rotI = zip(iq.i, iq.q).map { $0 * c - $1 * s }
+            let rotQ = zip(iq.i, iq.q).map { $0 * s + $1 * c }
+            let shifted = FMIQ(sampleRate: iq.sampleRate, firstSampleIndex: iq.firstSampleIndex, i: rotI, q: rotQ)
+            output += try rx.receive(shifted)
+        }
+        XCTAssertLessThan(abs(dcSum / Double(totalIQ)), 0.01, "DSB-SC must suppress DC carrier")
+        XCTAssertTrue(rx.decoded.costasLocked, "Costas loop must lock to suppressed carrier")
+        XCTAssertGreaterThan(amplitudes(output, frequency: 660), 0.30, "Costas loop must recover 660 Hz audio cleanly")
+    }
+
+    func testRadioSSTVVISAutoDetectAndLiveScanlineRFDecode() throws {
+        // 1. Synthesize Robot36 Color Bars via reused SSTVEngine.encode
+        let frame = RadioSSTVCodec.generateTestFrame(mode: .robot36, pattern: .colorBars)
+        let pcm = RadioSSTVCodec.synthesizeLoopPCM(frame: frame, gapSeconds: 0.2)
+
+        // Feed first 4 seconds (~0.91s VIS header + ~20 scanlines) through RadioSSTVEngine
+        var sstv = RadioSSTVSettings()
+        sstv.sstvMode = .martinM1 // Intentionally set RX default to Martin M1 to verify VIS auto-switches to Robot36 (VIS 8)!
+        var engine = try RadioSSTVEngine(settings: sstv)
+        let samplesToRun = min(pcm.count, 48_000 * 4)
+        for offset in stride(from: 0, to: samplesToRun, by: 1024) {
+            let chunk = Array(pcm[offset..<min(samplesToRun, offset + 1024)])
+            _ = try engine.process(chunk)
+        }
+        let snap = engine.decoded
+        XCTAssertEqual(snap.visCode, SSTVMode.robot36.vis, "SSTV receiver must auto-detect Robot36 VIS code 8")
+        XCTAssertEqual(snap.detectedMode, .robot36)
+        XCTAssertGreaterThanOrEqual(snap.currentRow, 16, "Must decode live scanlines progressively")
+        let img = try XCTUnwrap(snap.image)
+        // Check row 8: left bar (x=20) is white (high R/G/B), right bar (x=300) is blue (B > R)
+        let whiteIdx = (8 * img.width + 20) * 4
+        let blueIdx = (8 * img.width + 300) * 4
+        XCTAssertGreaterThan(img.rgba[whiteIdx], 180)
+        XCTAssertGreaterThan(img.rgba[whiteIdx + 1], 180)
+        XCTAssertGreaterThan(img.rgba[whiteIdx + 2], 180)
+        XCTAssertGreaterThan(Int(img.rgba[blueIdx + 2]), Int(img.rgba[blueIdx]) + 80, "Rightmost bar must decode blue")
+
+        // 1b. Mid-reception SSTV header preemption: send a new Martin M1 header while still mid-Robot36!
+        let martinFrame = RadioSSTVCodec.generateTestFrame(mode: .martinM1, pattern: .grid)
+        let martinPCM = RadioSSTVCodec.synthesizeLoopPCM(frame: martinFrame, gapSeconds: 0.2)
+        let martinSamples = min(martinPCM.count, 48_000 * 3)
+        for offset in stride(from: 0, to: martinSamples, by: 1024) {
+            let chunk = Array(martinPCM[offset..<min(martinSamples, offset + 1024)])
+            _ = try engine.process(chunk)
+        }
+        XCTAssertEqual(engine.decoded.visCode, SSTVMode.martinM1.vis, "New SSTV header mid-frame must restart reception and detect Martin M1 VIS 44")
+        XCTAssertEqual(engine.decoded.detectedMode, .martinM1)
+        XCTAssertGreaterThanOrEqual(engine.decoded.currentRow, 2)
+        XCTAssertLessThan(engine.decoded.currentRow, 15, "Must have restarted from row 0 rather than continuing old Robot36 rows")
+
+        // 2. End-to-end 768 kHz RadioSceneEngine SSTV TX -> RX
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -120
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .sstv
+        sceneSettings.transmitters[0].carrierHz = 145_800_000
+        sceneSettings.transmitters[0].parameters.sstv.sstvMode = .robot36
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .sstv
+        sceneSettings.receivers[0].tuningHz = 145_800_000
+
+        var scene = RadioSceneEngine()
+        var lastSnap: RadioSSTVDecodeSnapshot?
+        let sceneSamples = min(pcm.count, 48_000 * 3)
+        for offset in stride(from: 0, to: sceneSamples, by: 1024) {
+            var block = Array(pcm[offset..<min(sceneSamples, offset + 1024)])
+            if block.count < 1024 { block.append(contentsOf: repeatElement(0, count: 1024 - block.count)) }
+            let f = try scene.process([sceneSettings.transmitters[0].id: block],
+                                      count: 1024, settings: sceneSettings, measure: false)
+            lastSnap = f.receptions[sceneSettings.receivers[0].id]?.sstvDecode
+        }
+        let rfSnap = try XCTUnwrap(lastSnap)
+        XCTAssertEqual(rfSnap.visCode, SSTVMode.robot36.vis)
+        XCTAssertGreaterThanOrEqual(rfSnap.currentRow, 10)
+    }
+
+    func testFT8EightFSKCostasSyncHammingFECAndRFDecode() throws {
+        // 1. Direct FT8Engine 8-FSK (Fast Lab 25 Bd) decode
+        var ft8 = FT8Settings()
+        ft8.speedMode = .fast
+        ft8.message = "CQ BG1ANA OM89"
+        ft8.repeatIntervalSeconds = 4.0
+
+        var engine = try FT8Engine(settings: ft8)
+        let silence = [Float](repeating: 0, count: 1024)
+        // ~3.5 seconds at 48 kHz = ~165 blocks
+        for _ in 0..<180 {
+            _ = try engine.process(silence)
+        }
+        let msg = try XCTUnwrap(engine.decoded.messages.last, "FT8 8-FSK Costas decoder must decode message")
+        XCTAssertEqual(msg.text, "CQ BG1ANA OM89")
+        XCTAssertTrue(msg.crcValid)
+
+        // 2. End-to-end 768 kHz RadioSceneEngine FT8 TX -> RX
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -85
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .ft8
+        sceneSettings.transmitters[0].carrierHz = 50_313_000
+        sceneSettings.transmitters[0].parameters.ft8 = ft8
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .ft8
+        sceneSettings.receivers[0].tuningHz = 50_313_000
+        sceneSettings.receivers[0].parameters.ft8 = ft8
+
+        var scene = RadioSceneEngine()
+        var lastSnap: FT8DecodeSnapshot?
+        for _ in 0..<180 {
+            let f = try scene.process([sceneSettings.transmitters[0].id: silence],
+                                      count: 1024, settings: sceneSettings, measure: false)
+            lastSnap = f.receptions[sceneSettings.receivers[0].id]?.ft8Decode
+        }
+        let rfMsg = try XCTUnwrap(lastSnap?.messages.last, "768 kHz RF scene FT8 must decode QSO")
+        XCTAssertEqual(rfMsg.text, "CQ BG1ANA OM89")
+    }
+
+    func testC4FMFourFSKEyeLevelsCRCAndRFDecode() throws {
+        // 1. Direct C4FMEngine 4800 sym/s (9600 bps) 4-FSK decode
+        var c4fm = C4FMSettings()
+        c4fm.symbolRate = .baud4800
+        c4fm.callsign = "BG1ANA"
+        c4fm.message = "C4FM 9600 BPS 4-FSK DIGITAL TEST"
+        c4fm.repeatIntervalSeconds = 1.0
+
+        let bb = C4FMCodec.synthesizeLoopBaseband(settings: c4fm)
+        var engine = try C4FMEngine(settings: c4fm)
+        for offset in stride(from: 0, to: bb.count, by: 1024) {
+            let chunk = Array(bb[offset..<min(bb.count, offset + 1024)])
+            _ = try engine.process(chunk)
+        }
+        let frame = try XCTUnwrap(engine.decoded.frames.last, "4-FSK / C4FM must decode frame")
+        XCTAssertEqual(frame.callsign, "BG1ANA")
+        XCTAssertEqual(frame.message, "C4FM 9600 BPS 4-FSK DIGITAL TEST")
+        XCTAssertLessThan(engine.decoded.evmPercent, 25.0, "Clean 4-FSK eye EVM must be tight")
+        XCTAssertFalse(engine.decoded.recentSoftLevels.isEmpty)
+
+        // 2. End-to-end 768 kHz RadioSceneEngine C4FM TX -> RX
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -120
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .c4fm
+        sceneSettings.transmitters[0].carrierHz = 439_500_000
+        sceneSettings.transmitters[0].parameters.c4fm = c4fm
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .c4fm
+        sceneSettings.receivers[0].tuningHz = 439_500_000
+        sceneSettings.receivers[0].parameters.c4fm = c4fm
+
+        var scene = RadioSceneEngine()
+        var lastSnap: C4FMDecodeSnapshot?
+        for offset in stride(from: 0, to: bb.count, by: 1024) {
+            var block = Array(bb[offset..<min(bb.count, offset + 1024)])
+            if block.count < 1024 { block.append(contentsOf: repeatElement(0, count: 1024 - block.count)) }
+            let f = try scene.process([sceneSettings.transmitters[0].id: block],
+                                      count: 1024, settings: sceneSettings, measure: false)
+            lastSnap = f.receptions[sceneSettings.receivers[0].id]?.c4fmDecode
+        }
+        let rfFrame = try XCTUnwrap(lastSnap?.frames.last, "768 kHz RF scene C4FM must decode frame")
+        XCTAssertEqual(rfFrame.summary, "BG1ANA: C4FM 9600 BPS 4-FSK DIGITAL TEST")
+    }
+
+    func testVSBAsymmetricSidebandAndRFDecode() throws {
+        // 1. Verify asymmetric sideband spectrum: +3000 Hz USB passes, -3000 Hz LSB (beyond 1250 Hz vestige) is suppressed
+        let vsb = VSBSettings()
+        var tx = try VSBTransmitter(settings: vsb)
+        let n = 8192
+        let tone3k = (0..<n).map { Float(0.7 * sin(2 * Double.pi * 3_000 * Double($0) / 48_000)) }
+        let iq = try tx.transmit(tone3k)
+        // Measure complex DFT power at +3000 Hz vs -3000 Hz in the steady-state middle
+        var posRe = 0.0, posIm = 0.0, negRe = 0.0, negIm = 0.0
+        let start = 2048, len = 4096
+        for k in 0..<len {
+            let idx = start + k
+            let re = Double(iq.i[idx]), im = Double(iq.q[idx])
+            let ang = 2.0 * Double.pi * 3_000.0 * Double(k) / vsb.iqSampleRate
+            let c = cos(ang), s = sin(ang)
+            // +3000 Hz bin: multiply by e^{-j ang}
+            posRe += re * c + im * s
+            posIm += im * c - re * s
+            // -3000 Hz bin: multiply by e^{+j ang}
+            negRe += re * c - im * s
+            negIm += im * c + re * s
+        }
+        let posPower = posRe * posRe + posIm * posIm
+        let negPower = negRe * negRe + negIm * negIm
+        XCTAssertGreaterThan(posPower / max(negPower, 1e-12), 100.0, "VSB must suppress lower sideband beyond vestige by >20 dB")
+
+        // 2. Direct round-trip + 768 kHz RF scene decode of 1000 Hz tone
+        let tone1k = (0..<16_384).map { Float(0.7 * sin(2 * Double.pi * 1_000 * Double($0) / 48_000)) }
+        var engine = try VSBEngine(settings: vsb)
+        let directOut = try engine.process(tone1k)
+        let directTail = Array(directOut.dropFirst(4096))
+        let directMag = goertzelMagnitude(directTail, hz: 1_000, rate: 48_000)
+        let directOther = goertzelMagnitude(directTail, hz: 2_300, rate: 48_000)
+        XCTAssertGreaterThan(directMag, 0.25)
+        XCTAssertGreaterThan(directMag / max(directOther, 1e-6), 15.0)
+
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -120
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .vsb
+        sceneSettings.transmitters[0].carrierHz = 100_000_000
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .vsb
+        sceneSettings.receivers[0].tuningHz = 100_000_000
+
+        var scene = RadioSceneEngine()
+        var recovered: [Float] = []
+        for offset in stride(from: 0, to: tone1k.count, by: 1024) {
+            let block = Array(tone1k[offset..<(offset + 1024)])
+            let f = try scene.process([sceneSettings.transmitters[0].id: block],
+                                      count: 1024, settings: sceneSettings, measure: false)
+            recovered.append(contentsOf: f.receptions[sceneSettings.receivers[0].id]?.samples ?? [])
+        }
+        let rfTail = Array(recovered.dropFirst(4096))
+        XCTAssertGreaterThan(goertzelMagnitude(rfTail, hz: 1_000, rate: 48_000), 0.15)
+    }
+
+    func testNBFMNarrowDeviationSquelchAndRFDecode() throws {
+        // 1. Direct NBFM ±5 kHz round-trip
+        var nbfm = NBFMSettings()
+        nbfm.deviationHz = 5_000
+        nbfm.squelchDB = -40
+        let tone1k = (0..<16_384).map { Float(0.6 * sin(2 * Double.pi * 1_000 * Double($0) / 48_000)) }
+        let engine = try NBFMEngine(settings: nbfm)
+        let directOut = try engine.roundTrip(tone1k)
+        let directTail = Array(directOut.dropFirst(4096))
+        let directMag = goertzelMagnitude(directTail, hz: 1_000, rate: 48_000)
+        let directNoise = goertzelMagnitude(directTail, hz: 2_300, rate: 48_000)
+        XCTAssertGreaterThan(directMag, 0.35)
+        XCTAssertGreaterThan(directMag / max(directNoise, 1e-6), 20.0)
+
+        // 2. 768 kHz RF scene: squelch opens with TX on, mutes when TX turns off
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -70
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .nbfm
+        sceneSettings.transmitters[0].carrierHz = 145_500_000
+        sceneSettings.transmitters[0].parameters.nbfm = nbfm
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .nbfm
+        sceneSettings.receivers[0].tuningHz = 145_500_000
+        sceneSettings.receivers[0].parameters.nbfm = nbfm
+
+        var scene = RadioSceneEngine()
+        var openAudio: [Float] = []
+        var lastSnap: NBFMDecodeSnapshot?
+        for offset in stride(from: 0, to: tone1k.count, by: 1024) {
+            let block = Array(tone1k[offset..<(offset + 1024)])
+            let f = try scene.process([sceneSettings.transmitters[0].id: block],
+                                      count: 1024, settings: sceneSettings, measure: false)
+            let rx = f.receptions[sceneSettings.receivers[0].id]
+            openAudio.append(contentsOf: rx?.samples ?? [])
+            lastSnap = rx?.nbfmDecode
+        }
+        XCTAssertEqual(lastSnap?.squelchOpen, true, "NBFM squelch must open on strong carrier")
+        XCTAssertGreaterThan(goertzelMagnitude(Array(openAudio.dropFirst(4096)), hz: 1_000, rate: 48_000), 0.25)
+
+        // Turn TX off and verify squelch closes and mutes noise
+        sceneSettings.transmitters[0].enabled = false
+        var mutedAudio: [Float] = []
+        for _ in 0..<24 {
+            let f = try scene.process([:], count: 1024, settings: sceneSettings, measure: false)
+            let rx = f.receptions[sceneSettings.receivers[0].id]
+            mutedAudio = rx?.samples ?? []
+            lastSnap = rx?.nbfmDecode
+        }
+        XCTAssertEqual(lastSnap?.squelchOpen, false, "NBFM squelch must close when carrier drops below threshold")
+        let maxMuted = mutedAudio.map { abs($0) }.max() ?? 1
+        XCTAssertLessThan(maxMuted, 0.005, "Muted NBFM output must be silent")
+    }
+
+    func testPWMAndPPMPulseModulationAndRFDecode() throws {
+        let tone440 = (0..<24_576).map { Float(0.7 * sin(2 * Double.pi * 440 * Double($0) / 48_000)) }
+
+        // 1. PWM direct + 768 kHz RF scene
+        let pwm = PWMSettings()
+        let pwmEngine = try PWMEngine(settings: pwm)
+        let pwmDirect = try pwmEngine.roundTrip(tone440)
+        let pwmTail = Array(pwmDirect.dropFirst(8192))
+        let pwmMag = goertzelMagnitude(pwmTail, hz: 440, rate: 48_000)
+        let pwmNoise = goertzelMagnitude(pwmTail, hz: 1_300, rate: 48_000)
+        XCTAssertGreaterThan(pwmMag, 0.35, "PWM direct round-trip must recover 440 Hz tone")
+        XCTAssertGreaterThan(pwmMag / max(pwmNoise, 1e-6), 20.0)
+
+        var pwmSceneSettings = RadioSceneSettings.defaultScene()
+        pwmSceneSettings.noiseDB = -120
+        for idx in pwmSceneSettings.transmitters.indices { pwmSceneSettings.transmitters[idx].enabled = false }
+        pwmSceneSettings.transmitters[0].enabled = true
+        pwmSceneSettings.transmitters[0].mode = .pwm
+        pwmSceneSettings.transmitters[0].carrierHz = 100_000_000
+        pwmSceneSettings.receivers = [pwmSceneSettings.receivers[0]]
+        pwmSceneSettings.receivers[0].enabled = true
+        pwmSceneSettings.receivers[0].mode = .pwm
+        pwmSceneSettings.receivers[0].tuningHz = 100_000_000
+
+        var pwmScene = RadioSceneEngine()
+        var pwmRF: [Float] = []
+        for offset in stride(from: 0, to: tone440.count, by: 1024) {
+            let block = Array(tone440[offset..<(offset + 1024)])
+            let f = try pwmScene.process([pwmSceneSettings.transmitters[0].id: block],
+                                         count: 1024, settings: pwmSceneSettings, measure: false)
+            pwmRF.append(contentsOf: f.receptions[pwmSceneSettings.receivers[0].id]?.samples ?? [])
+        }
+        let pwmRFTail = Array(pwmRF.dropFirst(8192))
+        XCTAssertGreaterThan(goertzelMagnitude(pwmRFTail, hz: 440, rate: 48_000), 0.20, "PWM 768 kHz RF scene must recover 440 Hz tone")
+
+        // 2. PPM direct + 768 kHz RF scene (with path propagation delay!)
+        let ppm = PPMSettings()
+        let ppmEngine = try PPMEngine(settings: ppm)
+        let ppmDirect = try ppmEngine.roundTrip(tone440)
+        let ppmTail = Array(ppmDirect.dropFirst(8192))
+        let ppmMag = goertzelMagnitude(ppmTail, hz: 440, rate: 48_000)
+        let ppmNoise = goertzelMagnitude(ppmTail, hz: 1_300, rate: 48_000)
+        XCTAssertGreaterThan(ppmMag, 0.30, "PPM direct round-trip must recover 440 Hz tone")
+        XCTAssertGreaterThan(ppmMag / max(ppmNoise, 1e-6), 12.0)
+
+        var ppmSceneSettings = RadioSceneSettings.defaultScene()
+        ppmSceneSettings.noiseDB = -120
+        for idx in ppmSceneSettings.transmitters.indices { ppmSceneSettings.transmitters[idx].enabled = false }
+        ppmSceneSettings.transmitters[0].enabled = true
+        ppmSceneSettings.transmitters[0].mode = .ppm
+        ppmSceneSettings.transmitters[0].carrierHz = 100_000_000
+        ppmSceneSettings.transmitters[0].positionKm = 2.5 // Non-zero RF propagation delay
+        ppmSceneSettings.receivers = [ppmSceneSettings.receivers[0]]
+        ppmSceneSettings.receivers[0].enabled = true
+        ppmSceneSettings.receivers[0].mode = .ppm
+        ppmSceneSettings.receivers[0].tuningHz = 100_000_000
+
+        var ppmScene = RadioSceneEngine()
+        var ppmRF: [Float] = []
+        for offset in stride(from: 0, to: tone440.count, by: 1024) {
+            let block = Array(tone440[offset..<(offset + 1024)])
+            let f = try ppmScene.process([ppmSceneSettings.transmitters[0].id: block],
+                                         count: 1024, settings: ppmSceneSettings, measure: false)
+            ppmRF.append(contentsOf: f.receptions[ppmSceneSettings.receivers[0].id]?.samples ?? [])
+        }
+        let ppmRFTail = Array(ppmRF.dropFirst(8192))
+        let ppmRFMag = goertzelMagnitude(ppmRFTail, hz: 440, rate: 48_000)
+        let ppmRFNoise = goertzelMagnitude(ppmRFTail, hz: 1_300, rate: 48_000)
+        XCTAssertGreaterThan(ppmRFMag, 0.20, "PPM 768 kHz RF scene must recover 440 Hz tone despite propagation delay")
+        XCTAssertGreaterThan(ppmRFMag / max(ppmRFNoise, 1e-6), 8.0)
+    }
+
+    private func goertzelMagnitude(_ samples: [Float], hz: Double, rate: Double) -> Double {
+        guard !samples.isEmpty else { return 0 }
+        let omega = 2.0 * Double.pi * hz / rate
+        let coeff = 2.0 * cos(omega)
+        var s0 = 0.0, s1 = 0.0, s2 = 0.0
+        for x in samples {
+            s0 = Double(x) + coeff * s1 - s2
+            s2 = s1
+            s1 = s0
+        }
+        let power = s1 * s1 + s2 * s2 - coeff * s1 * s2
+        return 2.0 * sqrt(max(0, power)) / Double(samples.count)
     }
 }

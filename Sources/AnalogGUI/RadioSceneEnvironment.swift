@@ -12,32 +12,51 @@ struct RadioSceneEnvironmentPanel: View {
     private var zoom: Double { Self.zooms[min(zoomIndex, Self.zooms.count - 1)] }
     private var span: Double { RadioSceneSettings.sampleRate / zoom }
 
+    private var title: some View {
+        Text(L("PANORAMA · 768k"))
+            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
+    private var receiverTabs: some View {
+        RadioDarkTabStrip(
+            options: model.settings.receivers.map(\.id),
+            selection: receiverSelection,
+            label: { id in "RX\((model.settings.receivers.firstIndex { $0.id == id } ?? 0) + 1)" },
+            height: 19
+        )
+        .frame(width: CGFloat(model.settings.receivers.count) * 26)
+        .accessibilityLabel(L("Receiver feeding wideband panorama"))
+    }
+
+    private var zoomTabs: some View {
+        RadioDarkTabStrip(
+            options: Array(Self.zooms.indices),
+            selection: $zoomIndex,
+            label: { "×\(Int(Self.zooms[$0]))" },
+            height: 19
+        )
+        .frame(width: 96)
+        .accessibilityLabel(L("Panorama zoom"))
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(L("PANORAMA · 768k"))
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 2)
-                if model.settings.receivers.count > 1 {
-                    RadioDarkTabStrip(
-                        options: model.settings.receivers.map(\.id),
-                        selection: receiverSelection,
-                        label: { id in "RX\((model.settings.receivers.firstIndex { $0.id == id } ?? 0) + 1)" },
-                        height: 19
-                    )
-                    .frame(width: 68)
-                    .accessibilityLabel(L("Receiver feeding wideband panorama"))
+            if model.settings.receivers.count == 4 {
+                HStack(spacing: 6) {
+                    title
+                    Spacer(minLength: 2)
+                    zoomTabs
                 }
-                RadioDarkTabStrip(
-                    options: Array(Self.zooms.indices),
-                    selection: $zoomIndex,
-                    label: { "×\(Int(Self.zooms[$0]))" },
-                    height: 19
-                )
-                .frame(width: 96)
-                .accessibilityLabel(L("Panorama zoom"))
+                receiverTabs
+            } else {
+                HStack(spacing: 6) {
+                    title
+                    Spacer(minLength: 2)
+                    if model.settings.receivers.count > 1 { receiverTabs }
+                    zoomTabs
+                }
             }
 
             if let id = model.environmentReceiverID {
@@ -60,7 +79,7 @@ struct RadioSceneEnvironmentPanel: View {
 
             HStack(spacing: 6) {
                 Text(L("T1–T16 Carriers")).foregroundStyle(TVInstrumentPalette.muted)
-                Text(L("R1/R2 IF Passband")).foregroundStyle(EditingTool.radio.logoAccentColor)
+                Text(L("RX IF Passbands")).foregroundStyle(EditingTool.radio.logoAccentColor)
                 Spacer(minLength: 2)
                 Text(zoom > 1 ? L("Click tune · Drag pan") : L("Click peak or drag to tune"))
                     .foregroundStyle(TVPropagationPalette.muted)

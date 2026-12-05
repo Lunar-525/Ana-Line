@@ -315,7 +315,8 @@ public struct RTTYDecoder: Sendable {
         let total = markMag + spaceMag
         let diff = markMag - spaceMag
         let disc = total > 1e-6 ? diff / total : 0.0
-        let strongSignal = max(markMag, spaceMag) > 0.008 && abs(disc) > 0.18
+        let hasCarrier = max(markMag, spaceMag) > 0.008
+        let strongSignal = hasCarrier && abs(disc) > 0.15
         let isMark = disc >= 0
 
         if strongSignal {
@@ -328,7 +329,7 @@ public struct RTTYDecoder: Sendable {
 
         switch uart {
         case .idle:
-            if strongSignal && prevMark && !isMark {
+            if hasCarrier && prevMark && !isMark {
                 uart = .verifyStart(remaining: bitPeriod * 0.5)
             }
         case .verifyStart(let rem):

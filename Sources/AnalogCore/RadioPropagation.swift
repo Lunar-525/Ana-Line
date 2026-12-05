@@ -108,6 +108,30 @@ public enum RadioPropagationModel {
         return Float(sqrt(min(1.0, 100_000_000.0 / f)))
     }
 
+    /// Combined realized antenna gain for the selected ray at the TX carrier.
+    /// The specular ray leaves both antennas below the horizon.
+    public static func antennaGainDB(tx: RadioSceneTX, rx: RadioSceneRX,
+                                     path: RadioPropagationReport, groundReflection: Bool = false) -> Double {
+        let txAntenna = tx.antennaConfiguration
+        let rxAntenna = rx.antennaConfiguration
+        guard txAntenna != nil || rxAntenna != nil else { return 0 }
+
+        let bearing = path.azimuthRadians * 180 / .pi
+        let txHeight = groundReflection ? -(tx.heightM + rx.heightM) : rx.heightM - tx.heightM
+        let rxHeight = groundReflection ? txHeight : -txHeight
+        let txGain = txAntenna?.gainDBi(frequencyHz: tx.carrierHz, azimuthDegrees: bearing,
+                                       elevationDegrees: atan2(txHeight, path.distanceM) * 180 / .pi) ?? 0
+        let rxGain = rxAntenna?.gainDBi(frequencyHz: tx.carrierHz, azimuthDegrees: bearing + 180,
+                                       elevationDegrees: atan2(rxHeight, path.distanceM) * 180 / .pi) ?? 0
+        let polarization: Double
+        if let txAntenna, let rxAntenna {
+            polarization = txAntenna.polarizationGainDB(to: rxAntenna, circularReflection: groundReflection)
+        } else {
+            polarization = 0
+        }
+        return txGain + rxGain + polarization
+    }
+
     public static func evaluate(txXKm: Double, txYKm: Double, txHeightM: Double,
                                 rxXKm: Double, rxYKm: Double, rxHeightM: Double,
                                 frequencyHz: Double,

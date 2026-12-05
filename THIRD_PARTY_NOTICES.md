@@ -30,3 +30,9 @@ Film-Luts 上游声明 MIT，同时明确否认拥有全部 LUT；hald-clut 汇�
 ## CHOW Tape Model DSP
 
 `Sources/CTapeDSP/TapeDSP.cpp` 改编自 Jatin Chowdhury 的 [CHOW Tape Model](https://github.com/jatinchowdhury18/AnalogTapeModel)，采用 **GPLv3**。准确版本、源文件和修改记录见 [NOTICE](ThirdParty/CHOWTape/NOTICE.md)，[上游 GPLv3 全文](ThirdParty/CHOWTape/LICENSE) 随源码和 macOS App 打包。GPLv3/AGPLv3 第 13 条允许此组合；CHOW 衍生部分保留 GPLv3，原创部分保留 AGPLv3。未包含 JUCE、RTNeural、xsimd 或上游 GUI。分发二进制时应提供对应源码和构建脚本，不能仅提供署名。
+
+## OnAir 业余无线电编解码
+
+Radio 使用 [OnAir](https://on-air.dev) 的编解码器子集，源代码固定到 [6a07eb645e7a9810bef1c0ec8361465a1542ea1f](https://github.com/adswill/OnAir/tree/6a07eb645e7a9810bef1c0ec8361465a1542ea1f)。上游主体采用 GPL-3.0-or-later，文件中的第三方声明继续适用。[OnAir 许可和声明](ThirdParty/OnAir/)随源码和 macOS App 打包。
+
+衍生源代码位于 `Sources/CRadioHam`。AnaLine 通过 C 接口接入现有 Radio 信号链，移除了上游硬件监听、外部报告和解码输出文件，复用其协议帧、纠错和信号处理。改动也包括场景时钟对齐、JS8 与 MT63 直接接收基带，以及 JT65 与 JT9 的同步峰选择。GPLv3/AGPLv3 第 13 条适用于此组合。分发 App 时须提供相应完整源码和构建脚本。
