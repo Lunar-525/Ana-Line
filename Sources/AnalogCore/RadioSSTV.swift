@@ -257,17 +257,26 @@ public final class RadioSSTVDecoder: @unchecked Sendable {
     private var prevZ = SIMD2<Float>(1, 0)
     private var sampleMod4 = 0
 
-    // VIS & Sync detection state (at 12 kHz)
+    // VIS & Sync matched-filter tone detectors (at 12 kHz baseband centered at 1900 Hz)
+    private var pTotal: Float = 0
+    private var z1900 = SIMD2<Float>(0, 0)      // 0 Hz (1900 Hz leader), tau ~25 ms
+    private var z1200Vis = SIMD2<Float>(0, 0)   // -700 Hz (1200 Hz VIS start), tau ~10 ms
+    private var z1200Sync = SIMD2<Float>(0, 0)  // -700 Hz (1200 Hz H-sync), tau ~4 ms
+    private var phase700 = 0.0                  // +700 Hz LO to mix 1200 Hz -> DC
+    private var phase800 = 0.0                  // +800 Hz LO to mix 1100 Hz -> DC
+    private var phase600 = 0.0                  // +600 Hz LO to mix 1300 Hz -> DC
+
     private var leader1900Count = 0
     private var visStart1200Count = 0
     private var syncPulseCount = 0
+    private var syncMissCount = 0
     private var sampleIndex12k = 0
     private var lastSyncEndSample = -1
     private var instantFreqSmooth: Float = 1900
 
     private enum State {
         case searching
-        case readingVIS(bitIndex: Int, sampleInBit: Int, freqSum: Float, bits: Int)
+        case readingVIS(bitIndex: Int, sampleInBit: Int, c1100: SIMD2<Float>, c1300: SIMD2<Float>, bits: Int)
         case receiving(mode: SSTVMode, row: Int, lineFreqs: [Float], expectedLineSamples: Double, fracAccum: Double)
     }
     private var state: State = .searching
@@ -345,7 +354,7 @@ public final class RadioSSTVDecoder: @unchecked Sendable {
                     freq = 1900.0
                 }
                 instantFreqSmooth += (freq - instantFreqSmooth) * 0.08
-                consume12kSample(freq: freq, hasSignal: mag2 > 0.002)
+                consume12kSample(z: z, mag2: mag2, freq: freq)
                 sampleIndex12k += 1
             }
         }
@@ -365,70 +374,114 @@ public final class RadioSSTVDecoder: @unchecked Sendable {
         phase = .receiving
     }
 
-    private func consume12kSample(freq: Float, hasSignal: Bool) {
+    private func consume12kSample(z: SIMD2<Float>, mag2: Float, freq: Float) {
+        let twoPi = 2.0 * Double.pi
+        // Advance tone LOs at 12 kHz
+        let c7 = Float(cos(phase700)), s7 = Float(sin(phase700))
+        let zMix1200 = SIMD2<Float>(z.x * c7 - z.y * s7, z.x * s7 + z.y * c7)
+        phase700 += twoPi * 700.0 / sstvRate
+        if phase700 >= twoPi { phase700 -= twoPi }
+
+        let c8 = Float(cos(phase800)), s8 = Float(sin(phase800))
+        let zMix1100 = SIMD2<Float>(z.x * c8 - z.y * s8, z.x * s8 + z.y * c8)
+        phase800 += twoPi * 800.0 / sstvRate
+        if phase800 >= twoPi { phase800 -= twoPi }
+
+        let c6 = Float(cos(phase600)), s6 = Float(sin(phase600))
+        let zMix1300 = SIMD2<Float>(z.x * c6 - z.y * s6, z.x * s6 + z.y * c6)
+        phase600 += twoPi * 600.0 / sstvRate
+        if phase600 >= twoPi { phase600 -= twoPi }
+
+        // Matched-filter tone energy ratios (immune to wideband FM noise spikes)
+        pTotal += (mag2 - pTotal) * (1.0 / 120.0)
+        z1900 += (z - z1900) * (1.0 / 300.0)
+        z1200Vis += (zMix1200 - z1200Vis) * (1.0 / 90.0)
+        z1200Sync += (zMix1200 - z1200Sync) * (1.0 / 48.0)
+
+        let denom = max(pTotal, 1e-6)
+        let r1900 = (z1900.x * z1900.x + z1900.y * z1900.y) / denom
+        let r1200Vis = (z1200Vis.x * z1200Vis.x + z1200Vis.y * z1200Vis.y) / denom
+        let r1200Sync = (z1200Sync.x * z1200Sync.x + z1200Sync.y * z1200Sync.y) / denom
+        let hasSignal = pTotal > 0.0004
+
         switch state {
         case .searching:
             if !hasSignal {
-                leader1900Count = 0
+                leader1900Count = max(0, leader1900Count - 4)
                 visStart1200Count = 0
                 syncPulseCount = 0
-                if phase != .complete { phase = .idle }
+                syncMissCount = 0
+                if phase != .complete && leader1900Count == 0 { phase = .idle }
                 return
             }
 
-            // 1. Track 1900 Hz VIS leader tone (~300 ms = 3600 samples)
-            if abs(freq - 1900) < 120 {
+            // 1. Track 1900 Hz VIS leader tone (~300 ms = 3600 samples) using coherent matched ratio
+            if r1900 > 0.16 {
                 leader1900Count = min(4000, leader1900Count + 1)
-                if leader1900Count > 1200 { phase = .leader }
-            } else if leader1900Count > 0 && abs(freq - 1200) >= 120 {
-                leader1900Count = max(0, leader1900Count - 8)
+                if leader1900Count > 900 { phase = .leader }
+            } else if leader1900Count > 0 && r1200Vis < 0.16 {
+                leader1900Count = max(0, leader1900Count - 2)
             }
 
             // 2. Detect 1200 Hz VIS start bit (30 ms = 360 samples) after leader
-            if abs(freq - 1200) < 75 {
+            if r1200Vis > 0.18 {
                 visStart1200Count += 1
-                syncPulseCount += 1
-                if leader1900Count > 1500 && visStart1200Count >= 340 {
-                    // Enter 8-bit VIS + stop bit reader (each bit = 360 samples = 30 ms)
-                    state = .readingVIS(bitIndex: 0, sampleInBit: 0, freqSum: 0, bits: 0)
+                if leader1900Count > 1100 && visStart1200Count >= 240 {
+                    // Enter 8-bit VIS + stop bit matched-filter reader (aligning ~4 ms before bit 0 edge)
+                    state = .readingVIS(bitIndex: 0, sampleInBit: -48, c1100: .zero, c1300: .zero, bits: 0)
                     phase = .vis
                     leader1900Count = 0
                     visStart1200Count = 0
                     syncPulseCount = 0
+                    syncMissCount = 0
                     return
                 }
-            } else {
-                // Fallback mid-frame horizontal sync lock if tuning in after VIS passed
-                let minSync = Int(settings.sstvMode.syncSeconds * sstvRate * 0.65)
-                if syncPulseCount >= minSync && syncPulseCount <= Int(settings.sstvMode.syncSeconds * sstvRate * 1.6) {
-                    let expected = settings.sstvMode.lineSeconds * sstvRate
-                    if lastSyncEndSample >= 0 {
-                        let delta = Double(sampleIndex12k - lastSyncEndSample)
-                        if abs(delta - expected) < expected * 0.04 {
-                            startReceiving(mode: settings.sstvMode, vis: nil)
-                            lastSyncEndSample = -1
-                            syncPulseCount = 0
-                            return
-                        }
-                    }
-                    lastSyncEndSample = sampleIndex12k
-                }
-                syncPulseCount = 0
-                visStart1200Count = 0
+            } else if visStart1200Count > 0 {
+                visStart1200Count = max(0, visStart1200Count - 2)
             }
 
-        case .readingVIS(var bitIndex, var sampleInBit, var freqSum, var bits):
+            // 3. Fallback mid-frame horizontal sync lock if tuning in after VIS passed
+            if r1200Sync > 0.24 {
+                syncPulseCount += 1
+                syncMissCount = 0
+            } else if syncPulseCount > 0 {
+                syncMissCount += 1
+                if syncMissCount >= 6 {
+                    let minSync = Int(settings.sstvMode.syncSeconds * sstvRate * 0.55)
+                    let maxSync = Int(settings.sstvMode.syncSeconds * sstvRate * 1.8)
+                    if syncPulseCount >= minSync && syncPulseCount <= maxSync {
+                        let expected = settings.sstvMode.lineSeconds * sstvRate
+                        if lastSyncEndSample >= 0 {
+                            let delta = Double(sampleIndex12k - lastSyncEndSample)
+                            if abs(delta - expected) < expected * 0.05 {
+                                startReceiving(mode: settings.sstvMode, vis: nil)
+                                lastSyncEndSample = -1
+                                syncPulseCount = 0
+                                syncMissCount = 0
+                                return
+                            }
+                        }
+                        lastSyncEndSample = sampleIndex12k
+                    }
+                    syncPulseCount = 0
+                    syncMissCount = 0
+                }
+            }
+
+        case .readingVIS(var bitIndex, var sampleInBit, var c1100, var c1300, var bits):
             let bitSamples = 360 // 30 ms at 12 kHz
-            // Sample center 60% of each 30 ms VIS bit to avoid edge transitions
-            if sampleInBit >= 72 && sampleInBit < 288 {
-                freqSum += freq
+            // Coherent FSK matched filter over center 66% (20 ms = 240 samples, ~50 Hz NBW)
+            if sampleInBit >= 60 && sampleInBit < 300 {
+                c1100 += zMix1100
+                c1300 += zMix1300
             }
             sampleInBit += 1
             if sampleInBit >= bitSamples {
-                let avgFreq = freqSum / 216.0
                 if bitIndex < 7 {
                     // 1100 Hz = 1, 1300 Hz = 0 (LSB first)
-                    if avgFreq < 1200 { bits |= (1 << bitIndex) }
+                    let e1100 = c1100.x * c1100.x + c1100.y * c1100.y
+                    let e1300 = c1300.x * c1300.x + c1300.y * c1300.y
+                    if e1100 > e1300 { bits |= (1 << bitIndex) }
                 } else if bitIndex == 8 {
                     // Stop bit completed -> launch line decoder!
                     let mode = RadioSSTVCodec.mode(forVIS: bits) ?? settings.sstvMode
@@ -437,35 +490,38 @@ public final class RadioSSTVDecoder: @unchecked Sendable {
                 }
                 bitIndex += 1
                 sampleInBit = 0
-                freqSum = 0
+                c1100 = .zero
+                c1300 = .zero
             }
-            state = .readingVIS(bitIndex: bitIndex, sampleInBit: sampleInBit, freqSum: freqSum, bits: bits)
+            state = .readingVIS(bitIndex: bitIndex, sampleInBit: sampleInBit, c1100: c1100, c1300: c1300, bits: bits)
 
         case .receiving(let mode, var row, var lineFreqs, let expectedLineSamples, var fracAccum):
             // Continuously watch for a new SSTV header (1900 Hz leader + 30 ms 1200 Hz VIS start bit).
-            // A 30 ms (~360 sample) 1200 Hz pulse strictly exceeds every mode's h-sync (max 20 ms = 240 samples),
-            // so a new TX header preempts the in-progress frame cleanly with zero false triggers on gray images.
+            // A 30 ms (~360 sample) 1200 Hz pulse after >=150 ms of 1900 Hz leader strictly exceeds
+            // every mode's h-sync, so a new TX header preempts cleanly even at low SNR.
             if hasSignal {
-                if abs(freq - 1900) < 90 {
+                if r1900 > 0.20 {
                     leader1900Count = min(4000, leader1900Count + 1)
-                    visStart1200Count = 0
-                } else if abs(freq - 1200) < 75 {
+                } else if leader1900Count > 0 && r1200Vis < 0.16 {
+                    leader1900Count = max(0, leader1900Count - 3)
+                }
+                if r1200Vis > 0.18 {
                     visStart1200Count += 1
-                    if leader1900Count >= 2200 && visStart1200Count >= 330 {
-                        state = .readingVIS(bitIndex: 0, sampleInBit: 0, freqSum: 0, bits: 0)
+                    if leader1900Count >= 1600 && visStart1200Count >= 240 {
+                        state = .readingVIS(bitIndex: 0, sampleInBit: -48, c1100: .zero, c1300: .zero, bits: 0)
                         phase = .vis
                         currentRow = 0
                         leader1900Count = 0
                         visStart1200Count = 0
                         syncPulseCount = 0
+                        syncMissCount = 0
                         return
                     }
-                } else {
-                    leader1900Count = max(0, leader1900Count - 12)
-                    visStart1200Count = 0
+                } else if visStart1200Count > 0 {
+                    visStart1200Count = max(0, visStart1200Count - 2)
                 }
             } else {
-                leader1900Count = 0
+                leader1900Count = max(0, leader1900Count - 4)
                 visStart1200Count = 0
             }
 
@@ -521,9 +577,14 @@ public final class RadioSSTVDecoder: @unchecked Sendable {
                 let startIdx = cursorSec / totalSecs * Double(count)
                 let segLen = seg.seconds / totalSecs * Double(count)
                 for x in 0..<w {
-                    let pos = startIdx + (Double(x) + 0.5) / Double(w) * segLen
-                    let i0 = min(count - 1, max(0, Int(pos)))
-                    let val = min(1, max(0, (freqs[i0] - 1500.0) / 800.0))
+                    let p0 = startIdx + Double(x) / Double(w) * segLen
+                    let p1 = startIdx + Double(x + 1) / Double(w) * segLen
+                    let i0 = min(count - 1, max(0, Int(p0.rounded(.down))))
+                    let i1 = min(count - 1, max(i0, Int(p1.rounded(.down))))
+                    var sum: Float = 0
+                    for idx in i0...i1 { sum += freqs[idx] }
+                    let avgFreq = sum / Float(i1 - i0 + 1)
+                    let val = min(1, max(0, (avgFreq - 1500.0) / 800.0))
                     switch comp {
                     case .red: rCh[x] = val; hasRGB = true
                     case .green: gCh[x] = val; hasRGB = true
@@ -596,14 +657,14 @@ public struct RadioSSTVReceiver: Sendable {
     public init(settings: RadioSSTVSettings = RadioSSTVSettings()) throws {
         try settings.validate()
         self.settings = settings
-        let ifCutoff = min(settings.iqSampleRate * 0.42, max(6_500, settings.deviationHz + 3_500))
+        let ifCutoff = min(settings.iqSampleRate * 0.42, max(5_200, settings.deviationHz + 2_600))
         let k = TVSoundFilterDesign.lowpass(ifCutoff, rate: settings.iqSampleRate, radius: 96)
         self.ifI = TelevisionFIR(k)
         self.ifQ = TelevisionFIR(k)
         self.audioFilter = TelevisionFIR(TVSoundFilterDesign.lowpass(
-            3_200,
+            2_600,
             rate: settings.iqSampleRate,
-            radius: settings.oversampling * 16
+            radius: settings.oversampling * 24
         ))
         self.decoder = RadioSSTVDecoder(settings: settings)
     }

@@ -26,8 +26,27 @@ func stationColor(_ index: Int) -> Color {
     return colors[index % colors.count]
 }
 
-/// Common VHF / UHF / S-band quick-jump presets within 30–3000 MHz.
+func interfererColor(_ index: Int) -> Color {
+    let colors: [Color] = [
+        Color(red: 1.0, green: 0.28, blue: 0.34),
+        Color(red: 1.0, green: 0.48, blue: 0.20),
+        Color(red: 0.98, green: 0.22, blue: 0.62),
+        Color(red: 1.0, green: 0.36, blue: 0.22),
+        Color(red: 0.92, green: 0.24, blue: 0.44),
+        Color(red: 1.0, green: 0.56, blue: 0.28),
+        Color(red: 0.96, green: 0.28, blue: 0.74),
+        Color(red: 1.0, green: 0.22, blue: 0.24)
+    ]
+    return colors[index % colors.count]
+}
+
+/// Common HF / VHF / UHF / S-band quick-jump presets within 1.8–3000 MHz.
 enum RadioBandPreset: String, CaseIterable, Identifiable {
+    case hf160m = "160m · 1.840 MHz"
+    case hf80m = "80m · 3.573 MHz"
+    case hf40m = "40m · 7.074 MHz"
+    case hf20m = "20m · 14.074 MHz"
+    case hf10m = "10m · 28.074 MHz"
     case vhf6m = "6m · 50.1 MHz"
     case fmBroadcast = "FM · 98.5 MHz"
     case default100 = "默认 · 100.0 MHz"
@@ -41,6 +60,11 @@ enum RadioBandPreset: String, CaseIterable, Identifiable {
 
     var localizedTitle: String {
         switch self {
+        case .hf160m: L("160m · 1.840 MHz")
+        case .hf80m: L("80m · 3.573 MHz")
+        case .hf40m: L("40m · 7.074 MHz")
+        case .hf20m: L("20m · 14.074 MHz")
+        case .hf10m: L("10m · 28.074 MHz")
         case .vhf6m: L("6m · 50.1 MHz")
         case .fmBroadcast: L("FM · 98.5 MHz")
         case .default100: L("Default · 100.0 MHz")
@@ -54,6 +78,11 @@ enum RadioBandPreset: String, CaseIterable, Identifiable {
 
     var frequencyHz: Double {
         switch self {
+        case .hf160m: 1_840_000
+        case .hf80m: 3_573_000
+        case .hf40m: 7_074_000
+        case .hf20m: 14_074_000
+        case .hf10m: 28_074_000
         case .vhf6m: 50_100_000
         case .fmBroadcast: 98_500_000
         case .default100: 100_000_000
@@ -72,6 +101,12 @@ enum RadioFrequencyFormat {
     }
     static func compactMHz(_ hz: Double) -> String {
         let mhz = hz / 1_000_000
+        if mhz >= 1000 { return String(format: "%.2f", mhz) }
+        return String(format: "%.3f", mhz)
+    }
+    static func compactMHz(_ hz: Double, spanHz: Double) -> String {
+        let mhz = hz / 1_000_000
+        if spanHz < 12_000 { return String(format: "%.4f", mhz) }
         if mhz >= 1000 { return String(format: "%.2f", mhz) }
         return String(format: "%.3f", mhz)
     }
@@ -111,7 +146,8 @@ enum RadioSceneMarkerOverlay {
     }
 
     static func draw(_ context: inout GraphicsContext, geometry: Geometry,
-                     transmitters: [RadioSceneTX], receivers: [RadioSceneRX], owner: UUID?,
+                     transmitters: [RadioSceneTX], interferers: [RadioSceneInterferer] = [],
+                     receivers: [RadioSceneRX], owner: UUID?,
                      shadeOwnerBand: Bool = false, soloedTX: Set<UUID> = [], hoveredID: UUID? = nil) {
         guard geometry.span > 0, geometry.size.width > 0 else { return }
         if shadeOwnerBand, let owner, let rx = receivers.first(where: { $0.id == owner }) {
@@ -120,6 +156,19 @@ enum RadioSceneMarkerOverlay {
             if right > left {
                 context.fill(Path(CGRect(x: left, y: 0, width: right - left, height: geometry.size.height)),
                              with: .color(TVInstrumentPalette.ink.opacity(0.06)))
+            }
+        }
+        // Interferer occupied bandwidth shading (behind lines & flags).
+        for (index, jam) in interferers.enumerated() where jam.enabled {
+            let half = jam.effectiveBandwidthHz / 2
+            let lo = jam.carrierHz - half, hi = jam.carrierHz + half
+            let left = max(0, geometry.x(lo)), right = min(geometry.size.width, geometry.x(hi))
+            if right > left, right > 0, left < geometry.size.width {
+                let col = interfererColor(index)
+                let hovered = jam.id == hoveredID
+                context.fill(Path(CGRect(x: left, y: geometry.traceHeight, width: right - left,
+                                         height: max(0, geometry.size.height - geometry.traceHeight))),
+                             with: .color(col.opacity(hovered ? 0.14 : 0.06)))
             }
         }
         // Receivers: IF passband bracket plus dashed tuning line.
@@ -178,6 +227,37 @@ enum RadioSceneMarkerOverlay {
             context.fill(flag, with: .color(baseColor.opacity(onAir || hovered ? 1 : 0.35)))
             labels.append((position, "T\(index + 1)", baseColor.opacity(onAir || hovered ? 1 : 0.4), hovered))
         }
+
+        // RF interferers (J1–J8): diamond flag + dash-dot marker line.
+        for (index, jam) in interferers.enumerated() {
+            guard geometry.isVisible(jam.carrierHz, margin: 8) else { continue }
+            let position = geometry.x(jam.carrierHz)
+            let col = interfererColor(index)
+            let onAir = jam.enabled
+            let hovered = jam.id == hoveredID
+            if hovered {
+                var glow = Path()
+                glow.move(to: CGPoint(x: position, y: 0))
+                glow.addLine(to: CGPoint(x: position, y: geometry.size.height))
+                context.stroke(glow, with: .color(col.opacity(0.42)), lineWidth: 4)
+            }
+            var line = Path()
+            line.move(to: CGPoint(x: position, y: geometry.traceHeight))
+            line.addLine(to: CGPoint(x: position, y: geometry.size.height))
+            context.stroke(line, with: .color(col.opacity(hovered ? 0.98 : (onAir ? 0.65 : 0.22))),
+                           style: StrokeStyle(lineWidth: hovered ? 1.5 : 1, dash: onAir ? [4, 2] : [2, 3]))
+            let r: CGFloat = hovered ? 4.2 : 3.2
+            let cy = geometry.traceHeight + r + 1
+            var diamond = Path()
+            diamond.move(to: CGPoint(x: position, y: cy - r))
+            diamond.addLine(to: CGPoint(x: position + r, y: cy))
+            diamond.addLine(to: CGPoint(x: position, y: cy + r))
+            diamond.addLine(to: CGPoint(x: position - r, y: cy))
+            diamond.closeSubpath()
+            context.fill(diamond, with: .color(col.opacity(onAir || hovered ? 1 : 0.35)))
+            labels.append((position, "J\(index + 1)", col.opacity(onAir || hovered ? 1 : 0.42), hovered))
+        }
+
         drawLabels(labels, into: &context, geometry: geometry)
     }
 
@@ -239,16 +319,18 @@ struct RadioWaterfallMarkerView: View {
 
     var body: some View {
         Canvas { context, size in
+            let isLocal = model.environmentMode == .local
             RadioSceneMarkerOverlay.draw(
                 &context,
                 geometry: .init(center: center, span: max(1, span), size: size,
                                 traceHeight: traceHeight, rightSafeInset: rightSafeInset),
-                transmitters: model.settings.transmitters,
+                transmitters: isLocal ? model.settings.transmitters : [],
+                interferers: isLocal ? model.settings.interferers : [],
                 receivers: model.settings.receivers,
                 owner: owner,
                 shadeOwnerBand: shadeOwnerBand,
-                soloedTX: model.soloedTX,
-                hoveredID: hover.stationID
+                soloedTX: isLocal ? model.soloedTX : [],
+                hoveredID: isLocal ? hover.stationID : nil
             )
         }
         .allowsHitTesting(false)

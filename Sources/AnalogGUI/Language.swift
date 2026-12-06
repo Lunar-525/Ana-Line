@@ -80,9 +80,11 @@ struct AnaLineSettingsView: View {
                 .foregroundStyle(.secondary)
             Divider()
             TVPreferencesView(preferences: .shared)
+            Divider()
+            RadioNetworkPreferencesView(preferences: .shared)
         }
         .padding(24)
-        .frame(width: 480)
+        .frame(width: 500)
         .background(Color(nsColor: .windowBackgroundColor))
         .environment(\.locale, Locale(identifier: languageStore.language.rawValue))
         .id(languageStore.language)

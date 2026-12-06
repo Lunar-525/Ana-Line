@@ -217,6 +217,77 @@ public struct RadioSceneRX: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public enum RadioInterfererKind: String, CaseIterable, Codable, Sendable {
+    case cwTone = "CW Tone"
+    case bandNoise = "Band Noise"
+    case sweepChirp = "Sweep Chirp"
+    case pulseRadar = "Pulse / Radar"
+    case combSpurs = "Comb Spurs"
+    case broadbandImpulse = "Impulse Arc"
+}
+
+public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
+    public static let powerRange: ClosedRange<Float> = -60...24
+    public static let bandwidthRange: ClosedRange<Double> = 1_000...600_000
+    public static let rateRange: ClosedRange<Double> = 0.2...80.0
+
+    public var id: UUID
+    public var enabled = true
+    public var kind: RadioInterfererKind = .bandNoise
+    /// Absolute center frequency in Hz (1.8 MHz – 3000 MHz).
+    public var carrierHz = RadioSceneSettings.defaultFrequencyHz
+    /// Relative interference drive (-60...+24 dB before propagation).
+    public var powerDB: Float = -6
+    /// Occupied / swept bandwidth in Hz (1 kHz – 600 kHz).
+    public var bandwidthHz: Double = 30_000
+    /// Sweep / pulse / impulse repetition rate in Hz (0.2 – 80 Hz).
+    public var rateHz: Double = 2.5
+    /// Horizontal X position in km (-10...10).
+    public var positionKm = 0.8
+    /// Horizontal Y position in km (-10...10).
+    public var positionYKm = -0.6
+    /// Antenna height above ground in meters (2...300).
+    public var heightM = 25.0
+    private(set) var antennaConfiguration: RadioAntennaSettings?
+    public var antenna: RadioAntennaSettings {
+        get { antennaConfiguration ?? .init() }
+        set { antennaConfiguration = newValue == .init() ? nil : newValue }
+    }
+
+    public init(id: UUID = UUID()) { self.id = id }
+
+    public var effectiveBandwidthHz: Double {
+        switch kind {
+        case .cwTone: 2_000
+        case .broadbandImpulse: RadioSceneSettings.sampleRate
+        default: bandwidthHz
+        }
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, enabled, kind, carrierHz, powerDB, bandwidthHz, rateHz
+        case positionKm, positionYKm, heightM
+        case antennaConfiguration = "antenna"
+    }
+}
+
+/// Receiver-independent wideband 768 kHz RF spectrum observation probe.
+public struct RadioScenePanoramaProbe: Codable, Equatable, Sendable {
+    public var enabled = false
+    /// Absolute center frequency in Hz (1.8 MHz – 3000 MHz).
+    public var centerHz = RadioSceneSettings.defaultFrequencyHz
+    /// Horizontal X position in km (-10...10).
+    public var positionKm = 0.0
+    /// Horizontal Y position in km (-10...10).
+    public var positionYKm = 0.0
+    /// Probe antenna height above ground in meters (2...300).
+    public var heightM = 20.0
+    /// Probe front-end gain (-24...+24 dB).
+    public var gainDB: Float = 0
+
+    public init() {}
+}
+
 public struct RadioSceneSettings: Codable, Equatable, Sendable {
     /// Per-receiver local RF observation window sample rate (768 kHz = ±384 kHz).
     public static let sampleRate = 768_000.0
@@ -227,9 +298,13 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
     public static let transmitterSlots = 16
     public static let defaultEnabledTransmitters = 4
     public static let receiverSlots = 4
+    /// Up to 8 independent RF interferers / jammers on top of the 16 transmitters.
+    public static let interfererSlots = 8
 
     public var transmitters: [RadioSceneTX] = []
     public var receivers: [RadioSceneRX] = []
+    public var interferers: [RadioSceneInterferer] = []
+    public var panoramaProbe = RadioScenePanoramaProbe()
     /// External AWGN floor in dB (relative to unit carrier at 100 MHz reference).
     public var noiseDB: Float = -80
     /// Extra global multipath reflection gain (0...0.8) and delay (µs).
@@ -242,14 +317,35 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
 
     public init() {}
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        transmitters = try c.decodeIfPresent([RadioSceneTX].self, forKey: .transmitters) ?? []
+        receivers = try c.decodeIfPresent([RadioSceneRX].self, forKey: .receivers) ?? []
+        interferers = try c.decodeIfPresent([RadioSceneInterferer].self, forKey: .interferers) ?? []
+        panoramaProbe = try c.decodeIfPresent(RadioScenePanoramaProbe.self, forKey: .panoramaProbe) ?? .init()
+        noiseDB = try c.decodeIfPresent(Float.self, forKey: .noiseDB) ?? -80
+        echoGain = try c.decodeIfPresent(Float.self, forKey: .echoGain) ?? 0
+        echoDelayMicroseconds = try c.decodeIfPresent(Double.self, forKey: .echoDelayMicroseconds) ?? 30.0
+        seed = try c.decodeIfPresent(UInt64.self, forKey: .seed) ?? 42
+        propagation = try c.decodeIfPresent(RadioPropagationSettings.self, forKey: .propagation) ?? .init()
+    }
+
     public func validate() throws {
         try propagation.validate()
-        guard transmitters.count <= Self.transmitterSlots, receivers.count <= Self.receiverSlots,
+        guard transmitters.count <= Self.transmitterSlots,
+              receivers.count <= Self.receiverSlots,
+              interferers.count <= Self.interfererSlots,
               Set(transmitters.map(\.id)).count == transmitters.count,
               Set(receivers.map(\.id)).count == receivers.count,
+              Set(interferers.map(\.id)).count == interferers.count,
               noiseDB.isFinite, (-120...(-20)).contains(noiseDB),
               echoGain.isFinite, (0...0.8).contains(echoGain),
-              echoDelayMicroseconds.isFinite, (0...1000).contains(echoDelayMicroseconds) else {
+              echoDelayMicroseconds.isFinite, (0...1000).contains(echoDelayMicroseconds),
+              panoramaProbe.centerHz.isFinite, (Self.minFrequencyHz...Self.maxFrequencyHz).contains(panoramaProbe.centerHz),
+              panoramaProbe.positionKm.isFinite, (-10...10).contains(panoramaProbe.positionKm),
+              panoramaProbe.positionYKm.isFinite, (-10...10).contains(panoramaProbe.positionYKm),
+              panoramaProbe.heightM.isFinite, (2...300).contains(panoramaProbe.heightM),
+              panoramaProbe.gainDB.isFinite, (-24...24).contains(panoramaProbe.gainDB) else {
             throw FMError.invalidSettings
         }
         for tx in transmitters {
@@ -265,6 +361,19 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
                   tx.wordsPerMinute.isFinite, (5...60).contains(tx.wordsPerMinute),
                   tx.morseText.count <= 140,
                   tx.rttyText.count <= 200 else {
+                throw FMError.invalidSettings
+            }
+        }
+        for jam in interferers {
+            try jam.antennaConfiguration?.validate()
+            guard jam.carrierHz.isFinite,
+                  (Self.minFrequencyHz...Self.maxFrequencyHz).contains(jam.carrierHz),
+                  jam.powerDB.isFinite, RadioSceneInterferer.powerRange.contains(jam.powerDB),
+                  jam.bandwidthHz.isFinite, RadioSceneInterferer.bandwidthRange.contains(jam.bandwidthHz),
+                  jam.rateHz.isFinite, RadioSceneInterferer.rateRange.contains(jam.rateHz),
+                  jam.positionKm.isFinite, (-10...10).contains(jam.positionKm),
+                  jam.positionYKm.isFinite, (-10...10).contains(jam.positionYKm),
+                  jam.heightM.isFinite, (2...300).contains(jam.heightM) else {
                 throw FMError.invalidSettings
             }
         }
@@ -495,6 +604,400 @@ private enum SceneDemodulator: Sendable {
     var nbfmDecode: NBFMDecodeSnapshot? {
         if case .nbfm(let x) = self { return x.decodeSnapshot }
         return nil
+    }
+}
+
+private struct SceneRFSource: Sendable {
+    let id: UUID
+    let carrierHz: Double
+    let bandwidthHz: Double
+    let positionKm: Double
+    let positionYKm: Double
+    let heightM: Double
+    let antennaConfiguration: RadioAntennaSettings?
+
+    init(_ tx: RadioSceneTX) {
+        id = tx.id
+        carrierHz = tx.carrierHz
+        bandwidthHz = tx.parameters.bandwidth(tx.mode)
+        positionKm = tx.positionKm
+        positionYKm = tx.positionYKm
+        heightM = tx.heightM
+        antennaConfiguration = tx.antennaConfiguration
+    }
+
+    init(_ jam: RadioSceneInterferer) {
+        id = jam.id
+        carrierHz = jam.carrierHz
+        bandwidthHz = jam.effectiveBandwidthHz
+        positionKm = jam.positionKm
+        positionYKm = jam.positionYKm
+        heightM = jam.heightM
+        antennaConfiguration = jam.antennaConfiguration
+    }
+}
+
+private struct SceneRFTarget: Sendable {
+    let tuningHz: Double
+    let positionKm: Double
+    let positionYKm: Double
+    let heightM: Double
+    let antennaConfiguration: RadioAntennaSettings?
+
+    init(_ rx: RadioSceneRX) {
+        tuningHz = rx.tuningHz
+        positionKm = rx.positionKm
+        positionYKm = rx.positionYKm
+        heightM = rx.heightM
+        antennaConfiguration = rx.antennaConfiguration
+    }
+
+    init(_ probe: RadioScenePanoramaProbe) {
+        tuningHz = probe.centerHz
+        positionKm = probe.positionKm
+        positionYKm = probe.positionYKm
+        heightM = probe.heightM
+        antennaConfiguration = nil
+    }
+}
+
+/// Zero-IF 768 kHz complex baseband generator for one RF interferer / jammer.
+private struct SceneInterfererState: Sendable {
+    var rfCursor: Int64 = 0
+    var amplitude = 0.0
+    var phase = 0.0
+    var lp1I: Float = 0, lp1Q: Float = 0
+    var lp2I: Float = 0, lp2Q: Float = 0
+    var impulseEnv: Float = 0
+    let seed: UInt64
+
+    init(rfStart: Int64, seed: UInt64) {
+        self.rfCursor = rfStart
+        self.seed = seed
+    }
+
+    @inline(__always) private static func hash(_ x: UInt64) -> UInt64 {
+        var z = x
+        z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+        return z ^ (z >> 31)
+    }
+
+    mutating func process(_ jam: RadioSceneInterferer, count: Int, neededByAnyWindow: Bool) -> SceneTXBaseband {
+        let rate = RadioSceneSettings.sampleRate
+        let target = jam.enabled ? pow(10, Double(jam.powerDB) / 20) : 0
+
+        if !jam.enabled && amplitude < 1e-6 {
+            amplitude = 0
+            rfCursor += Int64(count)
+            return SceneTXBaseband(i: [], q: [], active: false)
+        }
+        if !neededByAnyWindow {
+            let decay = exp(-Double(count) / (rate * 0.003))
+            amplitude = target + (amplitude - target) * decay
+            rfCursor += Int64(count)
+            return SceneTXBaseband(i: [], q: [], active: false)
+        }
+
+        var i = [Float](repeating: 0, count: count)
+        var q = [Float](repeating: 0, count: count)
+
+        switch jam.kind {
+        case .cwTone:
+            for n in 0..<count { i[n] = 1.0 }
+
+        case .bandNoise:
+            let (ni, nq) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: seed)
+            let fc = max(500.0, min(rate * 0.45, jam.bandwidthHz * 0.5))
+            let alpha = Float(min(0.95, 1.0 - exp(-2.0 * Double.pi * fc / rate)))
+            // Two cascaded one-pole LPFs have noise-equivalent bandwidth ~(pi/4)*2*fc.
+            let normGain = Float(min(12.0, sqrt(rate / max(1_000.0, jam.bandwidthHz * 0.785))))
+            var s1I = lp1I, s1Q = lp1Q, s2I = lp2I, s2Q = lp2Q
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    ni.withUnsafeBufferPointer { nip in
+                        nq.withUnsafeBufferPointer { nqp in
+                            let ri = ip.baseAddress!, rq = qp.baseAddress!
+                            let rni = nip.baseAddress!, rnq = nqp.baseAddress!
+                            for n in 0..<count {
+                                s1I += alpha * (rni[n] - s1I)
+                                s1Q += alpha * (rnq[n] - s1Q)
+                                s2I += alpha * (s1I - s2I)
+                                s2Q += alpha * (s1Q - s2Q)
+                                ri[n] = s2I * normGain
+                                rq[n] = s2Q * normGain
+                            }
+                        }
+                    }
+                }
+            }
+            lp1I = s1I; lp1Q = s1Q; lp2I = s2I; lp2Q = s2Q
+
+        case .sweepChirp:
+            let bw = jam.bandwidthHz
+            let halfBW = bw * 0.5
+            let period = max(0.01, 1.0 / jam.rateHz)
+            var ph = phase
+            let invRate = 1.0 / rate
+            let twoPiOverRate = 2.0 * Double.pi * invRate
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    for n in 0..<count {
+                        let t = Double(rfCursor + Int64(n)) * invRate
+                        let frac = (t / period).truncatingRemainder(dividingBy: 1.0)
+                        let f = -halfBW + frac * bw
+                        ph += twoPiOverRate * f
+                        ri[n] = Float(cos(ph))
+                        rq[n] = Float(sin(ph))
+                    }
+                }
+            }
+            phase = atan2(sin(ph), cos(ph))
+
+        case .pulseRadar:
+            let (ni, nq) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: seed ^ 0x5055_4c53)
+            let fc = max(500.0, min(rate * 0.45, jam.bandwidthHz * 0.5))
+            let alpha = Float(min(0.95, 1.0 - exp(-2.0 * Double.pi * fc / rate)))
+            let normGain = Float(min(14.0, sqrt(rate / max(1_000.0, jam.bandwidthHz * 0.785)) * 1.35))
+            let periodSamples = max(64.0, rate / jam.rateHz)
+            let dutySamples = max(16.0, periodSamples * 0.14)
+            let edge = max(4.0, min(24.0, dutySamples * 0.12))
+            var s1I = lp1I, s1Q = lp1Q
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    ni.withUnsafeBufferPointer { nip in
+                        nq.withUnsafeBufferPointer { nqp in
+                            let ri = ip.baseAddress!, rq = qp.baseAddress!
+                            let rni = nip.baseAddress!, rnq = nqp.baseAddress!
+                            for n in 0..<count {
+                                s1I += alpha * (rni[n] - s1I)
+                                s1Q += alpha * (rnq[n] - s1Q)
+                                let pos = Double(rfCursor + Int64(n)).truncatingRemainder(dividingBy: periodSamples)
+                                let env: Float
+                                if pos < dutySamples {
+                                    if pos < edge { env = Float(pos / edge) }
+                                    else if pos > dutySamples - edge { env = Float((dutySamples - pos) / edge) }
+                                    else { env = 1.0 }
+                                } else {
+                                    env = 0
+                                }
+                                ri[n] = s1I * normGain * env
+                                rq[n] = s1Q * normGain * env
+                            }
+                        }
+                    }
+                }
+            }
+            lp1I = s1I; lp1Q = s1Q
+
+        case .combSpurs:
+            let lines = 7
+            let spacing = max(500.0, jam.bandwidthHz / Double(lines - 1))
+            let scale = Float(1.0 / sqrt(Double(lines)))
+            let startOffset = -Double(lines - 1) * 0.5 * spacing
+            let invRate = 1.0 / rate
+            let t0 = Double(rfCursor) * invRate
+            for k in 0..<lines {
+                let freq = startOffset + Double(k) * spacing
+                let step = 2.0 * Double.pi * freq * invRate
+                let p0 = 2.0 * Double.pi * (freq * t0).truncatingRemainder(dividingBy: 1.0)
+                var x = cos(p0), y = sin(p0)
+                let c = cos(step), s = sin(step)
+                i.withUnsafeMutableBufferPointer { ip in
+                    q.withUnsafeMutableBufferPointer { qp in
+                        let ri = ip.baseAddress!, rq = qp.baseAddress!
+                        for n in 0..<count {
+                            ri[n] += Float(x) * scale
+                            rq[n] += Float(y) * scale
+                            let nx = x * c - y * s
+                            y = x * s + y * c
+                            x = nx
+                            if n & 1023 == 0 {
+                                let norm = hypot(x, y)
+                                x /= norm; y /= norm
+                            }
+                        }
+                    }
+                }
+            }
+
+        case .broadbandImpulse:
+            let (ni, nq) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: seed ^ 0x4152_4321)
+            let pTrigger = min(0.02, max(1e-6, jam.rateHz * 3.0 / rate))
+            let threshold = UInt64(Double(UInt64.max) * pTrigger)
+            let decay = Float(exp(-1.0 / (rate * 0.00022)))
+            var env = impulseEnv
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    ni.withUnsafeBufferPointer { nip in
+                        nq.withUnsafeBufferPointer { nqp in
+                            let ri = ip.baseAddress!, rq = qp.baseAddress!
+                            let rni = nip.baseAddress!, rnq = nqp.baseAddress!
+                            for n in 0..<count {
+                                let h = Self.hash(seed ^ UInt64(bitPattern: rfCursor + Int64(n)))
+                                if h < threshold {
+                                    env = max(env, 2.2)
+                                }
+                                ri[n] = rni[n] * env
+                                rq[n] = rnq[n] * env
+                                env *= decay
+                            }
+                        }
+                    }
+                }
+            }
+            impulseEnv = env
+        }
+
+        let smooth = 1 - exp(-1 / (rate * 0.003))
+        if abs(target - amplitude) < 1e-6 {
+            amplitude = target
+            var gain = Float(target)
+            vDSP_vsmul(i, 1, &gain, &i, 1, vDSP_Length(count))
+            vDSP_vsmul(q, 1, &gain, &q, 1, vDSP_Length(count))
+        } else {
+            var amp = amplitude
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    for n in 0..<count {
+                        amp += smooth * (target - amp)
+                        let g = Float(amp)
+                        ri[n] *= g
+                        rq[n] *= g
+                    }
+                }
+            }
+            amplitude = amp
+        }
+
+        rfCursor += Int64(count)
+        return SceneTXBaseband(i: i, q: q, active: true)
+    }
+}
+
+/// Lightweight receiver-independent wideband RF probe state (no demodulator or
+/// narrowband resampler — runs only when free panorama mode is active).
+private struct SceneProbeState: Sendable {
+    var paths: [UUID: ScenePath] = [:]
+    var rfCursor: Int64 = 0
+    let internalSeed: UInt64
+
+    init(rfStart: Int64, seed: UInt64) {
+        self.rfCursor = rfStart
+        self.internalSeed = seed
+    }
+
+    mutating func process(
+        sources: [(source: SceneRFSource, baseband: SceneTXBaseband)],
+        sourceIDs: Set<UUID>,
+        envNoiseI: [Float], envNoiseQ: [Float],
+        probe: RadioScenePanoramaProbe,
+        settings: RadioSceneSettings,
+        count: Int,
+        measure: Bool,
+        analyzer: TVSpectrumAnalyzer
+    ) -> TVSpectrum? {
+        if !paths.keys.allSatisfy(sourceIDs.contains) {
+            paths = paths.filter { sourceIDs.contains($0.key) }
+        }
+        let target = SceneRFTarget(probe)
+        var re = [Float](repeating: 0, count: count)
+        var im = [Float](repeating: 0, count: count)
+        for (source, signal) in sources {
+            if signal.active, RadioSceneEngine.isVisible(carrierHz: source.carrierHz, bandwidthHz: source.bandwidthHz, toCenterHz: probe.centerHz) {
+                paths[source.id, default: ScenePath()].add(
+                    i: signal.i, q: signal.q, source: source, target: target, settings: settings, to: &re, &im
+                )
+            } else {
+                paths[source.id]?.clearHistory()
+            }
+        }
+
+        let baseNoiseAmp = pow(Float(10), settings.noiseDB / 20)
+        let extScale = baseNoiseAmp * RadioPropagationModel.externalNoiseFactor(frequencyHz: probe.centerHz)
+        let thermalScale = settings.propagation.weather.enabled
+            ? Float(sqrt((Double(settings.propagation.weather.temperatureC) + 273.15) / 293.15))
+            : 1.0
+        let localNoiseAmp = baseNoiseAmp * 0.12 * thermalScale
+        let (locI, locQ) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: internalSeed)
+        let gain = pow(Float(10), probe.gainDB / 20)
+
+        re.withUnsafeMutableBufferPointer { rip in
+            im.withUnsafeMutableBufferPointer { rqp in
+                envNoiseI.withUnsafeBufferPointer { eni in
+                    envNoiseQ.withUnsafeBufferPointer { enq in
+                        locI.withUnsafeBufferPointer { li in
+                            locQ.withUnsafeBufferPointer { lq in
+                                let ri = rip.baseAddress!, rq = rqp.baseAddress!
+                                let ei = eni.baseAddress!, eq = enq.baseAddress!
+                                let ii = li.baseAddress!, iq = lq.baseAddress!
+                                for n in 0..<count {
+                                    ri[n] = (ri[n] + ei[n] * extScale + ii[n] * localNoiseAmp) * gain
+                                    rq[n] = (rq[n] + eq[n] * extScale + iq[n] * localNoiseAmp) * gain
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let weather = settings.propagation.weather
+        if weather.enabled {
+            let rate = RadioSceneSettings.sampleRate
+            let time = Double(rfCursor) / rate
+            let duration = Double(count) / rate
+            if weather.lightning > 0 && weather.lightningRatePerMinute > 0 {
+                var tvProp = TVPropagationSettings()
+                tvProp.enabled = true
+                tvProp.weather = weather
+                let fScale = RadioPropagationModel.lightningScale(frequencyHz: probe.centerHz)
+                for event in TVLightningTimeline.events(time: time, duration: duration, seed: settings.seed, settings: tvProp) {
+                    let begin = max(0, Int(floor((event.time - time) * rate)))
+                    let end = min(count, Int(ceil((event.time + TVLightningEvent.pulseDuration - time) * rate)))
+                    guard begin < end else { continue }
+                    let amp = 2.0 * event.intensity * fScale * gain
+                    re.withUnsafeMutableBufferPointer { rp in
+                        im.withUnsafeMutableBufferPointer { qp in
+                            for n in begin..<end {
+                                let age = time + Double(n) / rate - event.time
+                                guard age >= 0 else { continue }
+                                let decay = Float(exp(-age / 0.0006))
+                                let key = UInt64(max(0, rfCursor + Int64(n)))
+                                let h = TVLightningTimeline.hash(event.token ^ key)
+                                rp[n] += amp * decay * (Float(h & 0xffff) / 32767.5 - 1)
+                                qp[n] += amp * decay * (Float((h >> 16) & 0xffff) / 32767.5 - 1)
+                            }
+                        }
+                    }
+                }
+            }
+            let esCoupling = RadioPropagationModel.sporadicECoupling(frequencyHz: probe.centerHz, weather: weather)
+            if esCoupling > 1e-4 {
+                let amp = Float(0.35 * esCoupling) * gain
+                let step = 2 * Double.pi * 11_300 / rate
+                let startPhase = 2 * Double.pi * (11_300 * time).truncatingRemainder(dividingBy: 1.0)
+                var x = cos(startPhase), y = sin(startPhase)
+                let c = cos(step), s = sin(step)
+                re.withUnsafeMutableBufferPointer { rp in
+                    im.withUnsafeMutableBufferPointer { qp in
+                        for n in 0..<count {
+                            rp[n] += amp * Float(x)
+                            qp[n] += amp * Float(y)
+                            let next = x * c - y * s; y = x * s + y * c; x = next
+                        }
+                    }
+                }
+            }
+        }
+
+        let spec = measure
+            ? analyzer.analyze(i: re, q: im, rate: RadioSceneSettings.sampleRate, centerHz: probe.centerHz, windows: 2)
+            : nil
+        rfCursor += Int64(count)
+        return spec
     }
 }
 
@@ -743,15 +1246,15 @@ private struct ScenePath: Sendable {
         }
     }
 
-    mutating func add(i: [Float], q: [Float], tx: RadioSceneTX, rx: RadioSceneRX,
+    mutating func add(i: [Float], q: [Float], source: SceneRFSource, target: SceneRFTarget,
                       settings: RadioSceneSettings,
                       to outputI: inout [Float], _ outputQ: inout [Float]) {
         let rate = RadioSceneSettings.sampleRate
         let count = i.count
         let report = RadioPropagationModel.evaluate(
-            txXKm: tx.positionKm, txYKm: tx.positionYKm, txHeightM: tx.heightM,
-            rxXKm: rx.positionKm, rxYKm: rx.positionYKm, rxHeightM: rx.heightM,
-            frequencyHz: tx.carrierHz,
+            txXKm: source.positionKm, txYKm: source.positionYKm, txHeightM: source.heightM,
+            rxXKm: target.positionKm, rxYKm: target.positionYKm, rxHeightM: target.heightM,
+            frequencyHz: source.carrierHz,
             settings: settings.propagation
         )
 
@@ -761,7 +1264,11 @@ private struct ScenePath: Sendable {
         let fullI = historyI + i, fullQ = historyQ + q
         var a = Self.delayed(fullI, delay: directDelay, kernel: directKernel, count: count)
         var b = Self.delayed(fullQ, delay: directDelay, kernel: directKernel, count: count)
-        let directAntennaDB = RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: report)
+        let directAntennaDB = RadioPropagationModel.antennaGainDB(
+            txAntenna: source.antennaConfiguration, txHeightM: source.heightM,
+            rxAntenna: target.antennaConfiguration, rxHeightM: target.heightM,
+            frequencyHz: source.carrierHz, path: report
+        )
         let directAntenna = directAntennaDB == 0 ? 1 : Float(pow(10, directAntennaDB / 20))
         var mixerAntenna = directAntenna
 
@@ -771,9 +1278,13 @@ private struct ScenePath: Sendable {
             if cachedGroundDelay != groundDelay { groundKernel = Self.kernel(groundDelay); cachedGroundDelay = groundDelay }
             let gi = Self.delayed(fullI, delay: groundDelay, kernel: groundKernel, count: count)
             let gq = Self.delayed(fullQ, delay: groundDelay, kernel: groundKernel, count: count)
-            let cycles = (tx.carrierHz * report.groundDelaySeconds).truncatingRemainder(dividingBy: 1.0)
+            let cycles = (source.carrierHz * report.groundDelaySeconds).truncatingRemainder(dividingBy: 1.0)
             let gPhase = Double.pi - 2 * Double.pi * cycles
-            let groundAntennaDB = RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: report, groundReflection: true)
+            let groundAntennaDB = RadioPropagationModel.antennaGainDB(
+                txAntenna: source.antennaConfiguration, txHeightM: source.heightM,
+                rxAntenna: target.antennaConfiguration, rxHeightM: target.heightM,
+                frequencyHz: source.carrierHz, path: report, groundReflection: true
+            )
             let groundAmplitude = report.groundAmplitude * (groundAntennaDB == 0 ? 1 : pow(10, groundAntennaDB / 20))
             let gc = Float(cos(gPhase) * groundAmplitude)
             let gs = Float(sin(gPhase) * groundAmplitude)
@@ -804,7 +1315,7 @@ private struct ScenePath: Sendable {
             if cachedEchoDelay != echoDelay { echoKernel = Self.kernel(echoDelay); cachedEchoDelay = echoDelay }
             let ei = Self.delayed(fullI, delay: echoDelay, kernel: echoKernel, count: count)
             let eq = Self.delayed(fullQ, delay: echoDelay, kernel: echoKernel, count: count)
-            let cycles = (tx.carrierHz * echoDelaySeconds).truncatingRemainder(dividingBy: 1.0)
+            let cycles = (source.carrierHz * echoDelaySeconds).truncatingRemainder(dividingBy: 1.0)
             let echoPhase = -2 * Double.pi * cycles
             let ec = Float(cos(echoPhase)) * settings.echoGain * syntheticPathAntenna
             let es = Float(sin(echoPhase)) * settings.echoGain * syntheticPathAntenna
@@ -856,12 +1367,12 @@ private struct ScenePath: Sendable {
 
         // Net amplitude gain from link budget (clamped at short range to avoid blow-up).
         let gain = Float(min(4.0, pow(10, report.relativeGainDB / 20))) * mixerAntenna
-        let propCycles = (tx.carrierHz * report.directDelaySeconds).truncatingRemainder(dividingBy: 1.0)
+        let propCycles = (source.carrierHz * report.directDelaySeconds).truncatingRemainder(dividingBy: 1.0)
         let propPhase = -2 * Double.pi * propCycles
 
-        // Frequency-shift TX zero-IF baseband into this RX's local 768 kHz window:
-        // deltaHz = tx.carrierHz - rx.tuningHz.
-        let deltaHz = tx.carrierHz - rx.tuningHz
+        // Frequency-shift source zero-IF baseband into target's local 768 kHz window:
+        // deltaHz = source.carrierHz - target.tuningHz.
+        let deltaHz = source.carrierHz - target.tuningHz
         let step = 2 * Double.pi * deltaHz / rate
         let initialPhase = shiftPhase + propPhase
         var x = cos(initialPhase), y = sin(initialPhase)
@@ -1087,15 +1598,82 @@ private struct SceneRXState: Sendable {
             }
         }
 
+        return try finalizeReception(
+            re: &re, im: &im,
+            rx: rx, count: count, measure: measure, analyzer: analyzer
+        )
+    }
+
+    mutating func processExternalIQ(chunk: RadioExternalIQChunk,
+                                    rx: RadioSceneRX,
+                                    measure: Bool, analyzer: TVSpectrumAnalyzer) throws -> RadioSceneReception {
+        if configuration.mode != rx.mode || configuration.parameters != rx.parameters {
+            let oldSeed = internalSeed
+            var next = try Self(rx, seed: oldSeed, rfStart: rfCursor)
+            next.paths = paths
+            self = next
+        }
+        configuration = rx
+        let count = chunk.i.count
+        let deltaHz = chunk.centerHz - rx.tuningHz
+        var re: [Float]
+        var im: [Float]
+        if abs(deltaHz) > RadioSceneSettings.sampleRate {
+            // Receiver is tuned completely outside the external IQ window.
+            re = [Float](repeating: 0, count: count)
+            im = [Float](repeating: 0, count: count)
+        } else if abs(deltaHz) > 0.5 {
+            let shifted = RadioEnvironmentNoise.frequencyShift(
+                i: chunk.i, q: chunk.q,
+                deltaHz: deltaHz, rate: RadioSceneSettings.sampleRate, startSample: rfCursor
+            )
+            re = shifted.0
+            im = shifted.1
+        } else {
+            re = chunk.i
+            im = chunk.q
+        }
+        let gain = pow(Float(10), rx.gainDB / 20)
+        if abs(gain - 1) > 1e-6 {
+            var g = gain
+            vDSP_vsmul(re, 1, &g, &re, 1, vDSP_Length(count))
+            vDSP_vsmul(im, 1, &g, &im, 1, vDSP_Length(count))
+        }
+        var envOverride: TVSpectrum?
+        if measure,
+           let ni = chunk.nativeI, let nq = chunk.nativeQ,
+           let nativeRate = chunk.nativeSampleRateHz,
+           ni.count >= 2048, nq.count >= 2048, nativeRate >= 4_000, nativeRate < RadioSceneSettings.sampleRate {
+            envOverride = analyzer.analyze(i: ni, q: nq, rate: nativeRate, centerHz: chunk.centerHz, windows: 1)
+        }
+        return try finalizeReception(
+            re: &re, im: &im,
+            rx: rx, count: count, measure: measure, analyzer: analyzer,
+            environmentOverride: envOverride
+        )
+    }
+
+    private mutating func finalizeReception(
+        re: inout [Float], im: inout [Float],
+        rx: RadioSceneRX, count: Int,
+        measure: Bool, analyzer: TVSpectrumAnalyzer,
+        environmentOverride: TVSpectrum? = nil
+    ) throws -> RadioSceneReception {
         var overloaded = false
         if rx.overloadEnabled {
             overloaded = amplifier.apply(i: &re, q: &im, saturationPower: 1, hardness: 0.5, amPMDegrees: 10)
         }
 
-        // Wideband tap at this receiver's front end, centered at rx.tuningHz (±384 kHz).
-        let environment = measure
-            ? analyzer.analyze(i: re, q: im, rate: RadioSceneSettings.sampleRate, centerHz: rx.tuningHz, windows: 2)
-            : nil
+        // Wideband tap at this receiver's front end, centered at rx.tuningHz (±384 kHz,
+        // or the exact native IQ bandwidth for external WebSDR streams).
+        let environment: TVSpectrum?
+        if let environmentOverride {
+            environment = environmentOverride
+        } else {
+            environment = measure
+                ? analyzer.analyze(i: re, q: im, rate: RadioSceneSettings.sampleRate, centerHz: rx.tuningHz, windows: 2)
+                : nil
+        }
 
         // The local RF window is already centered at rx.tuningHz, so decimate directly
         // to the demodulator's native IQ sample rate without a redundant 768 kHz mix.
@@ -1220,10 +1798,46 @@ public struct RadioSceneReception: Sendable {
     }
 }
 
+/// External complex baseband I/Q block injected into a receiver from an online
+/// WebSDR / SpyServer / RTL-TCP stream instead of the local simulated RF field.
+/// Samples are resampled onto the 768 kHz receiver front-end grid (`count * 16`).
+public struct RadioExternalIQChunk: Sendable {
+    public let i: [Float]
+    public let q: [Float]
+    public let centerHz: Double
+    public let nativeI: [Float]?
+    public let nativeQ: [Float]?
+    public let nativeSampleRateHz: Double?
+
+    public init(i: [Float], q: [Float], centerHz: Double,
+                nativeI: [Float]? = nil, nativeQ: [Float]? = nil, nativeSampleRateHz: Double? = nil) {
+        self.i = i
+        self.q = q
+        self.centerHz = centerHz
+        self.nativeI = nativeI
+        self.nativeQ = nativeQ
+        self.nativeSampleRateHz = nativeSampleRateHz
+    }
+}
+
 public struct RadioSceneFrame: Sendable {
     public let firstAudioSample: Int64
     public let transmitSpectra: [UUID: TVSpectrum]
     public let receptions: [UUID: RadioSceneReception]
+    /// Wideband 768 kHz RF spectrum at the independent panorama probe when enabled.
+    public let freePanorama: TVSpectrum?
+
+    public init(
+        firstAudioSample: Int64,
+        transmitSpectra: [UUID: TVSpectrum],
+        receptions: [UUID: RadioSceneReception],
+        freePanorama: TVSpectrum? = nil
+    ) {
+        self.firstAudioSample = firstAudioSample
+        self.transmitSpectra = transmitSpectra
+        self.receptions = receptions
+        self.freePanorama = freePanorama
+    }
 }
 
 /// Thread-safe work item for parallel TX baseband generation.
@@ -1270,23 +1884,28 @@ private final class SceneRXWork: @unchecked Sendable {
         self.state = state
     }
 
-    func run(transmissions: [(tx: RadioSceneTX, baseband: SceneTXBaseband)], txIDs: Set<UUID>,
-             settings: RadioSceneSettings, noise: (i: [Float], q: [Float]), count: Int,
+    func run(sources: [(source: SceneRFSource, baseband: SceneTXBaseband)], sourceIDs: Set<UUID>,
+             settings: RadioSceneSettings, noise: (i: [Float], q: [Float]),
+             externalIQ: RadioExternalIQChunk?, count: Int,
              measure: Bool, analyzer: TVSpectrumAnalyzer) {
         result = Result {
-            if !state.paths.keys.allSatisfy(txIDs.contains) {
-                state.paths = state.paths.filter { txIDs.contains($0.key) }
+            if let externalIQ, externalIQ.i.count == count, externalIQ.q.count == count {
+                return try state.processExternalIQ(chunk: externalIQ, rx: rx, measure: measure, analyzer: analyzer)
             }
+            if !state.paths.keys.allSatisfy(sourceIDs.contains) {
+                state.paths = state.paths.filter { sourceIDs.contains($0.key) }
+            }
+            let target = SceneRFTarget(rx)
             var i = [Float](repeating: 0, count: count)
             var q = [Float](repeating: 0, count: count)
-            // Preserve TX summing order and phase continuity inside each receiver.
-            for (tx, signal) in transmissions {
-                if signal.active, RadioSceneEngine.isVisible(tx: tx, to: rx) {
-                    state.paths[tx.id, default: ScenePath()].add(
-                        i: signal.i, q: signal.q, tx: tx, rx: rx, settings: settings, to: &i, &q
+            // Preserve summing order and phase continuity inside each receiver.
+            for (source, signal) in sources {
+                if signal.active, RadioSceneEngine.isVisible(carrierHz: source.carrierHz, bandwidthHz: source.bandwidthHz, toCenterHz: rx.tuningHz) {
+                    state.paths[source.id, default: ScenePath()].add(
+                        i: signal.i, q: signal.q, source: source, target: target, settings: settings, to: &i, &q
                     )
                 } else {
-                    state.paths[tx.id]?.clearHistory()
+                    state.paths[source.id]?.clearHistory()
                 }
             }
             return try state.process(i: i, q: q, envNoiseI: noise.i, envNoiseQ: noise.q,
@@ -1295,15 +1914,16 @@ private final class SceneRXWork: @unchecked Sendable {
     }
 }
 
-/// Shared 30–3000 MHz multi-station RF environment.
+/// Shared 1.8–3000 MHz multi-station RF environment.
 ///
-/// Each receiver observes a local 768 kHz complex window around its own absolute
-/// `tuningHz`. Transmitters are band-culled per receiver before propagation and
-/// projected into each matching receiver's window with continuous phase, so 16
-/// stations across 30–3000 MHz never require materializing a gigahertz stream.
+/// Each receiver (plus optional independent panorama probe) observes a local
+/// 768 kHz complex window around its absolute frequency. Up to 16 transmitters
+/// and 8 independent interferers are band-culled per window before propagation.
 public struct RadioSceneEngine: Sendable {
     private var transmitters: [UUID: SceneTXState] = [:]
+    private var interfererStates: [UUID: SceneInterfererState] = [:]
     private var receivers: [UUID: SceneRXState] = [:]
+    private var probeState: SceneProbeState?
     private let analyzer = TVSpectrumAnalyzer(log2Size: 11)
     public private(set) var audioCursor: Int64 = 0
 
@@ -1312,16 +1932,21 @@ public struct RadioSceneEngine: Sendable {
         self.audioCursor = audioCursor
     }
 
+    public static func isVisible(carrierHz: Double, bandwidthHz: Double, toCenterHz centerHz: Double) -> Bool {
+        let halfWindow = RadioSceneSettings.sampleRate / 2
+        return abs(carrierHz - centerHz) <= halfWindow + bandwidthHz / 2
+    }
+
     /// True if `tx` has energy overlapping `rx`'s 768 kHz local observation window.
     public static func isVisible(tx: RadioSceneTX, to rx: RadioSceneRX) -> Bool {
-        let halfWindow = RadioSceneSettings.sampleRate / 2
-        let halfBW = tx.parameters.bandwidth(tx.mode) / 2
-        return abs(tx.carrierHz - rx.tuningHz) <= halfWindow + halfBW
+        isVisible(carrierHz: tx.carrierHz, bandwidthHz: tx.parameters.bandwidth(tx.mode), toCenterHz: rx.tuningHz)
     }
 
     /// Missing TX input is silence. Validates the entire block before touching state.
     public mutating func process(_ inputs: [UUID: [Float]], rightInputs: [UUID: [Float]] = [:], count: Int,
                                  settings: RadioSceneSettings,
+                                 externalEnvironmentIQ: RadioExternalIQChunk? = nil,
+                                 externalReceiverIQ: [UUID: RadioExternalIQChunk] = [:],
                                  measure: Bool = true) throws -> RadioSceneFrame {
         try settings.validate()
         guard (1...8192).contains(count),
@@ -1333,17 +1958,78 @@ public struct RadioSceneEngine: Sendable {
             throw FMError.invalidSignal
         }
 
-        let txIDs = Set(settings.transmitters.map(\.id))
+        let probeEnabled = settings.panoramaProbe.enabled
+        let probeCenter = settings.panoramaProbe.centerHz
         let silence = [Float](repeating: 0, count: count)
         let rfCount = count * 16
         let rfStart = audioCursor * 16
 
-        // 1. Prepare TX work items with per-RX band-culling flags.
+        // Whole-environment external IQ mode (e.g. online WebSDR): bypasses all local
+        // transmitters, interferers, propagation, and simulated AWGN so every RX and
+        // the panorama observe the exact same live external electromagnetic environment.
+        if let envIQ = externalEnvironmentIQ, envIQ.i.count == rfCount, envIQ.q.count == rfCount {
+            let rxWork = try settings.receivers.enumerated().map { index, rx in
+                let state = try receivers[rx.id] ?? SceneRXState(rx, seed: settings.seed ^ UInt64(index + 1) &* 0x5258_9e37, rfStart: rfStart)
+                return SceneRXWork(rx: rx, state: state)
+            }
+            let emptyNoise = ([Float](), [Float]())
+            let spectrumAnalyzer = analyzer
+            let receive: @Sendable (Int) -> Void = { index in
+                rxWork[index].run(sources: [], sourceIDs: [], settings: settings, noise: emptyNoise,
+                                  externalIQ: envIQ, count: rfCount, measure: measure, analyzer: spectrumAnalyzer)
+            }
+            if rxWork.count > 1 {
+                DispatchQueue.concurrentPerform(iterations: rxWork.count, execute: receive)
+            } else if !rxWork.isEmpty {
+                receive(0)
+            }
+            var receptions: [UUID: RadioSceneReception] = [:]
+            for work in rxWork {
+                guard let reception = work.result else { preconditionFailure("Receiver worker did not finish") }
+                receptions[work.rx.id] = try reception.get()
+            }
+            var freePanorama: TVSpectrum?
+            if probeEnabled && measure {
+                if let ni = envIQ.nativeI, let nq = envIQ.nativeQ,
+                   let nativeRate = envIQ.nativeSampleRateHz,
+                   ni.count >= 2048, nq.count >= 2048, nativeRate >= 4_000, nativeRate < RadioSceneSettings.sampleRate {
+                    freePanorama = analyzer.analyze(i: ni, q: nq, rate: nativeRate, centerHz: envIQ.centerHz, windows: 1)
+                } else {
+                    let deltaHz = envIQ.centerHz - probeCenter
+                    let (pi, pq): ([Float], [Float])
+                    if abs(deltaHz) > RadioSceneSettings.sampleRate {
+                        pi = [Float](repeating: 0, count: rfCount)
+                        pq = [Float](repeating: 0, count: rfCount)
+                    } else if abs(deltaHz) > 0.5 {
+                        let shifted = RadioEnvironmentNoise.frequencyShift(
+                            i: envIQ.i, q: envIQ.q,
+                            deltaHz: deltaHz, rate: RadioSceneSettings.sampleRate, startSample: rfStart
+                        )
+                        pi = shifted.0; pq = shifted.1
+                    } else {
+                        pi = envIQ.i; pq = envIQ.q
+                    }
+                    freePanorama = analyzer.analyze(i: pi, q: pq, rate: RadioSceneSettings.sampleRate, centerHz: probeCenter, windows: 2)
+                }
+            }
+            receivers = Dictionary(uniqueKeysWithValues: rxWork.map { ($0.rx.id, $0.state) })
+            let result = RadioSceneFrame(
+                firstAudioSample: audioCursor,
+                transmitSpectra: [:],
+                receptions: receptions,
+                freePanorama: freePanorama
+            )
+            audioCursor += Int64(count)
+            return result
+        }
+
+        // 1. Prepare TX work items with per-RX and free-probe band-culling flags.
         var works: [SceneTXWork] = []
         works.reserveCapacity(settings.transmitters.count)
         for tx in settings.transmitters {
             let state = try transmitters[tx.id] ?? SceneTXState(tx, rfStart: rfStart)
             let visible = settings.receivers.contains { rx in Self.isVisible(tx: tx, to: rx) }
+                || (probeEnabled && Self.isVisible(carrierHz: tx.carrierHz, bandwidthHz: tx.parameters.bandwidth(tx.mode), toCenterHz: probeCenter))
             works.append(SceneTXWork(
                 id: tx.id, tx: tx, pcm: inputs[tx.id] ?? silence, rightPCM: rightInputs[tx.id],
                 neededByAnyRX: visible, measure: measure, state: state
@@ -1363,39 +2049,61 @@ public struct RadioSceneEngine: Sendable {
         }
 
         var spectra: [UUID: TVSpectrum] = [:]
+        var rfSources: [(source: SceneRFSource, baseband: SceneTXBaseband)] = []
+        rfSources.reserveCapacity(works.count + settings.interferers.count)
         for work in works {
             if let error = work.failure { throw error }
             if let spec = work.spectrum { spectra[work.id] = spec }
+            rfSources.append((SceneRFSource(work.tx), work.baseband))
         }
-        let transmissions = works.map { (tx: $0.tx, baseband: $0.baseband) }
 
-        // 2. Shared coherent AWGN across overlapping RX windows; statistically
-        // independent AWGN for non-overlapping frequency bands.
-        var envNoisePerRX: [([Float], [Float])] = []
-        envNoisePerRX.reserveCapacity(settings.receivers.count)
-        if !settings.receivers.isEmpty {
-            let rx0Freq = settings.receivers[0].tuningHz
-            let baseSeed = settings.seed ^ UInt64(bitPattern: Int64((rx0Freq / RadioSceneSettings.sampleRate).rounded())) &* 0x9e3779b97f4a7c15
+        // 1b. Synthesize up to 8 independent RF interferers (zero cost when empty).
+        var nextInterfererStates: [UUID: SceneInterfererState] = [:]
+        if !settings.interferers.isEmpty {
+            nextInterfererStates.reserveCapacity(settings.interferers.count)
+            for (idx, jam) in settings.interferers.enumerated() {
+                var jamState = interfererStates[jam.id] ?? SceneInterfererState(
+                    rfStart: rfStart,
+                    seed: settings.seed ^ UInt64(idx + 1) &* 0x4a41_4d52_9e37 ^ UInt64(jam.id.hashValue & 0x7fff_ffff)
+                )
+                let visible = settings.receivers.contains { rx in
+                    Self.isVisible(carrierHz: jam.carrierHz, bandwidthHz: jam.effectiveBandwidthHz, toCenterHz: rx.tuningHz)
+                } || (probeEnabled && Self.isVisible(carrierHz: jam.carrierHz, bandwidthHz: jam.effectiveBandwidthHz, toCenterHz: probeCenter))
+                let baseband = jamState.process(jam, count: rfCount, neededByAnyWindow: visible)
+                nextInterfererStates[jam.id] = jamState
+                rfSources.append((SceneRFSource(jam), baseband))
+            }
+        }
+        let sourceIDs = Set(rfSources.map(\.source.id))
+
+        // 2. Shared coherent AWGN across overlapping RX windows (and optional free probe);
+        // statistically independent AWGN for disjoint frequency bands.
+        var windowFreqs = settings.receivers.map(\.tuningHz)
+        if probeEnabled { windowFreqs.append(probeCenter) }
+
+        var envNoisePerWindow: [([Float], [Float])] = []
+        envNoisePerWindow.reserveCapacity(windowFreqs.count)
+        if !windowFreqs.isEmpty {
+            let f0 = windowFreqs[0]
+            let baseSeed = settings.seed ^ UInt64(bitPattern: Int64((f0 / RadioSceneSettings.sampleRate).rounded())) &* 0x9e3779b97f4a7c15
             let shared0 = RadioEnvironmentNoise.generate(count: rfCount, startSample: rfStart, seed: baseSeed)
-            envNoisePerRX.append(shared0)
+            envNoisePerWindow.append(shared0)
 
-            for index in 1..<settings.receivers.count {
-                let rxFreq = settings.receivers[index].tuningHz
+            for index in 1..<windowFreqs.count {
+                let freq = windowFreqs[index]
                 if let reference = (0..<index).first(where: {
-                    abs(settings.receivers[$0].tuningHz - rxFreq) < RadioSceneSettings.sampleRate
+                    abs(windowFreqs[$0] - freq) < RadioSceneSettings.sampleRate
                 }) {
-                    // Start from an overlapping window, including bands outside RX 1.
-                    let noise = envNoisePerRX[reference]
+                    let noise = envNoisePerWindow[reference]
                     let shifted = RadioEnvironmentNoise.frequencyShift(
                         i: noise.0, q: noise.1,
-                        deltaHz: settings.receivers[reference].tuningHz - rxFreq, rate: RadioSceneSettings.sampleRate, startSample: rfStart
+                        deltaHz: windowFreqs[reference] - freq, rate: RadioSceneSettings.sampleRate, startSample: rfStart
                     )
-                    envNoisePerRX.append(shifted)
+                    envNoisePerWindow.append(shifted)
                 } else {
-                    // Disjoint frequency bands have independent white Gaussian noise.
-                    let bandTile = Int64((rxFreq / RadioSceneSettings.sampleRate).rounded())
+                    let bandTile = Int64((freq / RadioSceneSettings.sampleRate).rounded())
                     let tileSeed = settings.seed ^ UInt64(bitPattern: bandTile) &* 0x9e3779b97f4a7c15 ^ UInt64(index + 1) &* 0x517cc1b727220a95
-                    envNoisePerRX.append(RadioEnvironmentNoise.generate(count: rfCount, startSample: rfStart, seed: tileSeed))
+                    envNoisePerWindow.append(RadioEnvironmentNoise.generate(count: rfCount, startSample: rfStart, seed: tileSeed))
                 }
             }
         }
@@ -1405,11 +2113,14 @@ public struct RadioSceneEngine: Sendable {
             let state = try receivers[rx.id] ?? SceneRXState(rx, seed: settings.seed ^ UInt64(index + 1) &* 0x5258_9e37, rfStart: rfStart)
             return SceneRXWork(rx: rx, state: state)
         }
-        let noise = envNoisePerRX
+        let sourcesSnapshot = rfSources
+        let noise = envNoisePerWindow
         let spectrumAnalyzer = analyzer
+        let externalMap = externalReceiverIQ
         let receive: @Sendable (Int) -> Void = { index in
-            rxWork[index].run(transmissions: transmissions, txIDs: txIDs, settings: settings, noise: noise[index],
-                              count: rfCount, measure: measure, analyzer: spectrumAnalyzer)
+            let rxID = rxWork[index].rx.id
+            rxWork[index].run(sources: sourcesSnapshot, sourceIDs: sourceIDs, settings: settings, noise: noise[index],
+                              externalIQ: externalMap[rxID], count: rfCount, measure: measure, analyzer: spectrumAnalyzer)
         }
         if rxWork.count > 1 {
             DispatchQueue.concurrentPerform(iterations: rxWork.count, execute: receive)
@@ -1422,9 +2133,37 @@ public struct RadioSceneEngine: Sendable {
             guard let reception = work.result else { preconditionFailure("Receiver worker did not finish") }
             receptions[work.rx.id] = try reception.get()
         }
+
+        // 4. Optional receiver-independent free panorama probe.
+        var freePanorama: TVSpectrum?
+        if probeEnabled {
+            var pState = probeState ?? SceneProbeState(rfStart: rfStart, seed: settings.seed ^ 0x5052_4f42_9e37)
+            let pNoise = envNoisePerWindow[settings.receivers.count]
+            freePanorama = pState.process(
+                sources: sourcesSnapshot,
+                sourceIDs: sourceIDs,
+                envNoiseI: pNoise.0,
+                envNoiseQ: pNoise.1,
+                probe: settings.panoramaProbe,
+                settings: settings,
+                count: rfCount,
+                measure: measure,
+                analyzer: analyzer
+            )
+            probeState = pState
+        } else {
+            probeState = nil
+        }
+
         transmitters = Dictionary(uniqueKeysWithValues: works.map { ($0.id, $0.state) })
+        interfererStates = nextInterfererStates
         receivers = Dictionary(uniqueKeysWithValues: rxWork.map { ($0.rx.id, $0.state) })
-        let result = RadioSceneFrame(firstAudioSample: audioCursor, transmitSpectra: spectra, receptions: receptions)
+        let result = RadioSceneFrame(
+            firstAudioSample: audioCursor,
+            transmitSpectra: spectra,
+            receptions: receptions,
+            freePanorama: freePanorama
+        )
         audioCursor += Int64(count)
         return result
     }

@@ -26,6 +26,8 @@ struct RadioScenePropagationView: View {
     private enum DragTarget: Equatable {
         case tx(UUID)
         case rx(UUID)
+        case interferer(UUID)
+        case probe
         case ridge
     }
 
@@ -68,9 +70,17 @@ struct RadioScenePropagationView: View {
             maxCoord = max(maxCoord, abs(tx.positionKm))
             if prop.dimension == .twoD { maxCoord = max(maxCoord, abs(tx.positionYKm)) }
         }
+        for jam in model.settings.interferers where jam.enabled {
+            maxCoord = max(maxCoord, abs(jam.positionKm))
+            if prop.dimension == .twoD { maxCoord = max(maxCoord, abs(jam.positionYKm)) }
+        }
         for rx in model.settings.receivers {
             maxCoord = max(maxCoord, abs(rx.positionKm))
             if prop.dimension == .twoD { maxCoord = max(maxCoord, abs(rx.positionYKm)) }
+        }
+        if model.settings.panoramaProbe.enabled {
+            maxCoord = max(maxCoord, abs(model.settings.panoramaProbe.positionKm))
+            if prop.dimension == .twoD { maxCoord = max(maxCoord, abs(model.settings.panoramaProbe.positionYKm)) }
         }
         if prop.ridgeEnabled {
             maxCoord = max(maxCoord, abs(prop.ridgePositionXKm) + prop.ridgeRadiusKm * 0.5)
@@ -93,7 +103,9 @@ struct RadioScenePropagationView: View {
             return max(260, maxTX + 60, maxRidge)
         }
         let onAirHeights = model.settings.transmitters.filter { model.isEffectivelyOnAir($0) }.map(\.heightM)
+            + model.settings.interferers.filter(\.enabled).map(\.heightM)
         let rxHeights = model.settings.receivers.map(\.heightM)
+            + (model.settings.panoramaProbe.enabled ? [model.settings.panoramaProbe.heightM] : [])
         var peak = max(onAirHeights.max() ?? 40, rxHeights.max() ?? 15)
         if let rx = activeRX, let tx = primaryTX {
             let distM = max(50, abs(rx.positionKm - tx.positionKm) * 1000)
@@ -110,12 +122,13 @@ struct RadioScenePropagationView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             // Header bar with dark instrument tabs
-            HStack(spacing: 5) {
-                Text(L("PROPAGATION"))
+            let compact = model.settings.receivers.count == 4
+            HStack(spacing: compact ? 3 : 5) {
+                Text(compact ? L("PROP") : L("PROPAGATION"))
                     .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(TVPropagationPalette.ink)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.74)
+                    .minimumScaleFactor(0.65)
                 Spacer(minLength: 2)
                 RadioDarkTabStrip(
                     options: [true, false],
@@ -123,7 +136,7 @@ struct RadioScenePropagationView: View {
                     label: { $0 ? L("Auto") : "±10k" },
                     height: 19
                 )
-                .frame(width: 72)
+                .frame(width: compact ? 62 : 72)
                 .help(L("Toggle between Auto-Fit zoom and full ±10 km span"))
 
                 RadioDarkTabStrip(
@@ -135,7 +148,7 @@ struct RadioScenePropagationView: View {
                     label: { $0.rawValue },
                     height: 19
                 )
-                .frame(width: 58)
+                .frame(width: compact ? 50 : 58)
 
                 Button {
                     onOpenWeatherInspector?()
@@ -143,7 +156,7 @@ struct RadioScenePropagationView: View {
                     Image(systemName: weatherSymbol)
                         .font(.system(size: 10))
                         .foregroundStyle(prop.weather.enabled ? accent : TVPropagationPalette.muted)
-                        .frame(width: 20, height: 19)
+                        .frame(width: compact ? 18 : 20, height: 19)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -159,7 +172,7 @@ struct RadioScenePropagationView: View {
                     Image(systemName: "arrow.counterclockwise")
                         .font(.system(size: 9.5))
                         .foregroundStyle(TVPropagationPalette.muted)
-                        .frame(width: 18, height: 19)
+                        .frame(width: compact ? 16 : 18, height: 19)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -186,7 +199,8 @@ struct RadioScenePropagationView: View {
                                 switch target {
                                 case .tx(let id): if hover.stationID != id { hover.stationID = id }
                                 case .rx(let id): if hover.stationID != id { hover.stationID = id }
-                                case .ridge: if hover.stationID != nil { hover.stationID = nil }
+                                case .interferer(let id): if hover.stationID != id { hover.stationID = id }
+                                case .probe, .ridge: if hover.stationID != nil { hover.stationID = nil }
                                 }
                             } else if hover.stationID != nil {
                                 hover.stationID = nil
@@ -202,6 +216,7 @@ struct RadioScenePropagationView: View {
                                 let wasClick = hypot(value.translation.width, value.translation.height) < 2.5
                                 if wasClick, case .rx(let rxID) = dragging {
                                     model.environmentRX = rxID
+                                    model.setEnvironmentFreeMode(false)
                                 }
                                 dragging = nil
                                 frozenHalfSpanKm = nil
@@ -375,6 +390,19 @@ struct RadioScenePropagationView: View {
                 return String(format: "R%d · (%.1f, %.1f) km · %.0f m", idx + 1, rx.positionKm, rx.positionYKm, rx.heightM)
             }
             return String(format: "R%d · %.1f km · %.0f m", idx + 1, rx.positionKm, rx.heightM)
+        case .interferer(let id):
+            guard let idx = model.settings.interferers.firstIndex(where: { $0.id == id }) else { return nil }
+            let jam = model.settings.interferers[idx]
+            if prop.dimension == .twoD {
+                return String(format: "J%d · (%.1f, %.1f) km · %.0f m", idx + 1, jam.positionKm, jam.positionYKm, jam.heightM)
+            }
+            return String(format: "J%d · %.1f km · %.0f m", idx + 1, jam.positionKm, jam.heightM)
+        case .probe:
+            let p = model.settings.panoramaProbe
+            if prop.dimension == .twoD {
+                return String(format: "PROBE · (%.1f, %.1f) km · %.0f m", p.positionKm, p.positionYKm, p.heightM)
+            }
+            return String(format: "PROBE · %.1f km · %.0f m", p.positionKm, p.heightM)
         case .ridge:
             if prop.dimension == .twoD {
                 return String(format: "%@ · (%.1f, %.1f) km · %.0f m", L("Ridge"), prop.ridgePositionXKm, prop.ridgePositionYKm, prop.ridgeHeightM)
@@ -623,11 +651,41 @@ struct RadioScenePropagationView: View {
             }
         }
 
+        // RF Interferer towers (J1–J8)
+        for (index, jam) in model.settings.interferers.enumerated() {
+            let base = point1D(xKm: jam.positionKm, heightM: 0, size: size)
+            let top = point1D(xKm: jam.positionKm, heightM: jam.heightM, size: size)
+            let col = interfererColor(index)
+            let isHovered = jam.id == hover.stationID
+            if jam.enabled, let rx = activeRX {
+                let rxTop = point1D(xKm: rx.positionKm, heightM: rx.heightM, size: size)
+                var jRay = Path()
+                jRay.move(to: top); jRay.addLine(to: rxTop)
+                context.stroke(jRay, with: .color(col.opacity(isHovered ? 0.9 : 0.45)),
+                               style: StrokeStyle(lineWidth: isHovered ? 1.8 : 1.0, dash: [3, 2]))
+            }
+            var mast = Path()
+            mast.move(to: base); mast.addLine(to: top)
+            context.stroke(mast, with: .color(col.opacity(jam.enabled || isHovered ? 0.9 : 0.25)),
+                           style: StrokeStyle(lineWidth: isHovered ? 1.8 : 1.2, dash: jam.enabled ? [] : [2, 2]))
+            let r: CGFloat = isHovered ? 4.5 : 3.5
+            var diamond = Path()
+            diamond.move(to: CGPoint(x: top.x, y: top.y - r))
+            diamond.addLine(to: CGPoint(x: top.x + r, y: top.y))
+            diamond.addLine(to: CGPoint(x: top.x, y: top.y + r))
+            diamond.addLine(to: CGPoint(x: top.x - r, y: top.y))
+            diamond.closeSubpath()
+            context.fill(diamond, with: .color(col.opacity(jam.enabled || isHovered ? 1 : 0.3)))
+            if jam.enabled || isHovered {
+                badges.append(MapBadge(anchor: top, text: "J\(index + 1)", color: col, highlighted: isHovered, above: true))
+            }
+        }
+
         // RX antenna masts
         for (index, rx) in model.settings.receivers.enumerated() {
             let base = point1D(xKm: rx.positionKm, heightM: 0, size: size)
             let top = point1D(xKm: rx.positionKm, heightM: rx.heightM, size: size)
-            let isSelected = rx.id == activeRX?.id
+            let isSelected = !model.environmentFreeMode && rx.id == activeRX?.id
             let isHovered = rx.id == hover.stationID
             let ink = isSelected || isHovered ? TVPropagationPalette.ink : TVPropagationPalette.muted
             var mast = Path()
@@ -638,6 +696,23 @@ struct RadioScenePropagationView: View {
             mast.move(to: CGPoint(x: top.x + 3, y: top.y - 2)); mast.addLine(to: CGPoint(x: top.x + 3, y: top.y + 2))
             context.stroke(mast, with: .color(ink), lineWidth: isSelected || isHovered ? 1.6 : 1)
             badges.append(MapBadge(anchor: top, text: "R\(index + 1)", color: isSelected ? accent : TVPropagationPalette.ink, highlighted: isHovered || isSelected, above: true))
+        }
+
+        // Independent FREE panorama probe
+        if model.settings.panoramaProbe.enabled {
+            let p = model.settings.panoramaProbe
+            let base = point1D(xKm: p.positionKm, heightM: 0, size: size)
+            let top = point1D(xKm: p.positionKm, heightM: p.heightM, size: size)
+            var mast = Path()
+            mast.move(to: base); mast.addLine(to: top)
+            context.stroke(mast, with: .color(Color.cyan.opacity(0.85)), style: StrokeStyle(lineWidth: 1.3, dash: [3, 2]))
+            let ring = CGRect(x: top.x - 4.5, y: top.y - 4.5, width: 9, height: 9)
+            context.stroke(Path(ellipseIn: ring), with: .color(.cyan), lineWidth: 1.3)
+            var cross = Path()
+            cross.move(to: CGPoint(x: top.x - 7, y: top.y)); cross.addLine(to: CGPoint(x: top.x + 7, y: top.y))
+            cross.move(to: CGPoint(x: top.x, y: top.y - 7)); cross.addLine(to: CGPoint(x: top.x, y: top.y + 7))
+            context.stroke(cross, with: .color(.cyan.opacity(0.8)), lineWidth: 0.8)
+            badges.append(MapBadge(anchor: top, text: "P", color: .cyan, highlighted: true, above: true))
         }
 
         drawBadges(badges, into: &context, size: size, minY: topY)
@@ -757,9 +832,32 @@ struct RadioScenePropagationView: View {
             }
         }
 
+        for (index, jam) in model.settings.interferers.enumerated() {
+            let pt = point2D(xKm: jam.positionKm, yKm: jam.positionYKm, size: size)
+            let col = interfererColor(index)
+            let isHovered = jam.id == hover.stationID
+            if jam.enabled, let rx = activeRX {
+                let rxPt = point2D(xKm: rx.positionKm, yKm: rx.positionYKm, size: size)
+                var link = Path(); link.move(to: pt); link.addLine(to: rxPt)
+                context.stroke(link, with: .color(col.opacity(isHovered ? 0.9 : 0.45)),
+                               style: StrokeStyle(lineWidth: isHovered ? 1.8 : 1.0, dash: [3, 2]))
+            }
+            let r: CGFloat = isHovered ? 6 : (jam.enabled ? 5 : 3)
+            var tri = Path()
+            tri.move(to: CGPoint(x: pt.x, y: pt.y - r))
+            tri.addLine(to: CGPoint(x: pt.x + r, y: pt.y + r * 0.85))
+            tri.addLine(to: CGPoint(x: pt.x - r, y: pt.y + r * 0.85))
+            tri.closeSubpath()
+            context.fill(tri, with: .color(jam.enabled || isHovered ? col : col.opacity(0.25)))
+            if jam.enabled || isHovered {
+                context.stroke(tri, with: .color(.black), lineWidth: 0.9)
+                badges.append(MapBadge(anchor: pt, text: "J\(index + 1)", color: col, highlighted: isHovered, above: true))
+            }
+        }
+
         for (index, rx) in model.settings.receivers.enumerated() {
             let pt = point2D(xKm: rx.positionKm, yKm: rx.positionYKm, size: size)
-            let isSelected = rx.id == activeRX?.id
+            let isSelected = !model.environmentFreeMode && rx.id == activeRX?.id
             let isHovered = rx.id == hover.stationID
             var diamond = Path()
             let r: CGFloat = isSelected || isHovered ? 6 : 5
@@ -771,6 +869,18 @@ struct RadioScenePropagationView: View {
             context.fill(diamond, with: .color(isSelected ? accent : TVPropagationPalette.ink.opacity(0.65)))
             context.stroke(diamond, with: .color(.black), lineWidth: 1)
             badges.append(MapBadge(anchor: pt, text: "R\(index + 1)", color: isSelected ? accent : TVPropagationPalette.ink, highlighted: isHovered || isSelected, above: false))
+        }
+
+        if model.settings.panoramaProbe.enabled {
+            let p = model.settings.panoramaProbe
+            let pt = point2D(xKm: p.positionKm, yKm: p.positionYKm, size: size)
+            let ring = CGRect(x: pt.x - 5, y: pt.y - 5, width: 10, height: 10)
+            context.stroke(Path(ellipseIn: ring), with: .color(.cyan), lineWidth: 1.4)
+            var cross = Path()
+            cross.move(to: CGPoint(x: pt.x - 8, y: pt.y)); cross.addLine(to: CGPoint(x: pt.x + 8, y: pt.y))
+            cross.move(to: CGPoint(x: pt.x, y: pt.y - 8)); cross.addLine(to: CGPoint(x: pt.x, y: pt.y + 8))
+            context.stroke(cross, with: .color(.cyan.opacity(0.85)), lineWidth: 0.9)
+            badges.append(MapBadge(anchor: pt, text: "P", color: .cyan, highlighted: true, above: false))
         }
 
         drawBadges(badges, into: &context, size: size, minY: originY)
@@ -792,6 +902,8 @@ struct RadioScenePropagationView: View {
             switch target {
             case .tx(let id): model.editTX(id) { $0.positionKm = x; $0.positionYKm = y }
             case .rx(let id): model.editRX(id) { $0.positionKm = x; $0.positionYKm = y }
+            case .interferer(let id): model.editInterferer(id) { $0.positionKm = x; $0.positionYKm = y }
+            case .probe: model.editPanoramaProbe { $0.positionKm = x; $0.positionYKm = y }
             case .ridge: model.edit { $0.propagation.ridgePositionXKm = x; $0.propagation.ridgePositionYKm = y }
             }
         } else {
@@ -806,6 +918,16 @@ struct RadioScenePropagationView: View {
                 model.editRX(id) {
                     $0.positionKm = x
                     $0.heightM = min(150, max(2, h.rounded()))
+                }
+            case .interferer(let id):
+                model.editInterferer(id) {
+                    $0.positionKm = x
+                    $0.heightM = min(300, max(2, h.rounded()))
+                }
+            case .probe:
+                model.editPanoramaProbe {
+                    $0.positionKm = x
+                    $0.heightM = min(300, max(2, h.rounded()))
                 }
             case .ridge:
                 model.edit {
@@ -823,11 +945,24 @@ struct RadioScenePropagationView: View {
             let dist = hypot(location.x - pt.x, location.y - pt.y)
             if dist <= threshold, best == nil || dist < best!.1 { best = (target, dist) }
         }
+        if model.settings.panoramaProbe.enabled {
+            let p = model.settings.panoramaProbe
+            let pt = prop.dimension == .twoD
+                ? point2D(xKm: p.positionKm, yKm: p.positionYKm, size: size)
+                : point1D(xKm: p.positionKm, heightM: p.heightM, size: size)
+            consider(.probe, pt)
+        }
         for rx in model.settings.receivers {
             let pt = prop.dimension == .twoD
                 ? point2D(xKm: rx.positionKm, yKm: rx.positionYKm, size: size)
                 : point1D(xKm: rx.positionKm, heightM: rx.heightM, size: size)
             consider(.rx(rx.id), pt)
+        }
+        for jam in model.settings.interferers where jam.enabled {
+            let pt = prop.dimension == .twoD
+                ? point2D(xKm: jam.positionKm, yKm: jam.positionYKm, size: size)
+                : point1D(xKm: jam.positionKm, heightM: jam.heightM, size: size)
+            consider(.interferer(jam.id), pt)
         }
         for tx in model.settings.transmitters where model.isEffectivelyOnAir(tx) {
             let pt = prop.dimension == .twoD
@@ -842,6 +977,12 @@ struct RadioScenePropagationView: View {
             consider(.ridge, pt)
         }
         if best == nil {
+            for jam in model.settings.interferers where !jam.enabled {
+                let pt = prop.dimension == .twoD
+                    ? point2D(xKm: jam.positionKm, yKm: jam.positionYKm, size: size)
+                    : point1D(xKm: jam.positionKm, heightM: jam.heightM, size: size)
+                consider(.interferer(jam.id), pt)
+            }
             for tx in model.settings.transmitters where !model.isEffectivelyOnAir(tx) {
                 let pt = prop.dimension == .twoD
                     ? point2D(xKm: tx.positionKm, yKm: tx.positionYKm, size: size)

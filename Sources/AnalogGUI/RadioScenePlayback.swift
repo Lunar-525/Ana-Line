@@ -57,19 +57,35 @@ final class RadioSceneProcessor: @unchecked Sendable {
         queue = DispatchQueue(label: "com.analine.radio.dsp",qos: .userInteractive)
         engine = RadioSceneEngine(audioCursor: startSample)
     }
-    func process(settings: RadioSceneSettings,clips: [UUID:RadioSceneClip]) async throws -> (frame: RadioSceneFrame, seconds: Double) {
+    func process(settings: RadioSceneSettings, clips: [UUID:RadioSceneClip],
+                 externalEnvironmentIQ: RadioExternalIQChunk? = nil,
+                 externalReceiverIQ: [UUID: RadioExternalIQChunk] = [:]) async throws -> (frame: RadioSceneFrame, seconds: Double) {
         try await withCheckedThrowingContinuation { continuation in
-            process(settings: settings,clips: clips) { outcome in
+            process(settings: settings, clips: clips,
+                    externalEnvironmentIQ: externalEnvironmentIQ,
+                    externalReceiverIQ: externalReceiverIQ) { outcome in
                 continuation.resume(with: outcome)
             }
         }
     }
-    func process(settings: RadioSceneSettings,clips: [UUID:RadioSceneClip],
+    func process(settings: RadioSceneSettings, clips: [UUID:RadioSceneClip],
+                 externalEnvironmentIQ: RadioExternalIQChunk? = nil,
+                 externalReceiverIQ: [UUID: RadioExternalIQChunk] = [:],
                  completion: @escaping @Sendable (Result<(frame: RadioSceneFrame, seconds: Double),Error>) -> Void) {
             queue.async {
                 do {
                     let start = ContinuousClock.now
                     let cursor = self.engine.audioCursor, count = 1024
+                    if let externalEnvironmentIQ {
+                        let frame = try self.engine.process(
+                            [:], rightInputs: [:], count: count, settings: settings,
+                            externalEnvironmentIQ: externalEnvironmentIQ,
+                            measure: true
+                        )
+                        let d = start.duration(to: .now).components
+                        completion(.success((frame, Double(d.seconds) + Double(d.attoseconds) / 1e18)))
+                        return
+                    }
                     let ids = Set(settings.transmitters.map(\.id))
                     self.morse = self.morse.filter { ids.contains($0.key) }
                     self.rtty = self.rtty.filter { ids.contains($0.key) }
@@ -146,7 +162,7 @@ final class RadioSceneProcessor: @unchecked Sendable {
                             inputs[tx.id] = (0..<count).map { Float(0.18*sin(2 * Double.pi*tx.toneHz*Double(cursor+Int64($0))/48_000)) }
                         }
                     }
-                    let frame = try self.engine.process(inputs, rightInputs: rightInputs, count: count, settings: settings, measure: cursor/1024 % 4 == 0)
+                    let frame = try self.engine.process(inputs, rightInputs: rightInputs, count: count, settings: settings, externalReceiverIQ: externalReceiverIQ, measure: cursor/1024 % 2 == 0)
                     let d = start.duration(to: .now).components
                     completion(.success((frame,Double(d.seconds)+Double(d.attoseconds)/1e18)))
                 } catch { completion(.failure(error)) }
@@ -231,11 +247,18 @@ final class RadioSceneTXDisplay: ObservableObject, @unchecked Sendable {
     var spectrum: TVSpectrum? { lock.lock(); defer { lock.unlock() }; return _spectrum }
     var profile: [Float] { lock.lock(); defer { lock.unlock() }; return _profile }
     static let profileRows = 160
+    private var _dirty = false
     func apply(_ spectrum: TVSpectrum?) {
         let profile = Self.profile(spectrum)
-        lock.lock(); _spectrum = spectrum; _profile = profile; lock.unlock()
+        lock.lock(); _spectrum = spectrum; _profile = profile; _dirty = true; lock.unlock()
     }
-    func publish() { objectWillChange.send() }
+    func publish() {
+        lock.lock()
+        let shouldSend = _dirty
+        _dirty = false
+        lock.unlock()
+        if shouldSend { objectWillChange.send() }
+    }
     static func profile(_ spectrum: TVSpectrum?,rows: Int = profileRows) -> [Float] {
         guard let spectrum, !spectrum.powerDB.isEmpty else { return [] }
         return (0..<rows).map { row in
@@ -247,10 +270,30 @@ final class RadioSceneTXDisplay: ObservableObject, @unchecked Sendable {
 }
 
 final class RadioSceneRXDisplay: ObservableObject, @unchecked Sendable {
-    let history = TVSpectrumHistory(width: 1024)
-    let zoomHistory = TVSpectrumHistory(width: 1024)
-    let environmentHistory = TVSpectrumHistory(width: 1024)
+    let history: TVSpectrumHistory
+    let zoomHistory: TVSpectrumHistory
+    let environmentHistory: TVSpectrumHistory
     private let lock = NSLock()
+    private var _dirty = false
+
+    init(rowsPerSecond: Double = RadioWaterfallSpeedState.defaultRowsPerSecond) {
+        let h = RadioWaterfallSpeedState.waterfallHeight
+        self.history = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true)
+        self.zoomHistory = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true)
+        self.environmentHistory = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true)
+    }
+
+    func setWaterfallRowsPerSecond(_ rate: Double) {
+        history.rowsPerSecond = rate
+        zoomHistory.rowsPerSecond = rate
+        environmentHistory.rowsPerSecond = rate
+    }
+
+    @MainActor func reproject(centerHz: Double) {
+        history.reproject(centerHz: centerHz)
+        zoomHistory.reproject(centerHz: centerHz)
+        environmentHistory.reproject(centerHz: centerHz)
+    }
     private var _overloaded = false
     private var _levelDB: Float = -100
     private var _scope: [Float] = []
@@ -449,14 +492,22 @@ final class RadioSceneRXDisplay: ObservableObject, @unchecked Sendable {
         _ft8Decode = reception.ft8Decode
         _c4fmDecode = reception.c4fmDecode
         _nbfmDecode = reception.nbfmDecode
+        _dirty = true
         lock.unlock()
         history.render(reception.spectrum,time: time)
         zoomHistory.render(reception.zoomSpectrum ?? reception.spectrum, time: time)
         environmentHistory.render(reception.environment,time: time)
     }
-    func publish() {
-        objectWillChange.send()
-        history.publish(); zoomHistory.publish(); environmentHistory.publish()
+    @MainActor func publish() {
+        let shouldSend: Bool = lock.withLock {
+            guard _dirty else { return false }
+            _dirty = false
+            return true
+        }
+        if shouldSend { objectWillChange.send() }
+        history.publishIfDirty()
+        zoomHistory.publishIfDirty()
+        environmentHistory.publishIfDirty()
     }
     func clear() {
         lock.lock()
@@ -510,6 +561,58 @@ final class RadioSceneRXDisplay: ObservableObject, @unchecked Sendable {
     }
 }
 
+final class RadioSceneFreePanoramaDisplay: ObservableObject, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pendingSpectrum: TVSpectrum?
+    private var pendingTime: Double = 0
+    private var hasPending = false
+    let history: TVSpectrumHistory
+
+    init(rowsPerSecond: Double = RadioWaterfallSpeedState.defaultRowsPerSecond) {
+        self.history = TVSpectrumHistory(
+            width: 1024,
+            height: RadioWaterfallSpeedState.waterfallHeight,
+            rowsPerSecond: rowsPerSecond,
+            preserveOnRetune: true,
+            fillScrollGaps: true
+        )
+    }
+
+    func setWaterfallRowsPerSecond(_ rate: Double) {
+        history.rowsPerSecond = rate
+    }
+
+    func apply(_ spectrum: TVSpectrum, time: Double) {
+        lock.lock()
+        pendingSpectrum = spectrum
+        pendingTime = time
+        hasPending = true
+        lock.unlock()
+    }
+
+    @MainActor func publish() {
+        lock.lock()
+        guard hasPending, let spec = pendingSpectrum else {
+            lock.unlock()
+            return
+        }
+        let time = pendingTime
+        hasPending = false
+        lock.unlock()
+        history.update(spec, time: time)
+        objectWillChange.send()
+    }
+
+    @MainActor func clear() {
+        lock.lock()
+        pendingSpectrum = nil
+        hasPending = false
+        lock.unlock()
+        history.reset()
+        objectWillChange.send()
+    }
+}
+
 final class RadioSceneStateBox: @unchecked Sendable {
     private let lock = NSLock()
     private var _settings: RadioSceneSettings
@@ -518,11 +621,24 @@ final class RadioSceneStateBox: @unchecked Sendable {
     private var _recorder: RadioSceneWAVRecorder?
     private var _txDisplays: [UUID:RadioSceneTXDisplay] = [:]
     private var _rxDisplays: [UUID:RadioSceneRXDisplay] = [:]
+    private var _waterfallRowsPerSecond: Double
+    let freePanoramaDisplay: RadioSceneFreePanoramaDisplay
     let firstSample: Int64
     init(settings: RadioSceneSettings, monitor: RadioSceneMonitor, clips: [UUID:RadioSceneClip],
-         recorder: RadioSceneWAVRecorder? = nil, firstSample: Int64) {
+         recorder: RadioSceneWAVRecorder? = nil, firstSample: Int64,
+         waterfallRowsPerSecond: Double = RadioWaterfallSpeedState.defaultRowsPerSecond) {
         _settings = settings; _monitor = monitor; _clips = clips
         _recorder = recorder; self.firstSample = firstSample
+        _waterfallRowsPerSecond = waterfallRowsPerSecond
+        self.freePanoramaDisplay = RadioSceneFreePanoramaDisplay(rowsPerSecond: waterfallRowsPerSecond)
+    }
+    func setWaterfallRowsPerSecond(_ rate: Double) {
+        lock.lock()
+        _waterfallRowsPerSecond = rate
+        let rxs = Array(_rxDisplays.values)
+        lock.unlock()
+        for rx in rxs { rx.setWaterfallRowsPerSecond(rate) }
+        freePanoramaDisplay.setWaterfallRowsPerSecond(rate)
     }
     func snapshot() -> (RadioSceneSettings, RadioSceneMonitor, [UUID:RadioSceneClip], RadioSceneWAVRecorder?) {
         lock.lock(); defer { lock.unlock() }
@@ -550,21 +666,27 @@ final class RadioSceneStateBox: @unchecked Sendable {
     func rxDisplay(_ id: UUID) -> RadioSceneRXDisplay {
         lock.lock(); defer { lock.unlock() }
         if let existing = _rxDisplays[id] { return existing }
-        let next = RadioSceneRXDisplay(); _rxDisplays[id] = next; return next
+        let next = RadioSceneRXDisplay(rowsPerSecond: _waterfallRowsPerSecond)
+        _rxDisplays[id] = next
+        return next
     }
     func removeRX(_ id: UUID) { lock.lock(); _rxDisplays[id] = nil; lock.unlock() }
-    func clearDisplays() { lock.lock(); _txDisplays = [:]; _rxDisplays = [:]; lock.unlock() }
+    func clearDisplays() {
+        lock.lock(); _txDisplays = [:]; _rxDisplays = [:]; lock.unlock()
+        Task { @MainActor [freePanoramaDisplay] in freePanoramaDisplay.clear() }
+    }
     var rxDisplayValues: [RadioSceneRXDisplay] {
         lock.lock(); defer { lock.unlock() }
         return Array(_rxDisplays.values)
     }
     var txDisplayCount: Int { lock.lock(); defer { lock.unlock() }; return _txDisplays.count }
-    func publishDisplays() {
+    @MainActor func publishDisplays() {
         lock.lock()
         let tx = Array(_txDisplays.values), rx = Array(_rxDisplays.values)
         lock.unlock()
         for display in tx { display.publish() }
         for display in rx { display.publish() }
+        freePanoramaDisplay.publish()
     }
 }
 
@@ -586,8 +708,10 @@ final class RadioSceneProducer: @unchecked Sendable {
     var blocksProduced: Int { lock.lock(); defer { lock.unlock() }; return _blocks }
     var displayCount: Int { state.txDisplayCount }
     let state: RadioSceneStateBox
-    init(state: RadioSceneStateBox, processor: RadioSceneProcessor, audio: RadioSceneAudioOutput) {
+    let webSDR: RadioWebSDRManager?
+    init(state: RadioSceneStateBox, processor: RadioSceneProcessor, audio: RadioSceneAudioOutput, webSDR: RadioWebSDRManager? = nil) {
         self.state = state
+        self.webSDR = webSDR
         self.processor = processor; self.audio = audio; self.firstSample = state.firstSample
     }
     func start() {
@@ -603,7 +727,9 @@ final class RadioSceneProducer: @unchecked Sendable {
         }
         let started = ContinuousClock.now
         let (settings, monitor, clips, recorder) = state.snapshot()
-        processor.process(settings: settings, clips: clips) { [weak self] outcome in
+        let fallbackCenterHz = settings.receivers.first?.tuningHz ?? settings.panoramaProbe.centerHz
+        let envIQ = webSDR?.pullEnvironmentIQ(rfCount: 1024 * 16, fallbackCenterHz: fallbackCenterHz)
+        processor.process(settings: settings, clips: clips, externalEnvironmentIQ: envIQ) { [weak self] outcome in
             guard let self else { return }
             let result: (frame: RadioSceneFrame, seconds: Double)
             do { result = try outcome.get() } catch {
@@ -622,6 +748,9 @@ final class RadioSceneProducer: @unchecked Sendable {
                 }
                 for (receiver,reception) in frame.receptions where settings.receivers.contains(where: { $0.id == receiver }) {
                     state.rxDisplay(receiver).apply(reception,time: time)
+                }
+                if let freeSpec = frame.freePanorama {
+                    state.freePanoramaDisplay.apply(freeSpec, time: time)
                 }
                 let d = started.duration(to: .now).components
                 let elapsed = Double(d.seconds)+Double(d.attoseconds)/1e18
@@ -704,15 +833,300 @@ enum RadioSceneMonitor: Codable, Equatable, Sendable {
     }
 }
 
+enum RadioEnvironmentMode: String, CaseIterable, Equatable, Sendable {
+    case local
+    case webSDR
+}
+
+@MainActor
+final class RadioSessionBadgeState: ObservableObject {
+    @Published var dirty = false
+}
+
+/// Isolated, UserDefaults-backed vertical waterfall speed (time-axis zoom) state
+/// shared across all RX waterfalls, Local/Free Panorama, and WebSDR `/W/F` wideband.
+@MainActor
+final class RadioWaterfallSpeedState: ObservableObject {
+    nonisolated static let waterfallHeight: Int = 120
+    nonisolated static let defaultRowsPerSecond: Double = 12.0 // 120 rows / 12 rps = 10.0 s default
+    nonisolated static let minMultiplier: Double = 0.25
+    /// Up to 25× (300 rows/s = 0.40 s window), providing >5× redundancy over the 46.875 Hz engine block rate.
+    nonisolated static let maxMultiplier: Double = 25.0
+    nonisolated static let presets: [Double] = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 25.0]
+    private static let defaultsKey = "radioWaterfallSpeedMultiplier"
+
+    @Published var speedMultiplier: Double {
+        didSet {
+            let clamped = Self.clamp(speedMultiplier)
+            if abs(clamped - speedMultiplier) > 1e-6 {
+                speedMultiplier = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.defaultsKey)
+        }
+    }
+
+    init() {
+        let saved = UserDefaults.standard.double(forKey: Self.defaultsKey)
+        self.speedMultiplier = saved > 0 ? Self.clamp(saved) : 1.0
+    }
+
+    static func clamp(_ value: Double) -> Double {
+        guard value.isFinite else { return 1.0 }
+        return min(maxMultiplier, max(minMultiplier, value))
+    }
+
+    var rowsPerSecond: Double { Self.defaultRowsPerSecond * speedMultiplier }
+    var visibleSeconds: Double { Double(Self.waterfallHeight) / max(1.0, rowsPerSecond) }
+
+    var kiwiWaterfallSpeed: Int {
+        if speedMultiplier < 0.4 { return 2 }
+        if speedMultiplier < 0.85 { return 3 }
+        return 4 // KiwiSDR fast waterfall (~23 fps)
+    }
+
+    var badgeText: String {
+        if abs(speedMultiplier - speedMultiplier.rounded()) < 0.05 {
+            return String(format: "%.0f×", speedMultiplier)
+        }
+        return String(format: "%.2g×", speedMultiplier)
+    }
+
+    var timeSpanBadge: String {
+        Self.formatTimeSpan(visibleSeconds)
+    }
+
+    static func formatTimeSpan(_ seconds: Double) -> String {
+        if seconds >= 9.95 { return String(format: "−%.0f s", seconds) }
+        if seconds >= 1.0 { return String(format: "−%.1f s", seconds) }
+        return String(format: "−%.0f ms", seconds * 1_000.0)
+    }
+}
+
 @MainActor
 final class RadioSceneModel: ObservableObject {
     private(set) var settings = RadioSceneSettings.defaultScene() { didSet { pushParameters() } }
     @Published private(set) var structureVersion = 0
+    @Published private(set) var environmentMode: RadioEnvironmentMode = .local
     let mapSignal = RadioSceneStationSignal()
     /// Dedicated signal for waterfall carrier & IF passband overlays so markers
     /// update immediately even while the scene is paused, without rebuilding cards.
     let markerSignal = RadioSceneStationSignal()
     let hover = RadioHoverState()
+    let sessionState = RadioSessionBadgeState()
+    let undoState = RadioSceneUndoState()
+    let waterfallSpeed = RadioWaterfallSpeedState()
+    let webSDR = RadioWebSDRManager()
+    lazy var localWidebandHistory = TVSpectrumHistory(
+        width: 1024,
+        height: RadioWaterfallSpeedState.waterfallHeight,
+        rowsPerSecond: waterfallSpeed.rowsPerSecond,
+        preserveOnRetune: true,
+        fillScrollGaps: true
+    )
+    private var localWidebandActive = false
+    private var localWidebandCenterHz: Double = RadioSceneSettings.defaultFrequencyHz
+    private var localWidebandSpanHz: Double = RadioLocalWidebandViewport.iqSpanHz
+    private var undoStack = RadioSceneUndoStack()
+    private var undoBatchDepth = 0
+
+    func setWaterfallSpeed(_ multiplier: Double) {
+        let clamped = RadioWaterfallSpeedState.clamp(multiplier)
+        waterfallSpeed.speedMultiplier = clamped
+        let rps = waterfallSpeed.rowsPerSecond
+        state?.setWaterfallRowsPerSecond(rps)
+        cachedBox.setWaterfallRowsPerSecond(rps)
+        localWidebandHistory.rowsPerSecond = rps
+        webSDR.setWidebandWaterfallSpeed(rowsPerSecond: rps, kiwiSpeed: waterfallSpeed.kiwiWaterfallSpeed)
+    }
+
+    func setLocalWidebandWindow(active: Bool, centerHz: Double, spanHz: Double) {
+        let clampedSpan = RadioLocalWidebandViewport.clampSpan(spanHz)
+        let clampedCenter = RadioLocalWidebandViewport.clampCenter(centerHz, spanHz: clampedSpan)
+        localWidebandActive = active
+        localWidebandCenterHz = clampedCenter
+        localWidebandSpanHz = clampedSpan
+        guard active, environmentMode == .local else { return }
+        localWidebandHistory.reproject(centerHz: clampedCenter, sampleRate: clampedSpan)
+        // Synthesize one immediate snapshot so even while paused or on initial entry the band is populated live.
+        let t = clock.playing ? (playbackStart + audio.mediaSeconds) : clock.seconds
+        tickLocalWidebandIfNeeded(time: t)
+    }
+
+    func tickLocalWidebandIfNeeded(time: Double) {
+        guard localWidebandActive, environmentMode == .local else { return }
+        let observer: RadioLocalWidebandSynthesizer.Observer
+        if environmentFreeMode || environmentReceiverID == nil {
+            let p = settings.panoramaProbe
+            observer = .init(xKm: p.positionKm, yKm: p.positionYKm, heightM: p.heightM, gainDB: 0, antenna: nil)
+        } else if let id = environmentReceiverID, let rx = settings.receivers.first(where: { $0.id == id }) {
+            observer = .init(xKm: rx.positionKm, yKm: rx.positionYKm, heightM: rx.heightM,
+                             gainDB: Double(rx.gainDB), antenna: rx.antenna)
+        } else {
+            observer = .init(xKm: 0, yKm: 0, heightM: 25, gainDB: 0, antenna: nil)
+        }
+        let spec = RadioLocalWidebandSynthesizer.synthesize(
+            settings: settings,
+            soloedTX: soloedTX,
+            observer: observer,
+            centerHz: localWidebandCenterHz,
+            spanHz: localWidebandSpanHz,
+            time: time
+        )
+        localWidebandHistory.render(spec, time: time)
+        localWidebandHistory.publishIfDirty()
+    }
+
+    @discardableResult
+    func jumpToLocalWidebandPeak(direction: RadioSpectrumPeakFinder.Direction) -> Double? {
+        guard let spectrum = localWidebandHistory.spectrum else { return nil }
+        let currentHz: Double
+        if environmentFreeMode || environmentReceiverID == nil {
+            currentHz = settings.panoramaProbe.centerHz
+        } else if let id = environmentReceiverID, let rx = settings.receivers.first(where: { $0.id == id }) {
+            currentHz = rx.tuningHz
+        } else {
+            currentHz = localWidebandCenterHz
+        }
+        guard let peak = RadioSpectrumPeakFinder.stepPeak(
+            in: spectrum,
+            from: currentHz,
+            direction: direction,
+            thresholdAboveFloorDB: 8.0
+        ) else {
+            clock.status = L("No strong carrier peak detected in current panorama span.")
+            return nil
+        }
+        let targetHz = RadioFrequencyFormat.clamped(peak.frequencyHz)
+        if environmentFreeMode || environmentReceiverID == nil {
+            editPanoramaProbe { $0.centerHz = targetHz }
+        } else if let id = environmentReceiverID {
+            editRX(id) { $0.tuningHz = targetHz }
+        }
+        clock.status = String(format: L("Locked onto strong peak at %@ (+%.0f dB)"), RadioFrequencyFormat.mhz(targetHz, digits: 3), peak.snrDB)
+        return targetHz
+    }
+
+    private func markSessionDirty() {
+        if !sessionState.dirty { sessionState.dirty = true }
+    }
+
+    private func currentSnapshot() -> RadioSceneSnapshot {
+        RadioSceneSnapshot(
+            settings: settings,
+            soloedTX: soloedTX,
+            monitor: monitor,
+            environmentRX: environmentRX,
+            environmentFreeMode: environmentFreeMode
+        )
+    }
+
+    @discardableResult
+    private func withUndoRecord<T>(
+        _ actionName: String,
+        coalesceKey: String? = nil,
+        _ body: () -> T
+    ) -> T {
+        if undoBatchDepth > 0 {
+            return body()
+        }
+        let before = currentSnapshot()
+        undoBatchDepth += 1
+        let result = body()
+        undoBatchDepth -= 1
+        let after = currentSnapshot()
+        undoStack.record(before: before, after: after, actionName: actionName, coalesceKey: coalesceKey)
+        undoState.sync(from: undoStack)
+        return result
+    }
+
+    @discardableResult
+    func undo() -> Bool {
+        guard let entry = undoStack.undo(current: currentSnapshot()) else { return false }
+        applySnapshot(entry.snapshot)
+        undoState.sync(from: undoStack)
+        clock.status = String(format: L("Undid %@"), entry.actionName)
+        return true
+    }
+
+    @discardableResult
+    func redo() -> Bool {
+        guard let entry = undoStack.redo(current: currentSnapshot()) else { return false }
+        applySnapshot(entry.snapshot)
+        undoState.sync(from: undoStack)
+        clock.status = String(format: L("Redid %@"), entry.actionName)
+        return true
+    }
+
+    func clearUndoHistory() {
+        undoStack.clear()
+        undoState.sync(from: undoStack)
+    }
+
+    private func applySnapshot(_ snapshot: RadioSceneSnapshot) {
+        let oldRXIDs = settings.receivers.map(\.id)
+        let oldJamIDs = settings.interferers.map(\.id)
+        let oldPrimaryFreq = settings.receivers.first?.tuningHz
+        let oldTX = settings.transmitters
+        let oldRX = settings.receivers
+        let oldJam = settings.interferers
+
+        undoBatchDepth += 1
+        settings = snapshot.settings
+        soloedTX = snapshot.soloedTX
+        monitor = snapshot.monitor
+        environmentRX = snapshot.environmentRX
+        environmentFreeMode = snapshot.environmentFreeMode
+        undoBatchDepth -= 1
+
+        let newRXIDs = settings.receivers.map(\.id)
+        let removedRX = Set(oldRXIDs).subtracting(newRXIDs)
+        for rxID in removedRX {
+            state?.removeRX(rxID)
+            cachedBox.removeRX(rxID)
+        }
+        if settings.receivers.isEmpty && !settings.panoramaProbe.enabled {
+            pause()
+        }
+
+        if environmentMode == .webSDR,
+           let newPrimaryFreq = settings.receivers.first?.tuningHz,
+           oldPrimaryFreq != newPrimaryFreq {
+            webSDR.retune(frequencyHz: newPrimaryFreq)
+        }
+
+        markSessionDirty()
+        pushParameters()
+
+        let structureChanged = oldRXIDs != newRXIDs || oldJamIDs != settings.interferers.map(\.id)
+        if structureChanged {
+            bumpStructure()
+        } else {
+            for (idx, tx) in settings.transmitters.enumerated() {
+                if idx >= oldTX.count || oldTX[idx] != tx {
+                    stationSignal(tx.id).notify()
+                }
+            }
+            for (idx, rx) in settings.receivers.enumerated() {
+                if idx >= oldRX.count || oldRX[idx] != rx {
+                    stationSignal(rx.id).notify()
+                }
+            }
+            for (idx, jam) in settings.interferers.enumerated() {
+                if idx >= oldJam.count || oldJam[idx] != jam {
+                    stationSignal(jam.id).notify()
+                }
+            }
+            mapSignal.notify()
+            markerSignal.notify()
+        }
+        // Notify all TX cards when solo state changed
+        for tx in settings.transmitters {
+            if soloedTX.contains(tx.id) || !soloedTX.isEmpty {
+                stationSignal(tx.id).notify()
+            }
+        }
+    }
 
     /// Soloed transmitter IDs. Non-empty solos isolate those channels in DSP
     /// while preserving every station's underlying `enabled` power switch.
@@ -740,63 +1154,227 @@ final class RadioSceneModel: ObservableObject {
     }
 
     func toggleSolo(_ id: UUID) {
-        if soloedTX.contains(id) { soloedTX.remove(id) }
-        else { soloedTX.insert(id) }
-        pushParameters()
-        for tx in settings.transmitters { stationSignal(tx.id).notify() }
-        mapSignal.notify()
-        markerSignal.notify()
+        withUndoRecord(L("Solo TX")) {
+            if soloedTX.contains(id) { soloedTX.remove(id) }
+            else { soloedTX.insert(id) }
+            markSessionDirty()
+            pushParameters()
+            for tx in settings.transmitters { stationSignal(tx.id).notify() }
+            mapSignal.notify()
+            markerSignal.notify()
+        }
     }
 
     func clearSolo() {
         guard !soloedTX.isEmpty else { return }
-        soloedTX.removeAll()
-        pushParameters()
-        for tx in settings.transmitters { stationSignal(tx.id).notify() }
-        mapSignal.notify()
-        markerSignal.notify()
+        withUndoRecord(L("Clear Solo")) {
+            soloedTX.removeAll()
+            markSessionDirty()
+            pushParameters()
+            for tx in settings.transmitters { stationSignal(tx.id).notify() }
+            mapSignal.notify()
+            markerSignal.notify()
+        }
     }
 
     func editTX(_ id: UUID,_ body: (inout RadioSceneTX) -> Void) {
         guard let n = settings.transmitters.firstIndex(where: { $0.id == id }) else { return }
-        let before = settings.transmitters[n]
-        body(&settings.transmitters[n])
-        let after = settings.transmitters[n]
-        if soloedTX.contains(id), !after.enabled, before.enabled {
-            soloedTX.remove(id)
-            for tx in settings.transmitters where tx.id != id { stationSignal(tx.id).notify() }
+        withUndoRecord(String(format: "TX %02d", n + 1), coalesceKey: "tx:\(id.uuidString)") {
+            let before = settings.transmitters[n]
+            body(&settings.transmitters[n])
+            let after = settings.transmitters[n]
+            if before != after { markSessionDirty() }
+            if soloedTX.contains(id), !after.enabled, before.enabled {
+                soloedTX.remove(id)
+                for tx in settings.transmitters where tx.id != id { stationSignal(tx.id).notify() }
+            }
+            stationSignal(id).notify()
+            mapSignal.notify()
+            if before.carrierHz != after.carrierHz || before.enabled != after.enabled ||
+               before.mode != after.mode ||
+               before.parameters.bandwidth(before.mode) != after.parameters.bandwidth(after.mode) {
+                markerSignal.notify()
+            }
         }
-        stationSignal(id).notify()
-        mapSignal.notify()
-        if before.carrierHz != after.carrierHz || before.enabled != after.enabled ||
-           before.mode != after.mode ||
-           before.parameters.bandwidth(before.mode) != after.parameters.bandwidth(after.mode) {
+    }
+
+    func resetTX(_ id: UUID) {
+        guard let n = settings.transmitters.firstIndex(where: { $0.id == id }) else { return }
+        withUndoRecord(String(format: L("Reset TX %02d"), n + 1)) {
+            let defaultScene = RadioSceneSettings.defaultScene()
+            var fresh = n < defaultScene.transmitters.count ? defaultScene.transmitters[n] : RadioSceneTX()
+            fresh.id = id
+            settings.transmitters[n] = fresh
+            soloedTX.remove(id)
+            clearSource(id)
+            markSessionDirty()
+            stationSignal(id).notify()
+            mapSignal.notify()
             markerSignal.notify()
+        }
+    }
+
+    func syncReceiver(_ receiverID: UUID, to txID: UUID, matchMode: Bool) {
+        guard let tx = settings.transmitters.first(where: { $0.id == txID }) else { return }
+        withUndoRecord(L("Sync RX")) {
+            if matchMode && tx.parameters.usesNativeAmateur(tx.mode) {
+                editRX(receiverID) { rx in
+                    rx.mode = tx.mode
+                    rx.tuningHz = tx.carrierHz
+                    if tx.mode == .ft8 { rx.parameters.ft8.speedMode = tx.parameters.ft8.speedMode }
+                }
+                return
+            }
+            editRX(receiverID) { rx in
+                rx.tuningHz = tx.carrierHz
+                guard matchMode else { return }
+                rx.mode = tx.mode
+                switch tx.mode {
+                case .rtty:
+                    rx.parameters.rtty.baudRate = tx.parameters.rtty.baudRate
+                    rx.parameters.rtty.shiftHz = tx.parameters.rtty.shiftHz
+                    rx.parameters.rtty.stopBits = tx.parameters.rtty.stopBits
+                case .lora:
+                    rx.parameters.lora.spreadingFactor = tx.parameters.lora.spreadingFactor
+                    rx.parameters.lora.bandwidth = tx.parameters.lora.bandwidth
+                case .pocsag:
+                    rx.parameters.pocsag.baudRate = tx.parameters.pocsag.baudRate
+                case .c4fm:
+                    rx.parameters.c4fm.symbolRate = tx.parameters.c4fm.symbolRate
+                case .sstv:
+                    rx.parameters.sstv.sstvMode = tx.parameters.sstv.sstvMode
+                case .ft8:
+                    rx.parameters.ft8.speedMode = tx.parameters.ft8.speedMode
+                default:
+                    break
+                }
+            }
         }
     }
 
     func matchAmateurTransmitter(_ txID: UUID, to receiverID: UUID) {
         guard let tx = settings.transmitters.first(where: { $0.id == txID }),
               tx.parameters.usesNativeAmateur(tx.mode), isEffectivelyOnAir(tx) else { return }
-        editRX(receiverID) { rx in
-            rx.mode = tx.mode
-            rx.tuningHz = tx.carrierHz
-            if tx.mode == .ft8 { rx.parameters.ft8.speedMode = tx.parameters.ft8.speedMode }
+        withUndoRecord(L("Sync RX")) {
+            editRX(receiverID) { rx in
+                rx.mode = tx.mode
+                rx.tuningHz = tx.carrierHz
+                if tx.mode == .ft8 { rx.parameters.ft8.speedMode = tx.parameters.ft8.speedMode }
+            }
         }
     }
 
     func editRX(_ id: UUID,_ body: (inout RadioSceneRX) -> Void) {
         guard let n = settings.receivers.firstIndex(where: { $0.id == id }) else { return }
-        let before = settings.receivers[n]
-        body(&settings.receivers[n])
-        let after = settings.receivers[n]
-        stationSignal(id).notify()
-        mapSignal.notify()
-        if before.tuningHz != after.tuningHz || before.enabled != after.enabled ||
-           before.mode != after.mode ||
-           before.parameters.bandwidth(before.mode) != after.parameters.bandwidth(after.mode) {
-            markerSignal.notify()
+        withUndoRecord("RX \(n + 1)", coalesceKey: "rx:\(id.uuidString)") {
+            let before = settings.receivers[n]
+            body(&settings.receivers[n])
+            let after = settings.receivers[n]
+            if before != after { markSessionDirty() }
+            if before.tuningHz != after.tuningHz {
+                // Instantly shift/rescale existing RX & panorama waterfalls (0 ms visual lag).
+                rxDisplay(id).reproject(centerHz: after.tuningHz)
+                if environmentMode == .webSDR, n == 0 {
+                    webSDR.retune(frequencyHz: after.tuningHz)
+                }
+            }
+            stationSignal(id).notify()
+            mapSignal.notify()
+            if before.tuningHz != after.tuningHz || before.enabled != after.enabled ||
+               before.mode != after.mode ||
+               before.parameters.bandwidth(before.mode) != after.parameters.bandwidth(after.mode) {
+                markerSignal.notify()
+            }
         }
+    }
+
+    func setEnvironmentMode(_ mode: RadioEnvironmentMode) {
+        guard environmentMode != mode else { return }
+        environmentMode = mode
+        webSDR.setEnvironmentActive(mode == .webSDR)
+        state?.clearDisplays()
+        cachedBox.clearDisplays()
+        if mode == .webSDR {
+            RadioWebSDRDirectoryStore.shared.refreshIfStale()
+            clock.status = L("Switched electromagnetic environment to Online WebSDR.")
+        } else {
+            clock.status = L("Switched electromagnetic environment to Local RF simulation.")
+        }
+        markerSignal.notify()
+    }
+
+    func toggleEnvironmentMode() {
+        setEnvironmentMode(environmentMode == .local ? .webSDR : .local)
+    }
+
+    func connectWebSDREnvironment(to server: RadioWebSDRServer) {
+        if environmentMode != .webSDR {
+            environmentMode = .webSDR
+        }
+        if settings.receivers.isEmpty {
+            addRX()
+        }
+        // Auto-tune RX1 into HF (10.000 MHz) when connecting to an HF-only WebSDR
+        // if RX1 is still sitting at the default VHF/UHF local frequency.
+        if let first = settings.receivers.first {
+            let isHFOnly = server.platform == .kiwiSDR || server.platform == .web888 || server.platform == .phantomSDRPlus
+            if isHFOnly && first.tuningHz > 30_000_000 {
+                editRX(first.id) { rx in
+                    rx.tuningHz = 10_000_000
+                    if rx.mode == .wfm { rx.mode = .am }
+                }
+            }
+        }
+        let targetHz = settings.receivers.first?.tuningHz ?? 10_000_000
+        webSDR.connect(to: server, tuningHz: targetHz,
+                       waterfallRowsPerSecond: waterfallSpeed.rowsPerSecond,
+                       kiwiWaterfallSpeed: waterfallSpeed.kiwiWaterfallSpeed)
+        state?.clearDisplays()
+        cachedBox.clearDisplays()
+        clock.status = String(format: L("Connecting environment to %@ (%@)…"), server.name, server.platform.rawValue)
+        if !clock.playing { play() }
+    }
+
+    func disconnectWebSDREnvironment() {
+        webSDR.disconnect()
+        state?.clearDisplays()
+        cachedBox.clearDisplays()
+        clock.status = L("Disconnected from WebSDR server.")
+    }
+
+    func applyWebSDRBandPreset(_ preset: RadioWebSDRBandPreset) {
+        webSDR.setWidebandView(centerHz: preset.centerHz, zoom: preset.kiwiZoom, force: true)
+        withUndoRecord(preset.label) {
+            if let first = settings.receivers.first {
+                editRX(first.id) { rx in
+                    rx.tuningHz = RadioFrequencyFormat.clamped(preset.tuningHz)
+                    if let mode = preset.suggestedMode {
+                        rx.mode = mode
+                    }
+                }
+            }
+        }
+        clock.status = String(format: L("Jumped to %@ (%@)"), preset.detail, RadioFrequencyFormat.mhz(preset.tuningHz, digits: 3))
+    }
+
+    @discardableResult
+    func jumpToWebSDRPeak(direction: RadioSpectrumPeakFinder.Direction) -> Double? {
+        guard let spectrum = webSDR.widebandHistory.spectrum ?? settings.receivers.first.flatMap({ rxDisplay($0.id).environmentHistory.spectrum }),
+              let first = settings.receivers.first else { return nil }
+        guard let peak = RadioSpectrumPeakFinder.stepPeak(
+            in: spectrum,
+            from: first.tuningHz,
+            direction: direction
+        ) else {
+            clock.status = L("No strong carrier peak detected in current panorama span.")
+            return nil
+        }
+        let targetHz = RadioFrequencyFormat.clamped(peak.frequencyHz)
+        withUndoRecord(L("Peak Jump")) {
+            editRX(first.id) { $0.tuningHz = targetHz }
+        }
+        clock.status = String(format: L("Locked onto strong peak at %@ (+%.0f dB)"), RadioFrequencyFormat.mhz(targetHz, digits: 3), peak.snrDB)
+        return targetHz
     }
 
     private func bumpStructure() {
@@ -806,7 +1384,9 @@ final class RadioSceneModel: ObservableObject {
     }
 
     func edit(_ body: (inout RadioSceneSettings) -> Void) {
-        body(&settings); bumpStructure()
+        withUndoRecord(L("RF Environment"), coalesceKey: "env") {
+            body(&settings); markSessionDirty(); bumpStructure()
+        }
     }
 
     func configure(_ body: (inout RadioSceneSettings) -> Void) {
@@ -819,6 +1399,7 @@ final class RadioSceneModel: ObservableObject {
     @Published var sourceNames: [UUID:String] = [:]
     @Published var loading: UUID?
     @Published var environmentRX: UUID?
+    @Published var environmentFreeMode = false
     @Published var sessionURL: URL?
     private var sourceFiles: [UUID: (url: URL, kind: RadioSessionDocument.SourceKind)] = [:]
     let clock = RadioSceneClock()
@@ -849,7 +1430,127 @@ final class RadioSceneModel: ObservableObject {
 
     func txDisplay(_ id: UUID) -> RadioSceneTXDisplay { state?.txDisplay(id) ?? cachedBox.txDisplay(id) }
     func rxDisplay(_ id: UUID) -> RadioSceneRXDisplay { state?.rxDisplay(id) ?? cachedBox.rxDisplay(id) }
-    private lazy var cachedBox = RadioSceneStateBox(settings: effectiveSettings, monitor: monitor, clips: clips, firstSample: 0)
+    var freePanoramaDisplay: RadioSceneFreePanoramaDisplay { state?.freePanoramaDisplay ?? cachedBox.freePanoramaDisplay }
+    private lazy var cachedBox = RadioSceneStateBox(
+        settings: effectiveSettings, monitor: monitor, clips: clips,
+        firstSample: 0, waterfallRowsPerSecond: waterfallSpeed.rowsPerSecond
+    )
+
+    func setEnvironmentFreeMode(_ enabled: Bool) {
+        withUndoRecord(L("Panorama Mode")) {
+            if enabled && !environmentFreeMode {
+                // Initialize probe frequency near the currently observed RX if it hasn't been used yet.
+                if !settings.panoramaProbe.enabled,
+                   let id = environmentReceiverID,
+                   let rx = settings.receivers.first(where: { $0.id == id }) {
+                    settings.panoramaProbe.centerHz = rx.tuningHz
+                    settings.panoramaProbe.positionKm = rx.positionKm
+                    settings.panoramaProbe.positionYKm = rx.positionYKm
+                }
+            }
+            environmentFreeMode = enabled
+            settings.panoramaProbe.enabled = enabled
+            pushParameters()
+            mapSignal.notify()
+            markerSignal.notify()
+        }
+    }
+
+    func editPanoramaProbe(_ body: (inout RadioScenePanoramaProbe) -> Void) {
+        withUndoRecord(L("Free Panorama"), coalesceKey: "probe") {
+            let before = settings.panoramaProbe
+            body(&settings.panoramaProbe)
+            let after = settings.panoramaProbe
+            if before != after { markSessionDirty() }
+            if before.centerHz != after.centerHz {
+                freePanoramaDisplay.history.reproject(centerHz: after.centerHz)
+            }
+            mapSignal.notify()
+            if before.centerHz != after.centerHz || before.enabled != after.enabled {
+                markerSignal.notify()
+            }
+        }
+    }
+
+    @discardableResult
+    func addInterferer(kind: RadioInterfererKind = .bandNoise, nearHz: Double? = nil) -> RadioSceneInterferer? {
+        guard settings.interferers.count < RadioSceneSettings.interfererSlots else { return nil }
+        return withUndoRecord(L("Add Interferer")) {
+            let slot = settings.interferers.count
+            var jam = RadioSceneInterferer()
+            jam.kind = kind
+            let baseFreq: Double
+            if let nearHz {
+                baseFreq = nearHz
+            } else if environmentFreeMode {
+                baseFreq = settings.panoramaProbe.centerHz
+            } else if let id = environmentReceiverID,
+                      let rx = settings.receivers.first(where: { $0.id == id }) {
+                baseFreq = rx.tuningHz
+            } else {
+                baseFreq = settings.transmitters.first(where: \.enabled)?.carrierHz ?? RadioSceneSettings.defaultFrequencyHz
+            }
+            let offsets: [Double] = [0, 18_000, -18_000, 42_000, -42_000, 80_000, -80_000, 120_000]
+            jam.carrierHz = RadioFrequencyFormat.clamped(baseFreq + offsets[slot % offsets.count])
+            switch kind {
+            case .cwTone:
+                jam.powerDB = -3; jam.bandwidthHz = 2_000; jam.rateHz = 2.0
+            case .bandNoise:
+                jam.powerDB = -6; jam.bandwidthHz = 36_000; jam.rateHz = 2.5
+            case .sweepChirp:
+                jam.powerDB = -3; jam.bandwidthHz = 120_000; jam.rateHz = 1.5
+            case .pulseRadar:
+                jam.powerDB = 0; jam.bandwidthHz = 80_000; jam.rateHz = 12.0
+            case .combSpurs:
+                jam.powerDB = -6; jam.bandwidthHz = 150_000; jam.rateHz = 2.0
+            case .broadbandImpulse:
+                jam.powerDB = 3; jam.bandwidthHz = 200_000; jam.rateHz = 18.0
+            }
+            let angle = Double(slot) * (.pi / 4) + 0.4
+            let radius = 0.7 + Double(slot % 3) * 0.45
+            jam.positionKm = (cos(angle) * radius * 10).rounded() / 10
+            jam.positionYKm = (sin(angle) * radius * 10).rounded() / 10
+            jam.heightM = 25
+            settings.interferers.append(jam)
+            markSessionDirty()
+            bumpStructure()
+            return jam
+        }
+    }
+
+    func editInterferer(_ id: UUID, _ body: (inout RadioSceneInterferer) -> Void) {
+        guard let n = settings.interferers.firstIndex(where: { $0.id == id }) else { return }
+        withUndoRecord("JAM \(n + 1)", coalesceKey: "jam:\(id.uuidString)") {
+            let before = settings.interferers[n]
+            body(&settings.interferers[n])
+            let after = settings.interferers[n]
+            if before != after { markSessionDirty() }
+            stationSignal(id).notify()
+            mapSignal.notify()
+            if before.carrierHz != after.carrierHz || before.enabled != after.enabled ||
+               before.kind != after.kind || before.bandwidthHz != after.bandwidthHz {
+                markerSignal.notify()
+            }
+        }
+    }
+
+    func removeInterferer(_ id: UUID) {
+        guard settings.interferers.contains(where: { $0.id == id }) else { return }
+        withUndoRecord(L("Remove Interferer")) {
+            settings.interferers.removeAll { $0.id == id }
+            markSessionDirty()
+            bumpStructure()
+        }
+    }
+
+    func clearInterferers() {
+        guard !settings.interferers.isEmpty else { return }
+        withUndoRecord(L("Clear Interferers")) {
+            settings.interferers.removeAll()
+            markSessionDirty()
+            bumpStructure()
+        }
+    }
 
     var environmentReceiverID: UUID? {
         if let environmentRX, settings.receivers.contains(where: { $0.id == environmentRX }) { return environmentRX }
@@ -865,23 +1566,30 @@ final class RadioSceneModel: ObservableObject {
 
     func addRX() {
         guard settings.receivers.count < RadioSceneSettings.receiverSlots else { return }
-        var next = RadioSceneRX()
-        next.tuningHz = settings.transmitters.first(where: \.enabled)?.carrierHz ?? RadioSceneSettings.defaultFrequencyHz
-        settings.receivers.append(next); bumpStructure()
+        withUndoRecord(L("Add RX")) {
+            var next = RadioSceneRX()
+            next.tuningHz = settings.transmitters.first(where: \.enabled)?.carrierHz ?? RadioSceneSettings.defaultFrequencyHz
+            settings.receivers.append(next); markSessionDirty(); bumpStructure()
+        }
     }
 
     func removeRX(_ id: UUID) {
         guard settings.receivers.contains(where: { $0.id == id }) else { return }
-        settings.receivers.removeAll { $0.id == id }
-        state?.removeRX(id); cachedBox.removeRX(id)
-        if environmentRX == id { environmentRX = nil }
-        if settings.receivers.isEmpty { pause() }
-        bumpStructure()
+        withUndoRecord(L("Remove RX")) {
+            settings.receivers.removeAll { $0.id == id }
+            state?.removeRX(id); cachedBox.removeRX(id)
+            if environmentRX == id { environmentRX = nil }
+            if settings.receivers.isEmpty { pause() }
+            markSessionDirty()
+            bumpStructure()
+        }
     }
 
     func demo(_ kind: Int) {
         let resume = clock.playing; pause(); clock.seconds = 0
-        soloedTX.removeAll()
+        setEnvironmentMode(.local)
+        withUndoRecord(L("Load Demo")) {
+            soloedTX.removeAll()
         var next = RadioSceneSettings.defaultScene()
         let baseHz = RadioSceneSettings.defaultFrequencyHz
         for slot in next.transmitters.indices {
@@ -1052,8 +1760,10 @@ final class RadioSceneModel: ObservableObject {
             next.receivers[1].mode = .fm; next.receivers[1].tuningHz = 439_500_000
         }
         settings = next
-        clips = [:]; sourceNames = [:]; sourceFiles = [:]; environmentRX = nil; sessionURL = nil
+        clips = [:]; sourceNames = [:]; sourceFiles = [:]; environmentRX = nil; environmentFreeMode = false; sessionURL = nil
+        sessionState.dirty = false
         state?.clearDisplays(); cachedBox.clearDisplays(); bumpStructure()
+        }
         clock.status = switch kind {
         case 1: L("Adjacent-channel demo (100.000 / 100.012 MHz): narrow RX IF BW to reject adjacent station.")
         case 2: L("FM capture demo (100.000 MHz): sweep CH 02 power to hear stronger-station capture.")
@@ -1171,6 +1881,7 @@ final class RadioSceneModel: ObservableObject {
         guard !samples.isEmpty else { return }
         clips[id] = RadioSceneClip(samples: samples, rightSamples: rightSamples, startSample: Int64(clock.seconds * 48_000))
         sourceNames[id] = name
+        markSessionDirty()
         pushParameters()
         stationSignal(id).notify()
     }
@@ -1188,6 +1899,7 @@ final class RadioSceneModel: ObservableObject {
         clips[id] = nil
         sourceNames[id] = nil
         sourceFiles[id] = nil
+        markSessionDirty()
         pushParameters()
         stationSignal(id).notify()
     }
@@ -1215,6 +1927,7 @@ final class RadioSceneModel: ObservableObject {
         guard loading == nil else { throw RadioSessionDocument.SessionError.busy }
         try sessionSnapshot(at: url).write(to: url)
         sessionURL = url
+        sessionState.dirty = false
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
         clock.status = String(format: L("Saved radio session: %@"), url.lastPathComponent)
     }
@@ -1267,6 +1980,7 @@ final class RadioSceneModel: ObservableObject {
         try document.validate()
         let resume = clock.playing
         pause()
+        setEnvironmentMode(.local)
         clock.seconds = 0
         settings = document.settings
         soloedTX = Set(document.soloedTX.filter { id in document.settings.transmitters.contains { $0.id == id } })
@@ -1274,10 +1988,13 @@ final class RadioSceneModel: ObservableObject {
         muted = document.muted
         volume = document.volume
         environmentRX = document.environmentRX
+        environmentFreeMode = document.settings.panoramaProbe.enabled
         clips = [:]
         sourceNames = [:]
         sourceFiles = [:]
         sessionURL = url
+        sessionState.dirty = false
+        clearUndoHistory()
         state?.clearDisplays()
         cachedBox.clearDisplays()
         bumpStructure()
@@ -1415,11 +2132,12 @@ final class RadioSceneModel: ObservableObject {
     func resetTime() {
         let resume = clock.playing; pause(); clock.seconds = 0
         for display in (state ?? cachedBox).rxDisplayValues { display.clear() }
+        (state ?? cachedBox).freePanoramaDisplay.clear()
         if resume { play() }
     }
 
     func play() {
-        guard !settings.receivers.isEmpty else { clock.status = L("Add an RX receiver first."); return }
+        guard !settings.receivers.isEmpty || settings.panoramaProbe.enabled else { clock.status = L("Add an RX receiver first."); return }
         let existingRecorder = activeRecorder
         activeRecorder = nil
         pause()
@@ -1429,22 +2147,30 @@ final class RadioSceneModel: ObservableObject {
         let id = generation, firstSample = Int64(clock.seconds*48_000)
         playbackStart = Double(firstSample)/48_000; clock.playing = true; clock.underruns = 0
         let box = RadioSceneStateBox(settings: effectiveSettings, monitor: monitor, clips: clips,
-                                     recorder: activeRecorder, firstSample: firstSample)
+                                     recorder: activeRecorder, firstSample: firstSample,
+                                     waterfallRowsPerSecond: waterfallSpeed.rowsPerSecond)
         objectWillChange.send()
         cachedBox = box
         self.state = box
         let producer = RadioSceneProducer(state: box,
-            processor: RadioSceneProcessor(startSample: firstSample), audio: audio)
+            processor: RadioSceneProcessor(startSample: firstSample), audio: audio, webSDR: webSDR)
         self.producer = producer
         task = Task { [weak self] in
             guard let self else { return }
             producer.start()
-            var published = false, lastUI = ContinuousClock.now
+            var publishedClock = false
+            var lastClockUpdate = ContinuousClock.now
             while !Task.isCancelled, self.generation == id, producer.running {
                 let now = ContinuousClock.now
-                if !published || now-lastUI >= .milliseconds(50) {
-                    published = true; lastUI = now
-                    self.clock.seconds = self.playbackStart+self.audio.mediaSeconds
+                // 60 FPS (16 ms) smooth display publishing for waterfalls, traces, waveforms & meters.
+                // Only dirty displays notify SwiftUI, avoiding wasted repaints.
+                self.state?.publishDisplays()
+                self.tickLocalWidebandIfNeeded(time: self.playbackStart + self.audio.mediaSeconds)
+                // Keep clock/telemetry text coarse (~16.7 Hz, < 30 Hz) to avoid transport re-layout overhead.
+                if !publishedClock || now - lastClockUpdate >= .milliseconds(60) {
+                    publishedClock = true
+                    lastClockUpdate = now
+                    self.clock.seconds = self.playbackStart + self.audio.mediaSeconds
                     self.clock.underruns = self.audio.missing
                     self.clock.processingMS = producer.processingMS
                     self.clock.scheduleMS = producer.scheduleMS
@@ -1452,10 +2178,9 @@ final class RadioSceneModel: ObservableObject {
                     if let rec = self.activeRecorder {
                         self.clock.recordingSeconds = rec.recordedSeconds
                     }
-                    self.state?.publishDisplays()
                 }
                 if self.audio.pending >= 3072, !self.audio.running { try? self.audio.start() }
-                try? await Task.sleep(for: .milliseconds(50))
+                try? await Task.sleep(for: .milliseconds(16))
             }
             producer.stop()
             if self.generation == id, !Task.isCancelled, self.clock.playing {

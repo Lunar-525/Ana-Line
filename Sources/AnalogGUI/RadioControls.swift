@@ -121,6 +121,210 @@ struct RadioActionButton: View {
     }
 }
 
+/// Pure hold-to-confirm state machine shared by `RadioHoldActionButton` and unit tests.
+struct RadioHoldGate {
+    let duration: TimeInterval
+    private(set) var holding = false
+    private(set) var triggered = false
+    private(set) var progress: Double = 0
+
+    init(duration: TimeInterval = 0.75) {
+        self.duration = max(0.1, duration)
+    }
+
+    mutating func begin() {
+        holding = true
+        triggered = false
+        progress = 0
+    }
+
+    /// Advances elapsed hold time; returns `true` once when the threshold is crossed.
+    mutating func update(elapsed: TimeInterval) -> Bool {
+        guard holding, !triggered else { return false }
+        progress = min(1, max(0, elapsed / duration))
+        if progress >= 1 {
+            triggered = true
+            holding = false
+            return true
+        }
+        return false
+    }
+
+    /// Ends the gesture; returns `true` if the user released early before confirmation.
+    mutating func end() -> Bool {
+        let wasAborted = holding && !triggered
+        holding = false
+        triggered = false
+        progress = 0
+        return wasAborted
+    }
+}
+
+/// Industrial transport action button that requires press-and-hold confirmation to
+/// prevent accidental triggers (e.g. Reset beside Play/Pause and Environment switch).
+@MainActor
+struct RadioHoldActionButton: View {
+    let title: String
+    let holdTitle: String
+    let symbol: String
+    var height: CGFloat = 36
+    var holdDuration: TimeInterval = 0.75
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
+    @State private var gate = RadioHoldGate()
+    @State private var hintFlash = false
+    @State private var completedFlash = false
+    @State private var holdTask: Task<Void, Never>?
+    @State private var flashTask: Task<Void, Never>?
+    @State private var buttonSize: CGSize = .zero
+
+    private let accent = EditingTool.radio.logoAccentColor
+
+    var body: some View {
+        let displayTitle: String = {
+            if completedFlash { return L("Done") }
+            if gate.holding || hintFlash { return holdTitle }
+            return title
+        }()
+        let displaySymbol = completedFlash ? "checkmark" : symbol
+
+        ZStack(alignment: .leading) {
+            Rectangle()
+                .fill(completedFlash ? Color.green.opacity(0.9) : Color.white)
+                .shadow(color: .black.opacity(0.35), radius: 4, y: 2)
+
+            if gate.progress > 0 {
+                Rectangle()
+                    .fill(accent)
+                    .frame(width: max(0, buttonSize.width * gate.progress))
+            }
+
+            // Subtle bottom hold track cue
+            VStack {
+                Spacer(minLength: 0)
+                Rectangle()
+                    .fill(hintFlash ? Color.orange : Color.black.opacity(gate.holding ? 0.25 : 0.12))
+                    .frame(height: 2)
+            }
+
+            HStack(spacing: 5) {
+                Image(systemName: displaySymbol)
+                    .font(.system(size: 10, weight: .bold))
+                    .scaleEffect(hovered && enabled && !reduceMotion ? 1.1 : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovered)
+                Text(displayTitle)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(completedFlash ? Color.black : Color.black.opacity(0.92))
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .overlay(
+            Rectangle()
+                .stroke(hintFlash ? Color.orange : (gate.holding ? accent : Color.clear), lineWidth: hintFlash || gate.holding ? 1.2 : 0)
+        )
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { buttonSize = geo.size }
+                    .onChange(of: geo.size) { buttonSize = $0 }
+            }
+        )
+        .contentShape(Rectangle())
+        .opacity(enabled ? 1 : 0.4)
+        .onHover { hovered = $0 }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    guard enabled else { return }
+                    let inside = CGRect(origin: .zero, size: buttonSize).insetBy(dx: -8, dy: -8).contains(value.location)
+                    if !inside {
+                        cancelHold(showHint: false)
+                        return
+                    }
+                    if !gate.holding && !gate.triggered {
+                        startHold()
+                    }
+                }
+                .onEnded { _ in
+                    let aborted = gate.end()
+                    holdTask?.cancel()
+                    holdTask = nil
+                    if aborted {
+                        triggerHintFlash()
+                    }
+                }
+        )
+        .onDisappear {
+            holdTask?.cancel()
+            flashTask?.cancel()
+        }
+        .help(L("Press and hold to reset"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityHint(L("Press and hold to reset"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            action()
+        }
+    }
+
+    private func startHold() {
+        holdTask?.cancel()
+        flashTask?.cancel()
+        hintFlash = false
+        completedFlash = false
+        gate = RadioHoldGate(duration: holdDuration)
+        gate.begin()
+        let started = ContinuousClock.now
+        let total = holdDuration
+        holdTask = Task { @MainActor in
+            while !Task.isCancelled {
+                let elapsed = ContinuousClock.now - started
+                let seconds = Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+                if gate.update(elapsed: seconds) {
+                    NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+                    completedFlash = true
+                    action()
+                    flashTask?.cancel()
+                    flashTask = Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(550))
+                        completedFlash = false
+                    }
+                    break
+                }
+                if seconds >= total + 0.05 { break }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
+    private func cancelHold(showHint: Bool) {
+        holdTask?.cancel()
+        holdTask = nil
+        let aborted = gate.end()
+        if showHint && aborted {
+            triggerHintFlash()
+        }
+    }
+
+    private func triggerHintFlash() {
+        hintFlash = true
+        flashTask?.cancel()
+        flashTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(850))
+            hintFlash = false
+        }
+    }
+}
+
 struct RadioPanelSurface: ViewModifier {
     func body(content: Content) -> some View {
         content.foregroundStyle(TVPropagationPalette.ink)
@@ -382,6 +586,7 @@ struct RadioVFODisplay: NSViewRepresentable {
             let textMatrix = context.textMatrix
             let textPosition = context.textPosition
             context.saveGState()
+            context.textMatrix = .identity
             defer {
                 context.restoreGState()
                 context.textMatrix = textMatrix
@@ -435,6 +640,7 @@ struct RadioVFODisplay: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Surface {
         let v = Surface()
+        v.clipsToBounds = true
         v.setAccessibilityRole(.incrementor)
         v.setAccessibilityLabel(L("SDR frequency VFO (MHz)"))
         return v
@@ -740,9 +946,10 @@ struct RadioHorizontalBar: View {
                         .frame(width: 2.5, height: h)
                         .offset(x: min(w - 2.5, max(0, norm * w - 1.25)))
                 }
-                .overlay(Rectangle().stroke(.white.opacity(0.14), lineWidth: 0.5))
+                .overlay(Rectangle().stroke(.white.opacity(enabled ? 0.16 : 0.08), lineWidth: 0.5))
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                    guard enabled else { return }
                     let frac = min(1, max(0, Double(drag.location.x / w)))
                     let raw = range.lowerBound + frac * (range.upperBound - range.lowerBound)
                     if step > 0 {
@@ -751,7 +958,10 @@ struct RadioHorizontalBar: View {
                         value = min(range.upperBound, max(range.lowerBound, raw))
                     }
                 })
-                .onTapGesture(count: 2) { value = initial }
+                .onTapGesture(count: 2) {
+                    guard enabled else { return }
+                    value = initial
+                }
             }
             .frame(height: 10)
         }

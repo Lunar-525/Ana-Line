@@ -1125,6 +1125,42 @@ final class RadioSceneTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(rfSnap.currentRow, 10)
     }
 
+    func testRadioSSTVWeakSignalSensitivityInNoisyRF() throws {
+        // Test SSTV VIS auto-detection and scanline reception under heavy RF noise (low SNR)
+        let frame = RadioSSTVCodec.generateTestFrame(mode: .robot36, pattern: .colorBars)
+        let pcm = RadioSSTVCodec.synthesizeLoopPCM(frame: frame, gapSeconds: 0.2)
+
+        var sceneSettings = RadioSceneSettings.defaultScene()
+        sceneSettings.noiseDB = -25 // Heavy RF noise floor across 768 kHz scene
+        for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
+        sceneSettings.transmitters[0].enabled = true
+        sceneSettings.transmitters[0].mode = .sstv
+        sceneSettings.transmitters[0].carrierHz = 145_800_000
+        sceneSettings.transmitters[0].powerDB = -12 // Weak distant signal
+        sceneSettings.transmitters[0].positionKm = 6.0
+        sceneSettings.transmitters[0].parameters.sstv.sstvMode = .robot36
+        sceneSettings.receivers = [sceneSettings.receivers[0]]
+        sceneSettings.receivers[0].enabled = true
+        sceneSettings.receivers[0].mode = .sstv
+        sceneSettings.receivers[0].tuningHz = 145_800_000
+        sceneSettings.receivers[0].parameters.sstv.sstvMode = .martinM1 // Must still auto-detect Robot36 VIS=8!
+
+        var scene = RadioSceneEngine()
+        var lastSnap: RadioSSTVDecodeSnapshot?
+        let sceneSamples = min(pcm.count, 48_000 * 3)
+        for offset in stride(from: 0, to: sceneSamples, by: 1024) {
+            var block = Array(pcm[offset..<min(sceneSamples, offset + 1024)])
+            if block.count < 1024 { block.append(contentsOf: repeatElement(0, count: 1024 - block.count)) }
+            let f = try scene.process([sceneSettings.transmitters[0].id: block],
+                                      count: 1024, settings: sceneSettings, measure: false)
+            lastSnap = f.receptions[sceneSettings.receivers[0].id]?.sstvDecode
+        }
+        let noisySnap = try XCTUnwrap(lastSnap)
+        XCTAssertEqual(noisySnap.visCode, SSTVMode.robot36.vis, "Matched-filter SSTV must auto-detect Robot36 VIS even in heavy RF noise")
+        XCTAssertEqual(noisySnap.detectedMode, .robot36)
+        XCTAssertGreaterThanOrEqual(noisySnap.currentRow, 10, "Must decode live scanlines under noisy RF")
+    }
+
     func testFT8EightFSKCostasSyncHammingFECAndRFDecode() throws {
         // 1. Direct FT8Engine 8-FSK (Fast Lab 25 Bd) decode
         var ft8 = FT8Settings()

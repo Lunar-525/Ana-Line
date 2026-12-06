@@ -112,16 +112,26 @@ public enum RadioPropagationModel {
     /// The specular ray leaves both antennas below the horizon.
     public static func antennaGainDB(tx: RadioSceneTX, rx: RadioSceneRX,
                                      path: RadioPropagationReport, groundReflection: Bool = false) -> Double {
-        let txAntenna = tx.antennaConfiguration
-        let rxAntenna = rx.antennaConfiguration
+        antennaGainDB(
+            txAntenna: tx.antennaConfiguration, txHeightM: tx.heightM,
+            rxAntenna: rx.antennaConfiguration, rxHeightM: rx.heightM,
+            frequencyHz: tx.carrierHz, path: path, groundReflection: groundReflection
+        )
+    }
+
+    public static func antennaGainDB(
+        txAntenna: RadioAntennaSettings?, txHeightM: Double,
+        rxAntenna: RadioAntennaSettings?, rxHeightM: Double,
+        frequencyHz: Double, path: RadioPropagationReport, groundReflection: Bool = false
+    ) -> Double {
         guard txAntenna != nil || rxAntenna != nil else { return 0 }
 
         let bearing = path.azimuthRadians * 180 / .pi
-        let txHeight = groundReflection ? -(tx.heightM + rx.heightM) : rx.heightM - tx.heightM
+        let txHeight = groundReflection ? -(txHeightM + rxHeightM) : rxHeightM - txHeightM
         let rxHeight = groundReflection ? txHeight : -txHeight
-        let txGain = txAntenna?.gainDBi(frequencyHz: tx.carrierHz, azimuthDegrees: bearing,
+        let txGain = txAntenna?.gainDBi(frequencyHz: frequencyHz, azimuthDegrees: bearing,
                                        elevationDegrees: atan2(txHeight, path.distanceM) * 180 / .pi) ?? 0
-        let rxGain = rxAntenna?.gainDBi(frequencyHz: tx.carrierHz, azimuthDegrees: bearing + 180,
+        let rxGain = rxAntenna?.gainDBi(frequencyHz: frequencyHz, azimuthDegrees: bearing + 180,
                                        elevationDegrees: atan2(rxHeight, path.distanceM) * 180 / .pi) ?? 0
         let polarization: Double
         if let txAntenna, let rxAntenna {

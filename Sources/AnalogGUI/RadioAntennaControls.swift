@@ -96,7 +96,15 @@ struct RadioAntennaEditor: View {
         VStack(alignment: .leading, spacing: 6) {
             Picker(L("Antenna Type"), selection: Binding(
                 get: { antenna.type },
-                set: { antenna = RadioAntennaSettings(type: $0) }
+                set: { newType in
+                    var next = RadioAntennaSettings(type: newType)
+                    next.azimuthDegrees = antenna.azimuthDegrees
+                    next.elevationDegrees = antenna.elevationDegrees
+                    next.feedLossDB = antenna.feedLossDB
+                    next.outOfBandRejectionDB = antenna.outOfBandRejectionDB
+                    next.bands = antenna.bands
+                    antenna = next
+                }
             )) {
                 ForEach(RadioAntennaType.allCases, id: \.self) { Text(L($0.rawValue)).tag($0) }
             }
@@ -222,10 +230,21 @@ struct RadioAntennaEditor: View {
     }
 
     private func patternPlot(vertical: Bool) -> some View {
-        VStack(spacing: 4) {
-            Text(L(vertical ? "Elevation Cut" : "Azimuth Cut"))
+        let canDrag = vertical
+            ? antenna.pattern != .uniform
+            : (antenna.pattern == .directional || antenna.pattern == .bidirectional)
+        let angleLabel: String = {
+            if !canDrag { return "" }
+            if vertical { return String(format: " · %+.0f°", antenna.elevationDegrees) }
+            return String(format: " · %.0f°", antenna.azimuthDegrees)
+        }()
+        return VStack(spacing: 4) {
+            Text(L(vertical ? "Elevation Cut" : "Azimuth Cut") + angleLabel)
                 .font(.system(size: 9))
+                .monospacedDigit()
                 .foregroundStyle(TVPropagationPalette.muted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Canvas { context, size in
                 let center = CGPoint(x: size.width / 2, y: size.height / 2)
                 let radius = min(center.x, center.y) - 3
@@ -255,10 +274,46 @@ struct RadioAntennaEditor: View {
                 trace.closeSubpath()
                 context.fill(trace, with: .color(accent.opacity(0.18)))
                 context.stroke(trace, with: .color(accent), lineWidth: 1)
+
+                if canDrag {
+                    let deg = vertical ? antenna.elevationDegrees : antenna.azimuthDegrees
+                    let rad = deg * .pi / 180
+                    let tip = CGPoint(x: center.x + radius * cos(rad), y: center.y - radius * sin(rad))
+                    var pointer = Path()
+                    pointer.move(to: center)
+                    pointer.addLine(to: tip)
+                    context.stroke(pointer, with: .color(accent.opacity(0.8)),
+                                   style: StrokeStyle(lineWidth: 0.9, dash: [2.5, 2]))
+                    let handle = CGRect(x: tip.x - 2.6, y: tip.y - 2.6, width: 5.2, height: 5.2)
+                    context.fill(Path(ellipseIn: handle), with: .color(accent))
+                    context.stroke(Path(ellipseIn: handle), with: .color(.white.opacity(0.9)), lineWidth: 0.6)
+                }
             }
             .frame(width: 100, height: 100)
             .background(.black.opacity(0.3))
-            .help(L("Relative pattern, 0 to −30 dB. Right is 0°, up is 90°."))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        guard canDrag else { return }
+                        let dx = Double(value.location.x - 50)
+                        let dy = Double(50 - value.location.y)
+                        guard hypot(dx, dy) > 4 else { return }
+                        if vertical {
+                            let angle = atan2(dy, abs(dx)) * 180 / .pi
+                            let clamped = min(RadioAntennaSettings.elevationRange.upperBound,
+                                              max(RadioAntennaSettings.elevationRange.lowerBound, angle.rounded()))
+                            antenna.elevationDegrees = clamped
+                        } else {
+                            var angle = atan2(dy, dx) * 180 / .pi
+                            if angle < 0 { angle += 360 }
+                            antenna.azimuthDegrees = min(360, max(0, angle.rounded()))
+                        }
+                    }
+            )
+            .help(canDrag
+                  ? L("Relative pattern, 0 to −30 dB. Right is 0°, up is 90°. Drag to aim main lobe.")
+                  : L("Relative pattern, 0 to −30 dB. Right is 0°, up is 90°."))
         }
     }
 }

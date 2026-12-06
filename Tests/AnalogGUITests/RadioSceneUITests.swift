@@ -510,4 +510,746 @@ final class RadioSceneUITests: XCTestCase {
         XCTAssertEqual(restored.settings.receivers[0].parameters.pwm, PWMSettings())
         XCTAssertEqual(restored.settings.receivers[0].parameters.ppm, PPMSettings())
     }
+
+    @MainActor func testSyncReceiverMatchesModeAndParametersAndSessionDirtyTracksEdits() throws {
+        let model = RadioSceneModel()
+        XCTAssertFalse(model.sessionState.dirty)
+
+        let txID = model.settings.transmitters[0].id
+        let rxID = model.settings.receivers[1].id
+        model.editTX(txID) { tx in
+            tx.mode = .lora
+            tx.carrierHz = 433_920_000
+            tx.parameters.lora.spreadingFactor = .sf9
+            tx.parameters.lora.bandwidth = .bw64k
+        }
+        XCTAssertTrue(model.sessionState.dirty)
+
+        // Frequency-only sync leaves RX mode untouched
+        model.syncReceiver(rxID, to: txID, matchMode: false)
+        XCTAssertEqual(model.settings.receivers[1].tuningHz, 433_920_000)
+        XCTAssertNotEqual(model.settings.receivers[1].mode, .lora)
+
+        // Full sync matches mode, frequency, and mode-specific parameters
+        model.syncReceiver(rxID, to: txID, matchMode: true)
+        XCTAssertEqual(model.settings.receivers[1].mode, .lora)
+        XCTAssertEqual(model.settings.receivers[1].tuningHz, 433_920_000)
+        XCTAssertEqual(model.settings.receivers[1].parameters.lora.spreadingFactor, .sf9)
+        XCTAssertEqual(model.settings.receivers[1].parameters.lora.bandwidth, .bw64k)
+
+        // Saving session clears dirty flag
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("analine-dirty-test-\(UUID().uuidString).analine")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try model.writeSession(to: url)
+        XCTAssertFalse(model.sessionState.dirty)
+
+        // Resetting a TX restores default mode/power and marks session dirty again
+        model.editTX(txID) { $0.powerDB = -18 }
+        model.resetTX(txID)
+        XCTAssertEqual(model.settings.transmitters[0].id, txID)
+        XCTAssertEqual(model.settings.transmitters[0].mode, .am)
+        XCTAssertEqual(model.settings.transmitters[0].powerDB, 0)
+        XCTAssertTrue(model.sessionState.dirty)
+    }
+
+    @MainActor func testPanoramaViewportTrackpadZoomAndPanMath() {
+        let full = RadioSceneSettings.sampleRate // 768 kHz
+
+        // Cursor-anchored pinch at 75% width (+192 kHz at 1×) keeps +192 kHz pinned under 75% at 2×
+        let zoomed = RadioPanoramaViewport.zoomAnchored(
+            currentZoom: 1.0,
+            currentPanHz: 0,
+            factor: 2.0,
+            anchorFraction: 0.75,
+            fullSpanHz: full
+        )
+        XCTAssertEqual(zoomed.zoom, 2.0, accuracy: 1e-6)
+        let newSpan = full / zoomed.zoom
+        let freqAtAnchor = zoomed.panHz + (0.75 - 0.5) * newSpan
+        XCTAssertEqual(freqAtAnchor, 192_000, accuracy: 1e-3)
+
+        // Zooming back out to 1× automatically recenters pan to 0 Hz
+        let zoomedOut = RadioPanoramaViewport.zoomAnchored(
+            currentZoom: zoomed.zoom,
+            currentPanHz: zoomed.panHz,
+            factor: 0.25,
+            anchorFraction: 0.75,
+            fullSpanHz: full
+        )
+        XCTAssertEqual(zoomedOut.zoom, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(zoomedOut.panHz, 0.0, accuracy: 1e-6)
+
+        // Horizontal trackpad pan shifts viewport proportionally and clamps to ±(full/2 - span/2)
+        let pannedLeft = RadioPanoramaViewport.panByPixels(
+            deltaX: -100,
+            width: 400,
+            currentZoom: 2.0,
+            currentPanHz: 0,
+            fullSpanHz: full
+        )
+        XCTAssertEqual(pannedLeft, 96_000, accuracy: 1e-3) // +25% of 384 kHz span
+
+        let clampedEdge = RadioPanoramaViewport.panByPixels(
+            deltaX: -10_000,
+            width: 400,
+            currentZoom: 2.0,
+            currentPanHz: 0,
+            fullSpanHz: full
+        )
+        XCTAssertEqual(clampedEdge, 192_000, accuracy: 1e-3)
+
+        // 1× horizontal swipe tunes RX center frequency directly and clamps to valid band
+        let tuned = RadioPanoramaViewport.tuneByPixels(
+            deltaX: -40,
+            width: 400,
+            currentTuningHz: 100_000_000,
+            spanHz: full
+        )
+        XCTAssertEqual(tuned, 100_076_800, accuracy: 1e-3)
+
+        // Smart magnify toggles 1× -> 4× anchored, then back to 1× centered
+        let smartIn = RadioPanoramaViewport.smartToggleZoom(
+            currentZoom: 1.0,
+            currentPanHz: 0,
+            anchorFraction: 0.25,
+            fullSpanHz: full
+        )
+        XCTAssertEqual(smartIn.zoom, 4.0, accuracy: 1e-6)
+        let smartAnchorFreq = smartIn.panHz + (0.25 - 0.5) * (full / smartIn.zoom)
+        XCTAssertEqual(smartAnchorFreq, -192_000, accuracy: 1e-3)
+
+        let smartOut = RadioPanoramaViewport.smartToggleZoom(
+            currentZoom: smartIn.zoom,
+            currentPanHz: smartIn.panHz,
+            anchorFraction: 0.25,
+            fullSpanHz: full
+        )
+        XCTAssertEqual(smartOut.zoom, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(smartOut.panHz, 0.0, accuracy: 1e-6)
+    }
+
+    @MainActor func testFreePanoramaProbeObservesDisjointBandIndependentlyOfReceivers() async throws {
+        let model = RadioSceneModel()
+        model.configure { s in
+            for i in s.transmitters.indices { s.transmitters[i].enabled = false }
+            s.transmitters[0].enabled = true
+            s.transmitters[0].mode = .am
+            s.transmitters[0].carrierHz = 433_920_000
+            s.transmitters[0].powerDB = 6
+            s.receivers[0].tuningHz = 100_000_000
+            s.receivers[1].tuningHz = 100_000_000
+            s.noiseDB = -100
+        }
+        model.setEnvironmentFreeMode(true)
+        model.editPanoramaProbe { p in
+            p.centerHz = 433_920_000
+            p.positionKm = 0
+            p.positionYKm = 0
+        }
+        XCTAssertTrue(model.settings.panoramaProbe.enabled)
+        XCTAssertEqual(model.settings.receivers[0].tuningHz, 100_000_000, "Free panorama must not alter RX tuning")
+
+        let processor = RadioSceneProcessor(startSample: 0)
+        var measuredFree: TVSpectrum?
+        var measuredRX0: TVSpectrum?
+        for _ in 0..<9 {
+            let f = try await processor.process(settings: model.settings, clips: [:]).frame
+            if let s = f.freePanorama { measuredFree = s }
+            if let e = f.receptions[model.settings.receivers[0].id]?.environment { measuredRX0 = e }
+        }
+        let freeSpec = try XCTUnwrap(measuredFree)
+        let rx0Env = try XCTUnwrap(measuredRX0)
+        XCTAssertEqual(freeSpec.centerHz, 433_920_000, accuracy: 1)
+        let freePeak = freeSpec.powerDB.max() ?? -120
+        let rx0Peak = rx0Env.powerDB.max() ?? -120
+        XCTAssertGreaterThan(freePeak, rx0Peak + 20, "Free panorama at 433.92 MHz must detect TX energy absent from RX at 100 MHz")
+
+        // Works even with zero receivers present
+        var zeroRX = model.settings
+        zeroRX.receivers = []
+        let zeroProcessor = RadioSceneProcessor(startSample: 0)
+        let zeroFrame = try await zeroProcessor.process(settings: zeroRX, clips: [:]).frame
+        XCTAssertNotNil(zeroFrame.freePanorama)
+        XCTAssertTrue(zeroFrame.receptions.isEmpty)
+    }
+
+    @MainActor func testEightInterferersLimitKindsDSPAndSessionPersistence() async throws {
+        let model = RadioSceneModel()
+        model.configure { s in
+            for i in s.transmitters.indices { s.transmitters[i].enabled = false }
+            s.receivers[0].tuningHz = 145_000_000
+            s.noiseDB = -100
+        }
+
+        // Add up to the hard limit of 8 interferers across all 6 waveforms
+        let kinds: [RadioInterfererKind] = [.cwTone, .bandNoise, .sweepChirp, .pulseRadar, .combSpurs, .broadbandImpulse, .cwTone, .bandNoise]
+        for kind in kinds {
+            XCTAssertNotNil(model.addInterferer(kind: kind, nearHz: 145_000_000))
+        }
+        XCTAssertEqual(model.settings.interferers.count, RadioSceneSettings.interfererSlots)
+        XCTAssertNil(model.addInterferer(kind: .cwTone), "Must cap independent interferers at 8 slots")
+
+        var tooMany = model.settings
+        tooMany.interferers.append(RadioSceneInterferer())
+        XCTAssertThrowsError(try tooMany.validate(), "Core validation must reject more than 8 interferers")
+
+        // Run DSP with all 8 interferers active and confirm strong RF energy enters RX1's window
+        let processor = RadioSceneProcessor(startSample: 0)
+        var measuredEnv: TVSpectrum?
+        for _ in 0..<9 {
+            let f = try await processor.process(settings: model.settings, clips: [:]).frame
+            if let e = f.receptions[model.settings.receivers[0].id]?.environment { measuredEnv = e }
+        }
+        let rx0Env = try XCTUnwrap(measuredEnv)
+        XCTAssertGreaterThan(rx0Env.powerDB.max() ?? -120, -40, "Active interferers must inject measurable RF power into RX")
+
+        // Save and restore session with 8 interferers + free panorama probe enabled
+        model.setEnvironmentFreeMode(true)
+        model.editPanoramaProbe { $0.centerHz = 145_050_000; $0.positionKm = 1.2 }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("analine-jam-free-\(UUID().uuidString).analine")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try model.writeSession(to: url)
+
+        let restored = RadioSceneModel()
+        let doc = try RadioSessionDocument.read(from: url)
+        try restored.restoreSession(doc, from: url)
+        XCTAssertEqual(restored.settings.interferers.count, 8)
+        XCTAssertEqual(restored.settings.interferers, model.settings.interferers)
+        XCTAssertTrue(restored.environmentFreeMode)
+        XCTAssertEqual(restored.settings.panoramaProbe.centerHz, 145_050_000, accuracy: 1)
+        XCTAssertEqual(restored.settings.panoramaProbe.positionKm, 1.2, accuracy: 0.01)
+    }
+
+    func testWebSDRProxyParsingAndURLSessionConfiguration() throws {
+        // HTTP, HTTPS, SOCKS5, credentials, and host:port shorthand
+        let http = try XCTUnwrap(RadioProxyEndpoint.parse("http://127.0.0.1:7890"))
+        XCTAssertEqual(http.scheme, .http)
+        XCTAssertEqual(http.host, "127.0.0.1")
+        XCTAssertEqual(http.port, 7890)
+        XCTAssertNil(http.username)
+
+        let https = try XCTUnwrap(RadioProxyEndpoint.parse("https://proxy.example.com:8443"))
+        XCTAssertEqual(https.scheme, .https)
+        XCTAssertEqual(https.port, 8443)
+
+        let socks = try XCTUnwrap(RadioProxyEndpoint.parse("socks5h://alice:s3cr3t@127.0.0.1:1080"))
+        XCTAssertEqual(socks.scheme, .socks5)
+        XCTAssertEqual(socks.host, "127.0.0.1")
+        XCTAssertEqual(socks.port, 1080)
+        XCTAssertEqual(socks.username, "alice")
+        XCTAssertEqual(socks.password, "s3cr3t")
+
+        let shorthand = try XCTUnwrap(RadioProxyEndpoint.parse("127.0.0.1:7891"))
+        XCTAssertEqual(shorthand.scheme, .http)
+        XCTAssertEqual(shorthand.port, 7891)
+
+        XCTAssertNil(RadioProxyEndpoint.parse(""))
+        XCTAssertNil(RadioProxyEndpoint.parse("127.0.0.1")) // missing port
+        XCTAssertNil(RadioProxyEndpoint.parse("ftp://127.0.0.1:21"))
+
+        let defaultURL = try XCTUnwrap(URL(string: "https://cdn.aethersdr.com/kiwi.json"))
+        let httpConfig = RadioNetworkConfigSnapshot(proxyMode: .custom, customProxy: http, kiwiDirectoryURL: defaultURL)
+            .makeURLSessionConfiguration()
+        let httpDict = try XCTUnwrap(httpConfig.connectionProxyDictionary)
+        XCTAssertEqual(httpDict["HTTPEnable"] as? Int, 1)
+        XCTAssertEqual(httpDict["HTTPProxy"] as? String, "127.0.0.1")
+        XCTAssertEqual(httpDict["HTTPPort"] as? Int, 7890)
+        XCTAssertEqual(httpDict["HTTPSEnable"] as? Int, 1)
+
+        let socksConfig = RadioNetworkConfigSnapshot(proxyMode: .custom, customProxy: socks, kiwiDirectoryURL: defaultURL)
+            .makeURLSessionConfiguration()
+        let socksDict = try XCTUnwrap(socksConfig.connectionProxyDictionary)
+        XCTAssertEqual(socksDict["SOCKSEnable"] as? Int, 1)
+        XCTAssertEqual(socksDict["SOCKSProxy"] as? String, "127.0.0.1")
+        XCTAssertEqual(socksDict["SOCKSPort"] as? Int, 1080)
+        XCTAssertEqual(socksDict["SOCKSUser"] as? String, "alice")
+        XCTAssertEqual(socksDict["SOCKSPassword"] as? String, "s3cr3t")
+
+        let directConfig = RadioNetworkConfigSnapshot(proxyMode: .direct, customProxy: http, kiwiDirectoryURL: defaultURL)
+            .makeURLSessionConfiguration()
+        XCTAssertTrue((directConfig.connectionProxyDictionary ?? [:]).isEmpty)
+    }
+
+    func testKiwiDirectoryJSONParsingAndAPIPolicyFiltering() throws {
+        let json = """
+        [
+          {
+            "name": "Tokyo HF Kiwi",
+            "url": "http://jp-kiwi.example.net:8073",
+            "loc": "Tokyo, JP",
+            "ant": "Wellbrook Loop",
+            "bands": "0-30000000",
+            "users": 1,
+            "users_max": 4,
+            "snr": "28,24",
+            "offline": "no",
+            "api_policy": "allow"
+          },
+          {
+            "name": "Zurich Web-888",
+            "host": "zh-888.example.ch",
+            "port": 8073,
+            "sdr_hw": "Web-888 SDR",
+            "loc": "Zurich, CH",
+            "users": 2,
+            "users_max": 13,
+            "snr": 32,
+            "api_allowed": true
+          },
+          {
+            "name": "Blocked Policy Kiwi",
+            "url": "http://blocked.example.org:8073",
+            "users": 0,
+            "users_max": 4,
+            "api_policy": "deny"
+          },
+          {
+            "name": "Password Locked Kiwi",
+            "url": "http://locked.example.org:8073",
+            "users": 0,
+            "users_max": 4,
+            "password_required": true
+          },
+          {
+            "name": "Offline Station",
+            "url": "http://offline.example.org:8073",
+            "users": 0,
+            "users_max": 4,
+            "offline": true
+          }
+        ]
+        """
+        let parsed = try RadioWebSDRDirectoryParser.parseKiwiJSON(Data(json.utf8))
+        XCTAssertEqual(parsed.count, 5)
+
+        // Highest SNR open server sorts first (Zurich Web-888, snr 32 > Tokyo Kiwi, snr 28)
+        XCTAssertEqual(parsed[0].name, "Zurich Web-888")
+        XCTAssertEqual(parsed[0].platform, .web888)
+        XCTAssertTrue(parsed[0].allowsThirdPartyAPI)
+        XCTAssertTrue(parsed[0].hasFreeSlot)
+
+        let tokyo = try XCTUnwrap(parsed.first { $0.name == "Tokyo HF Kiwi" })
+        XCTAssertEqual(tokyo.platform, .kiwiSDR)
+        XCTAssertEqual(tokyo.host, "jp-kiwi.example.net")
+        XCTAssertEqual(tokyo.port, 8073)
+        XCTAssertEqual(tokyo.snr ?? 0, 28, accuracy: 0.01)
+        XCTAssertTrue(tokyo.allowsThirdPartyAPI)
+
+        let blocked = try XCTUnwrap(parsed.first { $0.name == "Blocked Policy Kiwi" })
+        XCTAssertFalse(blocked.allowsThirdPartyAPI)
+
+        let locked = try XCTUnwrap(parsed.first { $0.name == "Password Locked Kiwi" })
+        XCTAssertFalse(locked.allowsThirdPartyAPI)
+
+        let offline = try XCTUnwrap(parsed.first { $0.name == "Offline Station" })
+        XCTAssertTrue(offline.offline)
+        XCTAssertFalse(offline.hasFreeSlot)
+
+        // Manual endpoint parsing
+        let manual = try XCTUnwrap(RadioWebSDRDirectoryParser.parseManualEndpoint("https://phantom.example.com/sdr", defaultPort: 8901))
+        XCTAssertEqual(manual.host, "phantom.example.com")
+        XCTAssertEqual(manual.port, 443)
+        XCTAssertTrue(manual.useTLS)
+        XCTAssertEqual(manual.path, "/sdr")
+    }
+
+    func testWebSDRBinaryProtocolCodecsAndExternalIQInjection() throws {
+        // 1. KiwiSDR /SND binary IQ frame (BE + LE + ADPCM rejection)
+        var kiwiBE = Data([0x53, 0x4E, 0x44, KiwiSNDFrameParser.flagStereoIQ]) // "SND", stereo/IQ BE
+        kiwiBE.append(contentsOf: [0x2A, 0x00, 0x00, 0x00]) // seq = 42 LE
+        kiwiBE.append(contentsOf: [0x02, 0x3A]) // s-meter raw = 570 -> -70.0 dBm
+        kiwiBE.append(contentsOf: [UInt8](repeating: 0, count: 10)) // 10-byte GPS header
+        // Sample 0: I = +16384 (0x4000), Q = -16384 (0xC000)
+        kiwiBE.append(contentsOf: [0x40, 0x00, 0xC0, 0x00])
+        let parsedBE = try XCTUnwrap(KiwiSNDFrameParser.parse(kiwiBE, expectIQ: true))
+        XCTAssertEqual(parsedBE.sequence, 42)
+        XCTAssertEqual(parsedBE.sMeterDBm, -70.0, accuracy: 0.05)
+        XCTAssertEqual(parsedBE.i.count, 1)
+        XCTAssertEqual(parsedBE.i[0], 0.5, accuracy: 1e-4)
+        XCTAssertEqual(parsedBE.q[0], -0.5, accuracy: 1e-4)
+
+        // Little-endian Kiwi IQ frame
+        var kiwiLE = kiwiBE
+        kiwiLE[3] = KiwiSNDFrameParser.flagStereoIQ | KiwiSNDFrameParser.flagLittleEndian
+        kiwiLE[20] = 0x00; kiwiLE[21] = 0x40
+        kiwiLE[22] = 0x00; kiwiLE[23] = 0xC0
+        let parsedLE = try XCTUnwrap(KiwiSNDFrameParser.parse(kiwiLE, expectIQ: true))
+        XCTAssertEqual(parsedLE.i[0], 0.5, accuracy: 1e-4)
+        XCTAssertEqual(parsedLE.q[0], -0.5, accuracy: 1e-4)
+
+        // Compressed ADPCM frame must be rejected for IQ mode
+        var kiwiCompressed = kiwiBE
+        kiwiCompressed[3] = KiwiSNDFrameParser.flagCompressed
+        XCTAssertNil(KiwiSNDFrameParser.parse(kiwiCompressed, expectIQ: true))
+
+        // 2. SpyServer protocol header + IQ decoding (INT16 & FLOAT)
+        let hello = SpyServerProtocol.encodeHello(clientName: "AnaLine")
+        XCTAssertEqual(hello.count, 12 + "AnaLine".utf8.count)
+        let setFreq = SpyServerProtocol.encodeSetSetting(SpyServerProtocol.settingIQFrequency, value: 14_074_000)
+        XCTAssertEqual(setFreq.count, 16)
+
+        var spyBody = Data()
+        var i16: Int16 = 8192
+        var q16: Int16 = -8192
+        withUnsafeBytes(of: &i16) { spyBody.append(contentsOf: $0) }
+        withUnsafeBytes(of: &q16) { spyBody.append(contentsOf: $0) }
+        let (spyI, spyQ) = try XCTUnwrap(SpyServerProtocol.decodeIQ(type: SpyServerProtocol.msgTypeInt16IQ, body: spyBody))
+        XCTAssertEqual(spyI[0], 0.25, accuracy: 1e-4)
+        XCTAssertEqual(spyQ[0], -0.25, accuracy: 1e-4)
+
+        // 3. RTL-TCP command encoding & uint8 IQ decoding
+        let rtlCmd = RTLTCPProtocol.encodeCommand(0x01, value: 145_000_000)
+        XCTAssertEqual(rtlCmd.count, 5)
+        XCTAssertEqual(rtlCmd[0], 0x01)
+        let (rtlI, rtlQ) = RTLTCPProtocol.decodeUInt8IQ(Data([255, 0]))
+        XCTAssertEqual(rtlI[0], 1.0, accuracy: 0.01)
+        XCTAssertEqual(rtlQ[0], -1.0, accuracy: 0.01)
+
+        // 4. Whole-environment external IQ injection:
+        //    - Local TX on air at 14.200 MHz must be completely bypassed
+        //    - RX1 (14.200 MHz) receives the 1 kHz USB tone at center
+        //    - RX2 (14.202 MHz, +2 kHz offset inside the same 12 kS/s IQ stream) receives the 3 kHz tone shifted to 1 kHz
+        //    - Panorama environment spectrum spans the exact 12 kHz native IQ window (1× = full IQ window, 16× = 750 Hz)
+        let buffer = RadioExternalIQBuffer()
+        let iqRate = 12_000.0
+        let totalIn = 6_000 // 0.5 seconds of 12 kS/s IQ
+        var srcI = [Float](repeating: 0, count: totalIn)
+        var srcQ = [Float](repeating: 0, count: totalIn)
+        for n in 0..<totalIn {
+            let ph1 = 2.0 * Double.pi * 1_000.0 * Double(n) / iqRate
+            let ph2 = 2.0 * Double.pi * 3_000.0 * Double(n) / iqRate
+            srcI[n] = 0.4 * Float(cos(ph1) + cos(ph2))
+            srcQ[n] = 0.4 * Float(sin(ph1) + sin(ph2))
+        }
+        buffer.push(i: srcI, q: srcQ, sampleRate: iqRate)
+        let nativeSnap = try XCTUnwrap(buffer.nativeSpectrumWindow())
+        XCTAssertEqual(nativeSnap.rate, 12_000.0, accuracy: 0.1)
+        XCTAssertEqual(nativeSnap.i.count, 2048)
+
+        var settings = RadioSceneSettings.defaultScene()
+        // Keep TX0 enabled at full power to prove whole-environment external IQ completely bypasses local TXs
+        settings.transmitters[0].enabled = true
+        settings.transmitters[0].carrierHz = 14_200_000
+        settings.noiseDB = -120
+        settings.receivers[0].mode = .usb
+        settings.receivers[0].tuningHz = 14_200_000
+        settings.receivers[1].mode = .usb
+        settings.receivers[1].tuningHz = 14_202_000
+        let rx0ID = settings.receivers[0].id
+        let rx1ID = settings.receivers[1].id
+
+        var engine = RadioSceneEngine()
+        var rx0Peak: Float = -120
+        var rx1Peak: Float = -120
+        var measuredEnv: TVSpectrum?
+        for block in 0..<9 {
+            let (i768, q768) = buffer.popResampled(outputCount: 16_384, targetRate: RadioSceneSettings.sampleRate)
+            let chunk = RadioExternalIQChunk(
+                i: i768, q: q768,
+                centerHz: 14_200_000,
+                nativeI: nativeSnap.i,
+                nativeQ: nativeSnap.q,
+                nativeSampleRateHz: nativeSnap.rate
+            )
+            let frame = try engine.process(
+                [:],
+                count: 1024,
+                settings: settings,
+                externalEnvironmentIQ: chunk,
+                measure: block % 4 == 0
+            )
+            XCTAssertTrue(frame.transmitSpectra.isEmpty, "Local TX spectra must be bypassed in external WebSDR environment")
+            let rx0 = try XCTUnwrap(frame.receptions[rx0ID])
+            let rx1 = try XCTUnwrap(frame.receptions[rx1ID])
+            rx0Peak = max(rx0Peak, rx0.levelDB)
+            rx1Peak = max(rx1Peak, rx1.levelDB)
+            if let env = rx0.environment { measuredEnv = env }
+        }
+        XCTAssertGreaterThan(rx0Peak, -30, "RX1 at stream center must recover the +1 kHz USB tone")
+        XCTAssertGreaterThan(rx1Peak, -30, "RX2 at +2 kHz offset must recover the +3 kHz tone from the same WebSDR environment")
+        let env = try XCTUnwrap(measuredEnv)
+        XCTAssertEqual(env.centerHz, 14_200_000, accuracy: 1)
+        XCTAssertEqual(env.sampleRate, 12_000.0, accuracy: 1, "Panorama 1× window must match native WebSDR IQ window")
+
+        // Verify continuous free zoom across the 12 kHz IQ window (1× = 12 kHz, 16× = 750 Hz)
+        let zoomed16 = RadioPanoramaViewport.zoomAnchored(
+            currentZoom: 1.0, currentPanHz: 0, factor: 20.0, anchorFraction: 0.5, fullSpanHz: env.sampleRate
+        )
+        XCTAssertEqual(zoomed16.zoom, 16.0, accuracy: 1e-6)
+        XCTAssertEqual(env.sampleRate / zoomed16.zoom, 750.0, accuracy: 1e-3)
+        let zoomedOut = RadioPanoramaViewport.zoomAnchored(
+            currentZoom: 2.0, currentPanHz: 1000, factor: 0.1, anchorFraction: 0.5, fullSpanHz: env.sampleRate
+        )
+        XCTAssertEqual(zoomedOut.zoom, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(zoomedOut.panHz, 0.0, accuracy: 1e-6)
+    }
+
+    @MainActor func testHoldResetGateAndWholeEnvironmentModeSwitch() {
+        // 1. Hold-to-reset gate rejects quick clicks and fires exactly once on full hold
+        var gate = RadioHoldGate(duration: 0.75)
+        gate.begin()
+        XCTAssertFalse(gate.update(elapsed: 0.20))
+        XCTAssertEqual(gate.progress, 0.20 / 0.75, accuracy: 1e-4)
+        XCTAssertTrue(gate.end(), "Releasing early must report aborted hold without firing")
+
+        gate.begin()
+        XCTAssertFalse(gate.update(elapsed: 0.60))
+        XCTAssertTrue(gate.update(elapsed: 0.75), "Reaching hold duration must fire confirmation")
+        XCTAssertFalse(gate.update(elapsed: 0.90), "Must not double-fire while button remains held")
+        XCTAssertFalse(gate.end(), "Releasing after confirmation must not report abort")
+
+        // 2. Whole-environment toggle switches cleanly between Local RF and WebSDR
+        let model = RadioSceneModel()
+        XCTAssertEqual(model.environmentMode, .local)
+        XCTAssertFalse(model.webSDR.isEnvironmentActive)
+
+        model.toggleEnvironmentMode()
+        XCTAssertEqual(model.environmentMode, .webSDR)
+        XCTAssertTrue(model.webSDR.isEnvironmentActive)
+        // Idle WebSDR environment still supplies silent external IQ so local TXs never leak
+        let idleChunk = model.webSDR.pullEnvironmentIQ(rfCount: 16_384, fallbackCenterHz: 10_000_000)
+        XCTAssertNotNil(idleChunk)
+        XCTAssertEqual(idleChunk?.i.count, 16_384)
+
+        model.toggleEnvironmentMode()
+        XCTAssertEqual(model.environmentMode, .local)
+        XCTAssertFalse(model.webSDR.isEnvironmentActive)
+        XCTAssertNil(model.webSDR.pullEnvironmentIQ(rfCount: 16_384, fallbackCenterHz: 10_000_000))
+    }
+
+    @MainActor func testWebSDRWidebandWaterfallParserPeakFinderAndBandPresets() throws {
+        // 1. KiwiSDR /W/F full-band 0–30 MHz frame (zoom = 0, x_bin_server = 0, 1024 bins)
+        var wfFull = Data([0x57, 0x2F, 0x46, 0x00]) // "W/F\0"
+        wfFull.append(contentsOf: [0, 0, 0, 0])     // x_bin_server = 0
+        wfFull.append(contentsOf: [0, 0, 0, 0])     // zoom = 0, uncompressed
+        wfFull.append(contentsOf: [7, 0, 0, 0])     // seq = 7
+        var bins = [UInt8](repeating: 135, count: 1024) // -120 dBm floor -> -88 dB display
+        // Inject two strong HF carriers: ~7.1 MHz and ~14.2 MHz
+        bins[242] = 215 // ~7.10 MHz (-40 dBm -> -8 dB display)
+        bins[485] = 225 // ~14.22 MHz (-30 dBm -> 0 dB display)
+        wfFull.append(contentsOf: bins)
+
+        let parsedFull = try XCTUnwrap(KiwiWaterfallFrameParser.parse(wfFull))
+        XCTAssertEqual(parsedFull.zoom, 0)
+        XCTAssertEqual(parsedFull.sequence, 7)
+        XCTAssertEqual(parsedFull.spanHz, 30_000_000, accuracy: 1)
+        XCTAssertEqual(parsedFull.centerHz, 15_000_000, accuracy: 1)
+        XCTAssertEqual(parsedFull.powerDB.count, 1024)
+
+        // Compressed W/F frame must be rejected safely
+        var wfCompressed = wfFull
+        wfCompressed[10] = 0x01 // bit 16 = 0x00010000
+        XCTAssertNil(KiwiWaterfallFrameParser.parse(wfCompressed))
+
+        // 2. Peak finder detects both carriers and steps forward/backward cleanly
+        let spectrum = parsedFull.toSpectrum()
+        let peaks = RadioSpectrumPeakFinder.peaks(in: spectrum)
+        XCTAssertEqual(peaks.count, 2)
+        XCTAssertEqual(peaks[0].frequencyHz, 7_104_492, accuracy: 50_000)
+        XCTAssertEqual(peaks[1].frequencyHz, 14_223_632, accuracy: 50_000)
+
+        let nextFrom5M = try XCTUnwrap(RadioSpectrumPeakFinder.stepPeak(in: spectrum, from: 5_000_000, direction: .next))
+        XCTAssertEqual(nextFrom5M.frequencyHz, peaks[0].frequencyHz, accuracy: 1)
+        let nextFrom10M = try XCTUnwrap(RadioSpectrumPeakFinder.stepPeak(in: spectrum, from: 10_000_000, direction: .next))
+        XCTAssertEqual(nextFrom10M.frequencyHz, peaks[1].frequencyHz, accuracy: 1)
+        let prevFrom10M = try XCTUnwrap(RadioSpectrumPeakFinder.stepPeak(in: spectrum, from: 10_000_000, direction: .previous))
+        XCTAssertEqual(prevFrom10M.frequencyHz, peaks[0].frequencyHz, accuracy: 1)
+
+        // 3. SpyServer UINT8_FFT wideband spectrum decoding
+        let spyFFT = try XCTUnwrap(SpyServerProtocol.decodeUInt8FFT(body: Data(repeating: 128, count: 1024), centerHz: 145_000_000, spanHz: 2_500_000))
+        XCTAssertEqual(spyFFT.sampleRate, 2_500_000, accuracy: 1)
+        XCTAssertEqual(spyFFT.centerHz, 145_000_000, accuracy: 1)
+        XCTAssertEqual(spyFFT.powerDB.count, 1024)
+
+        // 4. Band presets and peak jump drive RadioSceneModel cleanly
+        let model = RadioSceneModel()
+        model.setEnvironmentMode(.webSDR)
+        let preset20m = try XCTUnwrap(RadioWebSDRBandPreset.hfPresets.first { $0.id == "20m" })
+        model.applyWebSDRBandPreset(preset20m)
+        XCTAssertEqual(model.webSDR.environmentState.widebandZoom, preset20m.kiwiZoom)
+        XCTAssertEqual(model.settings.receivers[0].tuningHz, preset20m.tuningHz, accuracy: 1)
+        XCTAssertEqual(model.settings.receivers[0].mode, .usb)
+
+        model.webSDR.widebandHistory.render(spectrum, time: 0.1)
+        model.editRX(model.settings.receivers[0].id) { $0.tuningHz = 5_000_000 }
+        let jumped = try XCTUnwrap(model.jumpToWebSDRPeak(direction: .next))
+        XCTAssertEqual(jumped, peaks[0].frequencyHz, accuracy: 1)
+        XCTAssertEqual(model.settings.receivers[0].tuningHz, peaks[0].frequencyHz, accuracy: 1)
+    }
+
+    @MainActor func testRadioSceneUndoRedoStackCoalescingAndModelIntegration() throws {
+        // 1. Pure stack coalesces rapid drags within 0.65s into a single undo entry
+        var stack = RadioSceneUndoStack(maxDepth: 50, coalesceWindow: 0.65)
+        let s0 = RadioSceneSettings.defaultScene()
+        var s1 = s0; s1.transmitters[0].powerDB = -6
+        var s2 = s0; s2.transmitters[0].powerDB = -12
+        var s3 = s0; s3.transmitters[0].powerDB = -18
+        let snap0 = RadioSceneSnapshot(settings: s0, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
+        let snap1 = RadioSceneSnapshot(settings: s1, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
+        let snap2 = RadioSceneSnapshot(settings: s2, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
+        let snap3 = RadioSceneSnapshot(settings: s3, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
+
+        stack.record(before: snap0, after: snap1, actionName: "TX 01", coalesceKey: "tx:0", timestamp: 10.0)
+        stack.record(before: snap1, after: snap2, actionName: "TX 01", coalesceKey: "tx:0", timestamp: 10.1)
+        stack.record(before: snap2, after: snap3, actionName: "TX 01", coalesceKey: "tx:0", timestamp: 10.2)
+        XCTAssertEqual(stack.undoStack.count, 1, "Continuous drag must coalesce into a single undo step")
+
+        let undone = try XCTUnwrap(stack.undo(current: snap3))
+        XCTAssertEqual(undone.snapshot, snap0)
+        XCTAssertTrue(stack.canRedo)
+        let redone = try XCTUnwrap(stack.redo(current: snap0))
+        XCTAssertEqual(redone.snapshot, snap3)
+        XCTAssertFalse(stack.canRedo)
+
+        // After coalesce window expires, a new edit starts a distinct undo step
+        var s4 = s3; s4.transmitters[0].powerDB = -24
+        let snap4 = RadioSceneSnapshot(settings: s4, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
+        stack.record(before: snap3, after: snap4, actionName: "TX 01", coalesceKey: "tx:0", timestamp: 12.0)
+        XCTAssertEqual(stack.undoStack.count, 2)
+
+        // 2. End-to-end RadioSceneModel undo/redo across TX, interferers, RX, and solo
+        let model = RadioSceneModel()
+        XCTAssertFalse(model.undoState.canUndo)
+        XCTAssertFalse(model.undoState.canRedo)
+
+        let tx0 = model.settings.transmitters[0].id
+        let origFreq = model.settings.transmitters[0].carrierHz
+        model.editTX(tx0) { $0.carrierHz = 145_000_000 }
+        XCTAssertTrue(model.undoState.canUndo)
+        XCTAssertEqual(model.settings.transmitters[0].carrierHz, 145_000_000)
+
+        let jam = try XCTUnwrap(model.addInterferer(kind: .sweepChirp, nearHz: 145_000_000))
+        XCTAssertEqual(model.settings.interferers.count, 1)
+
+        model.addRX()
+        XCTAssertEqual(model.settings.receivers.count, 3)
+
+        // Undo Add RX -> 2 RX
+        XCTAssertTrue(model.undo())
+        XCTAssertEqual(model.settings.receivers.count, 2)
+        XCTAssertTrue(model.undoState.canRedo)
+
+        // Undo Add Interferer -> 0 interferers
+        XCTAssertTrue(model.undo())
+        XCTAssertEqual(model.settings.interferers.count, 0)
+
+        // Undo TX edit -> original frequency
+        XCTAssertTrue(model.undo())
+        XCTAssertEqual(model.settings.transmitters[0].carrierHz, origFreq)
+        XCTAssertFalse(model.undoState.canUndo)
+
+        // Redo all 3 steps cleanly
+        XCTAssertTrue(model.redo())
+        XCTAssertEqual(model.settings.transmitters[0].carrierHz, 145_000_000)
+        XCTAssertTrue(model.redo())
+        XCTAssertEqual(model.settings.interferers.first?.id, jam.id)
+        XCTAssertTrue(model.redo())
+        XCTAssertEqual(model.settings.receivers.count, 3)
+        XCTAssertFalse(model.undoState.canRedo)
+    }
+
+    @MainActor func testWaterfallReprojectionPreservesHistoryAndSpeedControlsVerticalScale() throws {
+        // 1. Reprojection shifts & rescales existing waterfall pixels without blanking on retune or zoom
+        let history = TVSpectrumHistory(
+            width: 128,
+            height: 24,
+            rowsPerSecond: 12,
+            preserveOnRetune: true,
+            fillScrollGaps: true
+        )
+        var bins = [Float](repeating: -95, count: 128)
+        // Bright carrier peak at +25% of span (+12.5 kHz in 50 kHz span centered at 10.000 MHz -> 10.0125 MHz)
+        bins[96] = -10
+        let spec0 = TVSpectrum(sampleRate: 50_000, centerHz: 10_000_000, powerDB: bins)
+        history.update(spec0, time: 1.0)
+        history.update(spec0, time: 1.5) // scrolls 6 rows down
+
+        // Instant retune to 10.0125 MHz -> peak must shift cleanly from col 96 to center col 64 (zero blanking!)
+        history.reproject(centerHz: 10_012_500)
+        XCTAssertEqual(history.spectrum?.centerHz ?? 0, 10_012_500, accuracy: 1)
+        let shiftedTrace = history.trace
+        XCTAssertEqual(shiftedTrace.count, 128)
+        XCTAssertGreaterThan(shiftedTrace[64], -20, "Existing carrier peak must move to center instead of wiping black")
+
+        // Instant zoom in (50 kHz -> 25 kHz centered at 10.0125 MHz) keeps peak centered at col 64
+        history.reproject(centerHz: 10_012_500, sampleRate: 25_000)
+        XCTAssertEqual(history.spectrum?.sampleRate ?? 0, 25_000, accuracy: 1)
+        XCTAssertGreaterThan(history.trace[64], -20, "Zooming must rescale existing waterfall rather than wiping black")
+
+        // High-speed scroll fills multi-row shift cleanly with no black zebra scanline gaps
+        history.rowsPerSecond = 48
+        history.update(TVSpectrum(sampleRate: 25_000, centerHz: 10_012_500, powerDB: bins), time: 1.6) // dt=0.1 -> ~4-5 rows
+        let imgData = try XCTUnwrap(history.image?.dataProvider?.data) as Data
+        XCTAssertEqual(imgData[128 * 4 + 3], 255, "High-speed scroll gap must be filled cleanly")
+
+        // 2. RadioSceneModel waterfall speed propagates to all RX, Free Panorama & WebSDR wideband histories
+        let model = RadioSceneModel()
+        let prevSpeed = model.waterfallSpeed.speedMultiplier
+        defer { model.setWaterfallSpeed(prevSpeed) }
+
+        model.setWaterfallSpeed(25.0)
+        XCTAssertEqual(model.waterfallSpeed.rowsPerSecond, 300.0, accuracy: 0.1)
+        XCTAssertEqual(model.waterfallSpeed.visibleSeconds, 0.4, accuracy: 0.01)
+        XCTAssertEqual(model.waterfallSpeed.timeSpanBadge, "−400 ms")
+        let rx0 = model.settings.receivers[0].id
+        XCTAssertEqual(model.rxDisplay(rx0).history.rowsPerSecond, 300.0, accuracy: 0.1)
+        XCTAssertEqual(model.rxDisplay(rx0).environmentHistory.rowsPerSecond, 300.0, accuracy: 0.1)
+        XCTAssertEqual(model.freePanoramaDisplay.history.rowsPerSecond, 300.0, accuracy: 0.1)
+        XCTAssertEqual(model.webSDR.widebandHistory.rowsPerSecond, 300.0, accuracy: 0.1)
+
+        model.setWaterfallSpeed(0.25)
+        XCTAssertEqual(model.waterfallSpeed.visibleSeconds, 40.0, accuracy: 0.1)
+        XCTAssertEqual(model.rxDisplay(rx0).history.rowsPerSecond, 3.0, accuracy: 0.1)
+    }
+
+    @MainActor func testLocalWidebandPanoramaSynthesisZoomAndPeakJump() throws {
+        // 1. Viewport math spans continuously from 48 kHz (×16) -> 768 kHz (IQ) -> 2998.2 MHz (1.8–3000 MHz)
+        let zoomedOut = RadioLocalWidebandViewport.zoomAnchored(
+            currentCenterHz: 100_000_000,
+            currentSpanHz: RadioLocalWidebandViewport.iqSpanHz,
+            factor: 0.0001,
+            anchorFraction: 0.5
+        )
+        XCTAssertEqual(zoomedOut.spanHz, RadioLocalWidebandViewport.fullBandSpanHz, accuracy: 1)
+        XCTAssertEqual(zoomedOut.centerHz, (1_800_000 + 3_000_000_000) / 2.0, accuracy: 1)
+
+        let zoomedIn = RadioLocalWidebandViewport.zoomAnchored(
+            currentCenterHz: 145_000_000,
+            currentSpanHz: 20_000_000,
+            factor: 10_000,
+            anchorFraction: 0.5
+        )
+        XCTAssertEqual(zoomedIn.spanHz, RadioLocalWidebandViewport.minSpanHz, accuracy: 1)
+
+        // 2. Full 1.8–3000 MHz synthesis detects cross-band transmitters (50.1 MHz & 2412 MHz) simultaneously
+        let model = RadioSceneModel()
+        model.configure { s in
+            for i in s.transmitters.indices { s.transmitters[i].enabled = false }
+            s.transmitters[0].enabled = true
+            s.transmitters[0].carrierHz = 50_100_000
+            s.transmitters[0].powerDB = 6
+            s.transmitters[1].enabled = true
+            s.transmitters[1].carrierHz = 2_412_000_000
+            s.transmitters[1].powerDB = 12
+            s.noiseDB = -95
+            s.receivers[0].tuningHz = 100_000_000
+        }
+        model.setLocalWidebandWindow(
+            active: true,
+            centerHz: (1_800_000 + 3_000_000_000) / 2.0,
+            spanHz: RadioLocalWidebandViewport.fullBandSpanHz
+        )
+        let spec = try XCTUnwrap(model.localWidebandHistory.spectrum)
+        XCTAssertEqual(spec.sampleRate, RadioLocalWidebandViewport.fullBandSpanHz, accuracy: 1)
+        let peaks = RadioSpectrumPeakFinder.peaks(in: spec, thresholdAboveFloorDB: 8.0)
+        XCTAssertTrue(peaks.contains { abs($0.frequencyHz - 50_100_000) < 5_000_000 }, "Full-band local waterfall must show 50.1 MHz TX")
+        XCTAssertTrue(peaks.contains { abs($0.frequencyHz - 2_412_000_000) < 5_000_000 }, "Full-band local waterfall must show 2412 MHz TX")
+
+        // 3. Peak jump in local wideband moves RX1 across bands to 2412 MHz
+        let jumped = try XCTUnwrap(model.jumpToLocalWidebandPeak(direction: .next))
+        XCTAssertEqual(jumped, 2_412_000_000, accuracy: 5_000_000)
+        XCTAssertEqual(model.settings.receivers[0].tuningHz, jumped, accuracy: 1)
+    }
 }

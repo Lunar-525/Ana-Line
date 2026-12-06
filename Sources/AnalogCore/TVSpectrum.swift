@@ -10,6 +10,12 @@ public struct TVSpectrum: Sendable {
     public let powerDB: [Float]
     public var binHz: Double { sampleRate / Double(powerDB.count) }
     public var resolutionHz: Double { binHz * 1.5 } // Hann equivalent noise bandwidth
+
+    public init(sampleRate: Double, centerHz: Double, powerDB: [Float]) {
+        self.sampleRate = sampleRate
+        self.centerHz = centerHz
+        self.powerDB = powerDB
+    }
 }
 
 /// The FFT plan and window are immutable; each call owns all working buffers.

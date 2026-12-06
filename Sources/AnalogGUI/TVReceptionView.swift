@@ -13,20 +13,49 @@ import CoreGraphics
 final class TVSpectrumHistory: ObservableObject, @unchecked Sendable {
     static let width = 512, height = 100
     let width: Int, height: Int
+    let preserveOnRetune: Bool
+    let fillScrollGaps: Bool
     private let lock = NSLock()
     private var pixels: [UInt8]
     private var _image: CGImage?
     private var _spectrum: TVSpectrum?
     private var _trace = [Float]()
     private var _latestTime: Double?
+    private var _rowsPerSecond: Double = 10.0
+    private var rowAccumulator: Double = 0.0
     private var bucket: Int?
+    private var _dirty = false
+
     var image: CGImage? { lock.lock(); defer { lock.unlock() }; return _image }
     var spectrum: TVSpectrum? { lock.lock(); defer { lock.unlock() }; return _spectrum }
     var trace: [Float] { lock.lock(); defer { lock.unlock() }; return _trace }
     var latestTime: Double? { lock.lock(); defer { lock.unlock() }; return _latestTime }
-    init(width: Int = TVSpectrumHistory.width, height: Int = TVSpectrumHistory.height) {
+    var rowsPerSecond: Double {
+        get { lock.lock(); defer { lock.unlock() }; return _rowsPerSecond }
+        set {
+            let clamped = min(600.0, max(1.0, newValue.isFinite ? newValue : 10.0))
+            lock.lock()
+            _rowsPerSecond = clamped
+            lock.unlock()
+        }
+    }
+    var visibleSeconds: Double {
+        let r = rowsPerSecond
+        return Double(height) / max(1.0, r)
+    }
+
+    init(
+        width: Int = TVSpectrumHistory.width,
+        height: Int = TVSpectrumHistory.height,
+        rowsPerSecond: Double = 10.0,
+        preserveOnRetune: Bool = false,
+        fillScrollGaps: Bool = false
+    ) {
         precondition(width > 0 && height > 0)
         self.width = width; self.height = height
+        self.preserveOnRetune = preserveOnRetune
+        self.fillScrollGaps = fillScrollGaps
+        self._rowsPerSecond = min(600.0, max(1.0, rowsPerSecond))
         pixels = [UInt8](repeating: 0, count: width*height*4)
     }
     private static let palette: [[UInt8]] = (0...255).map { index in
@@ -41,63 +70,199 @@ final class TVSpectrumHistory: ObservableObject, @unchecked Sendable {
     func reset() { clearState(); objectWillChange.send() }
     private func clearState() {
         lock.lock(); defer { lock.unlock() }
-        pixels = .init(repeating: 0, count: width*height*4)
-        _image = nil; _spectrum = nil; _trace = []; _latestTime = nil; bucket = nil
+        clearLocked()
+        _dirty = false
     }
     /// UI-side: tell SwiftUI to re-read whatever the producer last rendered.
-    func publish() { objectWillChange.send() }
+    func publish() {
+        lock.lock()
+        _dirty = false
+        lock.unlock()
+        objectWillChange.send()
+    }
+    /// Publishes only when new spectrum rows or instant reprojection changed pixels.
+    @MainActor func publishIfDirty() {
+        let needsNotify: Bool = lock.withLock {
+            guard _dirty else { return false }
+            _dirty = false
+            return true
+        }
+        if needsNotify { objectWillChange.send() }
+    }
+
+    /// Synchronously shifts and/or rescales the existing waterfall & trace to a new
+    /// frequency window before the next DSP or WebSDR packet arrives (0 ms visual lag).
+    @MainActor func reproject(centerHz: Double, sampleRate: Double? = nil) {
+        let changed: Bool = lock.withLock {
+            guard let prev = _spectrum, prev.sampleRate > 0 else { return false }
+            let targetRate = sampleRate ?? prev.sampleRate
+            guard targetRate > 0 else { return false }
+            guard abs(prev.centerHz - centerHz) > 0.5 || abs(prev.sampleRate - targetRate) > 0.5 else {
+                return false
+            }
+            reprojectLocked(from: prev, toCenterHz: centerHz, toSampleRate: targetRate)
+            rebuildImageLocked()
+            _dirty = false
+            return true
+        }
+        if changed {
+            objectWillChange.send()
+        }
+    }
+
     /// Producer-side: render one row. Does not notify — the UI timer decides
     /// when the frame is shown, so a slow GUI skips frames instead of queueing.
     func render(_ measurement: TVSpectrum?, time: Double) {
         guard let measurement, !measurement.powerDB.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         if let previous = _spectrum,
-           previous.sampleRate != measurement.sampleRate || previous.centerHz != measurement.centerHz {
-            clearLocked()
+           abs(previous.sampleRate - measurement.sampleRate) > 0.5 || abs(previous.centerHz - measurement.centerHz) > 0.5 {
+            if preserveOnRetune {
+                reprojectLocked(from: previous, toCenterHz: measurement.centerHz, toSampleRate: measurement.sampleRate)
+            } else {
+                clearLocked()
+            }
         }
-        let current = Int(floor(time*10 + 1e-7))
-        if let previous = bucket, current < previous || current-previous >= height {
-            clearLocked()
+        let shift: Int
+        if preserveOnRetune || fillScrollGaps {
+            if let prevTime = _latestTime {
+                let dt = time - prevTime
+                let staleThreshold = max(2.0, Double(height) / max(1.0, _rowsPerSecond))
+                if dt < -0.001 || dt >= staleThreshold {
+                    clearLocked()
+                    shift = 0
+                } else if dt > 0 {
+                    rowAccumulator += dt * _rowsPerSecond
+                    let whole = Int(floor(rowAccumulator + 1e-7))
+                    rowAccumulator -= Double(whole)
+                    shift = min(height, max(0, whole))
+                } else {
+                    shift = 0
+                }
+            } else {
+                shift = 0
+            }
+        } else {
+            let current = Int(floor(time * _rowsPerSecond + 1e-7))
+            if let previous = bucket, current < previous || current - previous >= height {
+                clearLocked()
+            }
+            shift = min(height, max(0, current - (bucket ?? current)))
+            bucket = current
         }
-        let shift = min(height, max(0, current-(bucket ?? current)))
-        let bytesPerRow = width*4
+
+        let bytesPerRow = width * 4
         if shift > 0 {
-            // Move history down in one overlapping copy, then blank the new rows.
-            let amount = min(pixels.count, shift*bytesPerRow)
+            let amount = min(pixels.count, shift * bytesPerRow)
             if amount < pixels.count {
                 pixels.withUnsafeMutableBytes { raw in
                     guard let base = raw.baseAddress else { return }
-                    memmove(base.advanced(by: amount), base, raw.count-amount)
+                    memmove(base.advanced(by: amount), base, raw.count - amount)
                 }
             }
-            for n in 0..<amount { pixels[n] = 0 }
+            if !fillScrollGaps {
+                for n in 0..<amount { pixels[n] = 0 }
+            }
         }
+
         let rows = (0..<width).map { x in
-            let lo = x*measurement.powerDB.count/width
-            let hi = max(lo+1, (x+1)*measurement.powerDB.count/width)
-            return measurement.powerDB[lo..<min(hi,measurement.powerDB.count)].max() ?? -120
+            let lo = x * measurement.powerDB.count / width
+            let hi = max(lo + 1, (x + 1) * measurement.powerDB.count / width)
+            return measurement.powerDB[lo..<min(hi, measurement.powerDB.count)].max() ?? -120
         }
         for x in rows.indices {
-            let color = Self.palette[Int(min(255, max(0, (rows[x]+100)*2.55)))]
-            for c in 0..<4 { pixels[x*4+c] = color[c] }
+            let color = Self.palette[Int(min(255, max(0, (rows[x] + 100) * 2.55)))]
+            let o = x * 4
+            pixels[o] = color[0]; pixels[o + 1] = color[1]; pixels[o + 2] = color[2]; pixels[o + 3] = color[3]
         }
+        if fillScrollGaps && shift > 1 {
+            let fillRows = min(shift, height)
+            pixels.withUnsafeMutableBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                for r in 1..<fillRows {
+                    memcpy(base.advanced(by: r * bytesPerRow), base, bytesPerRow)
+                }
+            }
+        }
+        rebuildImageLocked()
+        _trace = rows
+        _spectrum = measurement
+        _latestTime = time
+        _dirty = true
+    }
+
+    private func reprojectLocked(from previous: TVSpectrum, toCenterHz: Double, toSampleRate: Double) {
+        let oldLow = previous.centerHz - previous.sampleRate / 2.0
+        let oldHigh = previous.centerHz + previous.sampleRate / 2.0
+        let newLow = toCenterHz - toSampleRate / 2.0
+        let newHigh = toCenterHz + toSampleRate / 2.0
+
+        guard newHigh > oldLow && newLow < oldHigh else {
+            // Completely disjoint frequency band: clear stale pixels cleanly.
+            pixels = [UInt8](repeating: 0, count: width * height * 4)
+            _trace = []
+            _spectrum = TVSpectrum(sampleRate: toSampleRate, centerHz: toCenterHz, powerDB: [Float](repeating: -100, count: width))
+            return
+        }
+
+        var srcCol = [Int](repeating: -1, count: width)
+        for x in 0..<width {
+            let f = newLow + ((Double(x) + 0.5) / Double(width)) * toSampleRate
+            let rel = (f - oldLow) / previous.sampleRate
+            if rel >= 0 && rel < 1 {
+                srcCol[x] = min(width - 1, max(0, Int(floor(rel * Double(width)))))
+            }
+        }
+
+        var nextPixels = [UInt8](repeating: 0, count: width * height * 4)
+        let w = width
+        let h = height
+        pixels.withUnsafeBytes { srcRaw in
+            nextPixels.withUnsafeMutableBytes { dstRaw in
+                let src32 = srcRaw.bindMemory(to: UInt32.self)
+                let dst32 = dstRaw.bindMemory(to: UInt32.self)
+                for y in 0..<h {
+                    let rowOffset = y * w
+                    for x in 0..<w {
+                        let s = srcCol[x]
+                        if s >= 0 {
+                            dst32[rowOffset + x] = src32[rowOffset + s]
+                        }
+                    }
+                }
+            }
+        }
+        pixels = nextPixels
+
+        if _trace.count == w {
+            var nextTrace = [Float](repeating: -100, count: w)
+            for x in 0..<w {
+                let s = srcCol[x]
+                if s >= 0 { nextTrace[x] = _trace[s] }
+            }
+            _trace = nextTrace
+        }
+        _spectrum = TVSpectrum(sampleRate: toSampleRate, centerHz: toCenterHz, powerDB: _trace.isEmpty ? [Float](repeating: -100, count: w) : _trace)
+    }
+
+    private func rebuildImageLocked() {
         let data = Data(pixels) as CFData
         if let provider = CGDataProvider(data: data) {
             _image = CGImage(width: width, height: height, bitsPerComponent: 8,
-                bitsPerPixel: 32, bytesPerRow: bytesPerRow, space: CGColorSpaceCreateDeviceRGB(),
+                bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                 provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
         }
-        _trace = rows; _spectrum = measurement; _latestTime = time; bucket = current
     }
+
     private func clearLocked() {
         pixels = .init(repeating: 0, count: width*height*4)
-        _image = nil; _spectrum = nil; _trace = []; _latestTime = nil; bucket = nil
+        _image = nil; _spectrum = nil; _trace = []; _latestTime = nil; bucket = nil; rowAccumulator = 0
     }
     /// Television path: render and notify in one call.
     func update(_ measurement: TVSpectrum?, time: Double) {
         render(measurement, time: time)
-        objectWillChange.send()
+        publish()
     }
     /// Column range showing `lowerHz...upperHz`, as fractions of the full width.
     func columnRange(lowerHz: Double, upperHz: Double) -> ClosedRange<Double> {

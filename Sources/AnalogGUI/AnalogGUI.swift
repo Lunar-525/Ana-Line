@@ -1212,6 +1212,7 @@ struct ContentView: View {
             .background { WorkspaceGlassBackground().ignoresSafeArea() }
             .preferredColorScheme(.dark)
             .focusedSceneObject(model)
+            .focusedSceneObject(model.radio.undoState)
             .onOpenURL { model.openSession($0) }
             .navigationTitle(model.sessionURL?.lastPathComponent ?? L("AnaLine"))
             .environment(\.locale, Locale(identifier: languageStore.language.rawValue))

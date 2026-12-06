@@ -3,13 +3,14 @@ import UniformTypeIdentifiers
 import AnalogCore
 
 enum RadioMixerViewFilter: CaseIterable, Hashable {
-    case all16, first8, activeOnly
+    case all16, first8, activeOnly, jamOnly
 
     var title: String {
         switch self {
         case .all16: L("16 Ch")
         case .first8: L("8 Ch")
         case .activeOnly: L("Active")
+        case .jamOnly: L("JAM")
         }
     }
 }
@@ -33,6 +34,7 @@ struct RadioSceneView: View {
     @State private var environmentPresented = false
     @State private var environmentTab: RadioEnvironmentTab = .channel
     @State private var mixerFilter: RadioMixerViewFilter = .all16
+    @State private var scrollToStation: UUID?
 
     var body: some View {
         RadioSceneTelemetry.sceneBodies += 1
@@ -45,32 +47,64 @@ struct RadioSceneView: View {
                 }
             )
 
-            RadioSceneMixerHeader(
-                model: model,
-                markerSignal: model.markerSignal,
-                filter: $mixerFilter
-            )
+            if model.environmentMode == .webSDR {
+                RadioWebSDREnvironmentDeck(model: model)
+            } else {
+                RadioSceneMixerHeader(
+                    model: model,
+                    markerSignal: model.markerSignal,
+                    filter: $mixerFilter,
+                    onJumpToTX: { id, index in
+                        let hiddenByFilter: Bool = switch mixerFilter {
+                        case .all16: false
+                        case .first8: index >= 8
+                        case .activeOnly:
+                            !(model.settings.transmitters.first(where: { $0.id == id }).map { $0.enabled || model.isSoloed($0.id) } ?? false)
+                        case .jamOnly: true
+                        }
+                        if hiddenByFilter { mixerFilter = .all16 }
+                        scrollToStation = id
+                    },
+                    onJumpToInterferer: { id in
+                        if mixerFilter == .activeOnly {
+                            let enabled = model.settings.interferers.first(where: { $0.id == id })?.enabled ?? false
+                            if !enabled { mixerFilter = .all16 }
+                        }
+                        scrollToStation = id
+                    },
+                    onAddInterferer: { kind in
+                        if let created = model.addInterferer(kind: kind) {
+                            scrollToStation = created.id
+                        }
+                    }
+                )
 
-            // 16-slot DAW-style horizontal mixer rack (16 underlying slots preserved)
-            RadioSceneMixerRack(model: model, markerSignal: model.markerSignal, filter: mixerFilter)
-                .frame(height: 262)
+                // 16-TX + up to 8-Interferer side-by-side DAW-style horizontal mixer rack
+                RadioSceneMixerRack(model: model, markerSignal: model.markerSignal, filter: mixerFilter, scrollToStation: $scrollToStation)
+                    .frame(height: 262)
+            }
 
             GeometryReader { geometry in
                 let receiverCount = model.settings.receivers.count
                 let columns = receiverCount == 4 ? 2 : 1
-                let available = max(0, geometry.size.width - 16)
-                let sideWidth = available * (columns == 2 ? 0.24 : 1.0 / 3.0)
+                let isWebSDR = model.environmentMode == .webSDR
+                let spacingTotal: CGFloat = isWebSDR ? 8 : 16
+                let available = max(0, geometry.size.width - spacingTotal)
+                let sideWidth = available * (isWebSDR ? (columns == 2 ? 0.30 : 0.36) : (columns == 2 ? 0.24 : 1.0 / 3.0))
+                let rxWidth = isWebSDR ? max(0, available - sideWidth) : max(0, available - 2 * sideWidth)
                 HStack(alignment: .top, spacing: 8) {
-                    RadioScenePropagationView(
-                        model: model,
-                        signal: model.mapSignal,
-                        onOpenWeatherInspector: {
-                            environmentTab = .weather
-                            environmentPresented = true
-                        }
-                    )
-                    .frame(width: sideWidth)
-                    .frame(maxHeight: .infinity)
+                    if !isWebSDR {
+                        RadioScenePropagationView(
+                            model: model,
+                            signal: model.mapSignal,
+                            onOpenWeatherInspector: {
+                                environmentTab = .weather
+                                environmentPresented = true
+                            }
+                        )
+                        .frame(width: sideWidth)
+                        .frame(maxHeight: .infinity)
+                    }
 
                     VStack(spacing: 5) {
                         HStack(spacing: 6) {
@@ -128,7 +162,8 @@ struct RadioSceneView: View {
                                             model: model,
                                             signal: model.stationSignal(receiver.id),
                                             station: rxBinding(receiver.id),
-                                            index: index
+                                            index: index,
+                                            compactHeader: columns == 2
                                         )
                                         .id(receiver.id)
                                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -137,7 +172,7 @@ struct RadioSceneView: View {
                             }
                         }
                     }
-                    .frame(width: available - 2 * sideWidth)
+                    .frame(width: rxWidth)
                     .frame(maxHeight: .infinity)
 
                     RadioSceneEnvironmentPanel(model: model)
@@ -173,74 +208,67 @@ private struct RadioSceneTransport: View {
     var body: some View {
         HStack(spacing: 8) {
             RadioScenePlayButton(model: model)
-                .frame(width: 122)
+                .frame(width: 118)
 
-            RadioActionButton(title: L("Reset"), symbol: "arrow.counterclockwise", height: 36, action: model.resetTime)
-                .frame(width: 88)
+            RadioHoldActionButton(
+                title: L("Reset"),
+                holdTitle: L("Hold…"),
+                symbol: "arrow.counterclockwise",
+                height: 36,
+                holdDuration: 0.75,
+                action: model.resetTime
+            )
+            .frame(width: 92)
 
-            Menu {
-                Button(L("Co-Channel Crosstalk (100 MHz)")) { model.demo(0) }
-                Button(L("Adjacent-Channel Selectivity (100 / 100.012 MHz)")) { model.demo(1) }
-                Button(L("FM Capture Effect (100 MHz)")) { model.demo(2) }
-                Divider()
-                Button(L("Cross-Band 2D Propagation (50.1 vs 2412 MHz)")) { model.demo(3) }
-                Divider()
-                Button(L("WFM Stereo + RDS (98.5 MHz)")) { model.demo(4) }
-                Button(L("RTTY 45.45 / 170 Hz (145.0 MHz)")) { model.demo(5) }
-                Button(L("APRS 1200 Packet (144.800 MHz)")) { model.demo(6) }
-                Button(L("POCSAG 1200 Pager (152.480 MHz)")) { model.demo(7) }
-                Button(L("BPSK31 Varicode (145.070 MHz)")) { model.demo(8) }
-                Button(L("LoRa SF7 / 128 kHz CSS (433.920 MHz)")) { model.demo(9) }
-                Button(L("DSB-SC Costas Loop (100.000 MHz)")) { model.demo(10) }
-                Button(L("SSTV Robot36 ISS (145.800 MHz)")) { model.demo(11) }
-                Button(L("FT8 Lab 4× (50.313 MHz)")) { model.demo(12) }
-                Button(L("4-FSK / C4FM 9600 bps (439.500 MHz)")) { model.demo(13) }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "sparkles.tv")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text(L("Demos"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(TVPropagationPalette.muted)
+            RadioEnvironmentModeButton(model: model)
+                .frame(width: 148)
+
+            RadioSceneUndoButtons(
+                undoState: model.undoState,
+                onUndo: { _ = model.undo() },
+                onRedo: { _ = model.redo() }
+            )
+
+            if model.environmentMode == .local {
+                Menu {
+                    Button(L("Co-Channel Crosstalk (100 MHz)")) { model.demo(0) }
+                    Button(L("Adjacent-Channel Selectivity (100 / 100.012 MHz)")) { model.demo(1) }
+                    Button(L("FM Capture Effect (100 MHz)")) { model.demo(2) }
+                    Divider()
+                    Button(L("Cross-Band 2D Propagation (50.1 vs 2412 MHz)")) { model.demo(3) }
+                    Divider()
+                    Button(L("WFM Stereo + RDS (98.5 MHz)")) { model.demo(4) }
+                    Button(L("RTTY 45.45 / 170 Hz (145.0 MHz)")) { model.demo(5) }
+                    Button(L("APRS 1200 Packet (144.800 MHz)")) { model.demo(6) }
+                    Button(L("POCSAG 1200 Pager (152.480 MHz)")) { model.demo(7) }
+                    Button(L("BPSK31 Varicode (145.070 MHz)")) { model.demo(8) }
+                    Button(L("LoRa SF7 / 128 kHz CSS (433.920 MHz)")) { model.demo(9) }
+                    Button(L("DSB-SC Costas Loop (100.000 MHz)")) { model.demo(10) }
+                    Button(L("SSTV Robot36 ISS (145.800 MHz)")) { model.demo(11) }
+                    Button(L("FT8 Lab 4× (50.313 MHz)")) { model.demo(12) }
+                    Button(L("4-FSK / C4FM 9600 bps (439.500 MHz)")) { model.demo(13) }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles.tv")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text(L("Demos"))
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .foregroundStyle(TVPropagationPalette.muted)
+                    }
+                    .foregroundStyle(TVPropagationPalette.ink)
+                    .padding(.horizontal, 9)
+                    .frame(height: 36)
+                    .background(TVPropagationPalette.panel)
+                    .overlay(Rectangle().stroke(.white.opacity(0.14), lineWidth: 0.75))
                 }
-                .foregroundStyle(TVPropagationPalette.ink)
-                .padding(.horizontal, 9)
-                .frame(height: 36)
-                .background(TVPropagationPalette.panel)
-                .overlay(Rectangle().stroke(.white.opacity(0.14), lineWidth: 0.75))
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
 
-            Menu {
-                Button(L("Open Session…")) { model.chooseSession() }
-                Divider()
-                Button(L("Save Session")) { model.saveSession(asNew: false) }
-                Button(L("Save Session As…")) { model.saveSession(asNew: true) }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 9.5, weight: .semibold))
-                    Text(model.sessionURL?.deletingPathExtension().lastPathComponent ?? L("Session"))
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .lineLimit(1)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 7.5, weight: .bold))
-                        .foregroundStyle(TVPropagationPalette.muted)
-                }
-                .foregroundStyle(TVPropagationPalette.ink)
-                .padding(.horizontal, 9)
-                .frame(height: 36)
-                .background(TVPropagationPalette.panel)
-                .overlay(Rectangle().stroke(.white.opacity(0.14), lineWidth: 0.75))
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(L("Save or open a Radio project session (.analine) · ⌘S / ⌘O"))
+            RadioSceneSessionButton(model: model)
 
             Menu {
                 let receivers = Array(model.settings.receivers.enumerated())
@@ -294,26 +322,84 @@ private struct RadioSceneTransport: View {
 
             Spacer(minLength: 4)
 
-            Button(action: onOpenEnvironment) {
-                HStack(spacing: 5) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(accent)
-                    Text(L("Channel & Weather"))
-                        .font(.system(size: 10, weight: .semibold))
-                        .lineLimit(1)
+            if model.environmentMode == .webSDR {
+                RadioWebSDRProxyButton(network: .shared)
+            } else {
+                Button(action: onOpenEnvironment) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(accent)
+                        Text(L("Channel & Weather"))
+                            .font(.system(size: 10, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(TVPropagationPalette.ink)
+                    .padding(.horizontal, 10)
+                    .frame(height: 36)
+                    .background(TVPropagationPalette.panel)
+                    .overlay(Rectangle().stroke(accent.opacity(0.45), lineWidth: 0.75))
                 }
-                .foregroundStyle(TVPropagationPalette.ink)
-                .padding(.horizontal, 10)
-                .frame(height: 36)
-                .background(TVPropagationPalette.panel)
-                .overlay(Rectangle().stroke(accent.opacity(0.45), lineWidth: 0.75))
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
 
             RadioSceneTimer(clock: model.clock)
         }
         .frame(height: 36)
+    }
+}
+
+@MainActor
+private struct RadioSceneSessionButton: View {
+    @ObservedObject var model: RadioSceneModel
+    @ObservedObject var sessionState: RadioSessionBadgeState
+    private let accent = EditingTool.radio.logoAccentColor
+
+    init(model: RadioSceneModel) {
+        self.model = model
+        self.sessionState = model.sessionState
+    }
+
+    private var title: String {
+        model.sessionURL?.deletingPathExtension().lastPathComponent ?? L("Session")
+    }
+
+    var body: some View {
+        Menu {
+            Button(L("Open Session…")) { model.chooseSession() }
+            Divider()
+            Button(L("Save Session")) { model.saveSession(asNew: false) }
+            Button(L("Save Session As…")) { model.saveSession(asNew: true) }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "folder")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: 132, alignment: .leading)
+                if sessionState.dirty {
+                    Circle()
+                        .fill(accent)
+                        .frame(width: 5, height: 5)
+                }
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(TVPropagationPalette.muted)
+            }
+            .foregroundStyle(TVPropagationPalette.ink)
+            .padding(.horizontal, 9)
+            .frame(height: 36)
+            .background(TVPropagationPalette.panel)
+            .overlay(Rectangle().stroke(sessionState.dirty ? accent.opacity(0.45) : .white.opacity(0.14), lineWidth: 0.75))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help(sessionState.dirty
+              ? L("Unsaved changes · Save or open a Radio project session (.analine) · ⌘S / ⌘O")
+              : L("Save or open a Radio project session (.analine) · ⌘S / ⌘O"))
     }
 }
 
@@ -331,7 +417,7 @@ private struct RadioScenePlayButton: View {
             action: model.toggle
         )
         .keyboardShortcut(.space, modifiers: [])
-        .disabled(model.settings.receivers.isEmpty)
+        .disabled(model.settings.receivers.isEmpty && !model.environmentFreeMode)
     }
 }
 
@@ -350,24 +436,30 @@ private struct RadioSceneTimer: View {
         .padding(.horizontal, 8)
         .frame(height: 36)
         .background(TVPropagationPalette.panel)
-        .overlay(Rectangle().stroke(.white.opacity(0.1), lineWidth: 0.75))
+        .overlay(Rectangle().stroke(clock.recording ? Color.red.opacity(0.55) : .white.opacity(0.1), lineWidth: 0.75))
         .accessibilityLabel(L("Scene time"))
         .accessibilityValue(String(format: "%.1f s", clock.seconds))
     }
 }
 
-// MARK: - TX Mixer Header & 16-Slot Rack
+// MARK: - TX + Interferer Mixer Header & Side-by-Side Rack (16 TX + Up to 8 Interferers)
 
 @MainActor
 private struct RadioSceneMixerHeader: View {
     @ObservedObject var model: RadioSceneModel
     @ObservedObject var markerSignal: RadioSceneStationSignal
     @Binding var filter: RadioMixerViewFilter
+    let onJumpToTX: (UUID, Int) -> Void
+    let onJumpToInterferer: (UUID) -> Void
+    let onAddInterferer: (RadioInterfererKind) -> Void
 
     var body: some View {
         let onCount = model.settings.transmitters.filter(\.enabled).count
+        let interferers = model.settings.interferers
+        let jamActive = interferers.filter(\.enabled).count
+        let jamRed = interfererColor(0)
         return HStack(spacing: 8) {
-            Text(String(format: L("TX MIXER · ON %d / %d"), onCount, RadioSceneSettings.transmitterSlots))
+            Text(String(format: L("TX %d/%d · JAM %d/%d"), onCount, RadioSceneSettings.transmitterSlots, jamActive, RadioSceneSettings.interfererSlots))
                 .font(.system(size: 9.5, weight: .bold, design: .monospaced)).monospacedDigit()
                 .foregroundStyle(TVPropagationPalette.ink)
 
@@ -377,8 +469,118 @@ private struct RadioSceneMixerHeader: View {
                 label: { $0.title },
                 height: 18
             )
-            .frame(width: 148)
-            .help(L("Filter displayed mixer strips (all 16 transmitter slots stay intact)"))
+            .frame(width: 184)
+            .help(L("Filter displayed mixer strips (16 TX + up to 8 interferers stay side by side)"))
+
+            // Compact LED overview strip: 16 TX slots + divider + 8 interferer slots
+            HStack(spacing: 2) {
+                ForEach(Array(model.settings.transmitters.enumerated()), id: \.element.id) { idx, tx in
+                    let soloed = model.isSoloed(tx.id)
+                    let effectiveOn = model.isEffectivelyOnAir(tx)
+                    let col = stationColor(idx)
+                    Button {
+                        onJumpToTX(tx.id, idx)
+                    } label: {
+                        Rectangle()
+                            .fill(soloed ? Color.orange : (effectiveOn ? col : (tx.enabled ? col.opacity(0.32) : Color.white.opacity(0.12))))
+                            .frame(width: 6, height: 12)
+                            .overlay(
+                                Rectangle().stroke(soloed ? Color.orange : (effectiveOn ? col.opacity(0.9) : Color.white.opacity(0.08)), lineWidth: 0.5)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { inside in
+                        if inside { model.hover.stationID = tx.id }
+                        else if model.hover.stationID == tx.id { model.hover.stationID = nil }
+                    }
+                    .help(String(format: "CH%02d · %@ · %@ · %@ — %@",
+                                 idx + 1,
+                                 soloed ? "SOLO" : (tx.enabled ? L("ON") : L("OFF")),
+                                 tx.mode.rawValue,
+                                 RadioFrequencyFormat.mhz(tx.carrierHz, digits: 3),
+                                 L("Click to jump to channel")))
+                }
+
+                Rectangle()
+                    .fill(Color.white.opacity(0.2))
+                    .frame(width: 1, height: 12)
+                    .padding(.horizontal, 2)
+
+                ForEach(0..<RadioSceneSettings.interfererSlots, id: \.self) { slot in
+                    if slot < interferers.count {
+                        let jam = interferers[slot]
+                        let col = interfererColor(slot)
+                        Button {
+                            onJumpToInterferer(jam.id)
+                        } label: {
+                            Rectangle()
+                                .fill(jam.enabled ? col : Color.white.opacity(0.12))
+                                .frame(width: 6, height: 12)
+                                .overlay(
+                                    Rectangle().stroke(jam.enabled ? col.opacity(0.95) : col.opacity(0.3), lineWidth: 0.5)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { inside in
+                            if inside { model.hover.stationID = jam.id }
+                            else if model.hover.stationID == jam.id { model.hover.stationID = nil }
+                        }
+                        .help(String(format: "J%d · %@ · %@ · %@ — %@",
+                                     slot + 1,
+                                     jam.enabled ? L("ON") : L("OFF"),
+                                     L(jam.kind.rawValue),
+                                     RadioFrequencyFormat.mhz(jam.carrierHz, digits: 3),
+                                     L("Click to jump to channel")))
+                    } else {
+                        Button {
+                            onAddInterferer(.bandNoise)
+                        } label: {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.03))
+                                .frame(width: 6, height: 12)
+                                .overlay(Rectangle().stroke(jamRed.opacity(0.2), lineWidth: 0.4))
+                        }
+                        .buttonStyle(.plain)
+                        .help(L("Empty interferer slot — click to add an RF interferer"))
+                    }
+                }
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .background(Color.black.opacity(0.45))
+            .overlay(Rectangle().stroke(.white.opacity(0.1), lineWidth: 0.5))
+
+            Menu {
+                ForEach(RadioInterfererKind.allCases, id: \.self) { kind in
+                    Button(L(kind.rawValue)) {
+                        onAddInterferer(kind)
+                    }
+                }
+                if !interferers.isEmpty {
+                    Divider()
+                    Button(L("Clear All"), role: .destructive) {
+                        model.clearInterferers()
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 7.5, weight: .bold))
+                    Text(L("JAM"))
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(interferers.count < RadioSceneSettings.interfererSlots ? jamRed : TVPropagationPalette.muted.opacity(0.45))
+                .padding(.horizontal, 6)
+                .frame(height: 18)
+                .background(jamRed.opacity(interferers.count < RadioSceneSettings.interfererSlots ? 0.14 : 0.04))
+                .overlay(Rectangle().stroke(jamRed.opacity(interferers.count < RadioSceneSettings.interfererSlots ? 0.65 : 0.18), lineWidth: 0.6))
+            } primaryAction: {
+                onAddInterferer(.bandNoise)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .disabled(interferers.count >= RadioSceneSettings.interfererSlots && interferers.isEmpty)
+            .help(L("Add an independent RF interferer strip next to TX channels (up to 8)"))
 
             if !model.soloedTX.isEmpty {
                 Button {
@@ -399,10 +601,11 @@ private struct RadioSceneMixerHeader: View {
 
             Spacer(minLength: 4)
 
-            Text(L("30–3000 MHz · Scroll/drag digits to tune · Drop audio onto any CH"))
+            Text(L("1.8–3000 MHz · Scroll/drag digits to tune · Drop audio onto any CH"))
                 .font(.system(size: 8.5, design: .monospaced))
                 .foregroundStyle(TVPropagationPalette.muted)
                 .lineLimit(1)
+                .truncationMode(.tail)
         }
         .frame(height: 20)
     }
@@ -413,8 +616,9 @@ private struct RadioSceneMixerRack: View {
     @ObservedObject var model: RadioSceneModel
     @ObservedObject var markerSignal: RadioSceneStationSignal
     let filter: RadioMixerViewFilter
+    @Binding var scrollToStation: UUID?
 
-    private var visibleEnumerated: [(offset: Int, element: RadioSceneTX)] {
+    private var visibleTX: [(offset: Int, element: RadioSceneTX)] {
         let all = Array(model.settings.transmitters.enumerated())
         switch filter {
         case .all16:
@@ -423,48 +627,106 @@ private struct RadioSceneMixerRack: View {
             return Array(all.prefix(8))
         case .activeOnly:
             return all.filter { $0.element.enabled || model.isSoloed($0.element.id) }
+        case .jamOnly:
+            return []
+        }
+    }
+
+    private var visibleInterferers: [(offset: Int, element: RadioSceneInterferer)] {
+        let all = Array(model.settings.interferers.enumerated())
+        switch filter {
+        case .activeOnly:
+            return all.filter(\.element.enabled)
+        case .all16, .first8, .jamOnly:
+            return all
         }
     }
 
     var body: some View {
-        let items = visibleEnumerated
+        let txItems = visibleTX
+        let jamItems = visibleInterferers
+        let canAddJam = model.settings.interferers.count < RadioSceneSettings.interfererSlots
+        let totalCards = txItems.count + jamItems.count + (canAddJam ? 1 : 0)
+
         ZStack(alignment: .trailing) {
-            ScrollView(.horizontal, showsIndicators: true) {
-                HStack(spacing: 4) {
-                    if items.isEmpty {
-                        HStack(spacing: 10) {
-                            Text(L("All 16 transmitters are currently powered off."))
-                                .font(.system(size: 10))
-                                .foregroundStyle(TVPropagationPalette.muted)
-                            if let first = model.settings.transmitters.first {
-                                Button(L("Power On CH 01")) {
-                                    model.editTX(first.id) { $0.enabled = true }
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: true) {
+                    HStack(spacing: 4) {
+                        if filter != .jamOnly && txItems.isEmpty && jamItems.isEmpty {
+                            HStack(spacing: 10) {
+                                Text(L("All 16 transmitters are currently powered off."))
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(TVPropagationPalette.muted)
+                                if let first = model.settings.transmitters.first {
+                                    Button(L("Power On CH 01")) {
+                                        model.editTX(first.id) { $0.enabled = true }
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .font(.system(size: 9.5))
                                 }
-                                .buttonStyle(.bordered)
-                                .font(.system(size: 9.5))
+                            }
+                            .padding(.horizontal, 16)
+                            .frame(height: 254)
+                        } else {
+                            ForEach(txItems, id: \.element.id) { index, station in
+                                RadioSceneTXCard(
+                                    model: model,
+                                    signal: model.stationSignal(station.id),
+                                    station: txBinding(station.id),
+                                    index: index
+                                )
+                                .id(station.id)
+                                .frame(width: 102, height: 254)
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .frame(height: 254)
-                    } else {
-                        ForEach(items, id: \.element.id) { index, station in
-                            RadioSceneTXCard(
+
+                        if !txItems.isEmpty && (!jamItems.isEmpty || canAddJam) {
+                            Rectangle()
+                                .fill(interfererColor(0).opacity(0.35))
+                                .frame(width: 1.5, height: 244)
+                                .padding(.horizontal, 2)
+                        }
+
+                        ForEach(jamItems, id: \.element.id) { index, jam in
+                            RadioSceneInterfererCard(
                                 model: model,
-                                signal: model.stationSignal(station.id),
-                                station: txBinding(station.id),
+                                signal: model.stationSignal(jam.id),
+                                interferer: interfererBinding(jam.id),
                                 index: index
                             )
+                            .id(jam.id)
                             .frame(width: 102, height: 254)
                         }
+
+                        if canAddJam {
+                            RadioInterfererAddSlotCard(
+                                count: model.settings.interferers.count,
+                                onAdd: { kind in
+                                    if let created = model.addInterferer(kind: kind) {
+                                        scrollToStation = created.id
+                                    }
+                                }
+                            )
+                            .frame(width: 72, height: 254)
+                        }
+                    }
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 3)
+                }
+                .onChange(of: scrollToStation) { target in
+                    guard let target else { return }
+                    DispatchQueue.main.async {
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo(target, anchor: .center)
+                        }
+                        scrollToStation = nil
                     }
                 }
-                .padding(.vertical, 3)
-                .padding(.horizontal, 3)
             }
 
-            if filter == .all16 {
+            if totalCards > 9 {
                 LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.58)],
+                    colors: [.clear, Color.black.opacity(0.55)],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -479,6 +741,11 @@ private struct RadioSceneMixerRack: View {
     private func txBinding(_ id: UUID) -> Binding<RadioSceneTX> {
         Binding(get: { model.settings.transmitters.first { $0.id == id } ?? RadioSceneTX(id: id) },
                 set: { value in model.editTX(id) { $0 = value } })
+    }
+
+    private func interfererBinding(_ id: UUID) -> Binding<RadioSceneInterferer> {
+        Binding(get: { model.settings.interferers.first { $0.id == id } ?? RadioSceneInterferer(id: id) },
+                set: { value in model.editInterferer(id) { $0 = value } })
     }
 }
 
@@ -495,6 +762,483 @@ private struct RadioSceneStatus: View {
                 .font(.system(size: 8.5, design: .monospaced)).monospacedDigit()
         }
         .foregroundStyle(TVPropagationPalette.muted)
+    }
+}
+
+// MARK: - Side-by-Side RF Interferer Channel Strip (J1–J8, Aligned With TX Mixer Strips)
+
+@MainActor
+private struct RadioSceneInterfererCard: View {
+    @ObservedObject var model: RadioSceneModel
+    @ObservedObject var signal: RadioSceneStationSignal
+    @Binding var interferer: RadioSceneInterferer
+    let index: Int
+    @State private var details = false
+    private var color: Color { interfererColor(index) }
+
+    private var showsBandwidth: Bool { interferer.kind != .cwTone && interferer.kind != .broadbandImpulse }
+    private var showsRate: Bool {
+        interferer.kind == .sweepChirp || interferer.kind == .pulseRadar || interferer.kind == .broadbandImpulse
+    }
+
+    private var kindShortLabel: String {
+        switch interferer.kind {
+        case .cwTone: "CW"
+        case .bandNoise: "NOISE"
+        case .sweepChirp: "CHIRP"
+        case .pulseRadar: "PULSE"
+        case .combSpurs: "SPURS"
+        case .broadbandImpulse: "ARC"
+        }
+    }
+
+    private var metaLine: String {
+        switch interferer.kind {
+        case .cwTone: return "CW 2k"
+        case .broadbandImpulse: return String(format: "%.0f Hz", interferer.rateHz)
+        case .sweepChirp, .pulseRadar:
+            return String(format: "%.0fk·%.1fHz", interferer.bandwidthHz / 1_000, interferer.rateHz)
+        case .bandNoise, .combSpurs:
+            return String(format: "BW %.0fk", interferer.bandwidthHz / 1_000)
+        }
+    }
+
+    private var footerLabel: String {
+        if model.settings.propagation.dimension == .twoD {
+            return String(format: "(%.1f,%.1f)k", interferer.positionKm, interferer.positionYKm)
+        }
+        return String(format: "%.1fkm·%.0fm", interferer.positionKm, interferer.heightM)
+    }
+
+    var body: some View {
+        let active = interferer.enabled
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(active ? color : color.opacity(0.2))
+                .frame(height: 3)
+
+            VStack(spacing: 4) {
+                // Row 1: J index, antenna, ON/OFF, remove
+                HStack(spacing: 2.5) {
+                    Text("J\(index + 1)")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(active ? color : TVPropagationPalette.muted)
+                    Spacer(minLength: 1)
+                    RadioAntennaButton(antenna: $interferer.antenna, frequencyHz: $interferer.carrierHz,
+                                       station: "J\(index + 1)", accent: color, height: 15)
+                    Button {
+                        interferer.enabled.toggle()
+                    } label: {
+                        Text(active ? "ON" : "OFF")
+                            .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                            .padding(.horizontal, 4)
+                            .frame(height: 15)
+                            .background(active ? color.opacity(0.25) : Color.white.opacity(0.05))
+                            .foregroundStyle(active ? color : TVPropagationPalette.muted)
+                            .overlay(Rectangle().stroke(active ? color.opacity(0.85) : .white.opacity(0.14), lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("J\(index + 1) Power")
+
+                    Button {
+                        model.removeInterferer(interferer.id)
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 7, weight: .bold))
+                            .foregroundStyle(TVPropagationPalette.muted)
+                            .frame(width: 14, height: 15)
+                            .background(Color.white.opacity(0.05))
+                            .overlay(Rectangle().stroke(.white.opacity(0.12), lineWidth: 0.6))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L("Remove interferer"))
+                }
+
+                // Row 2: Waveform kind hardware selector (19pt, matches TX mode picker)
+                Menu {
+                    ForEach(RadioInterfererKind.allCases, id: \.self) { kind in
+                        Button {
+                            interferer.kind = kind
+                        } label: {
+                            if interferer.kind == kind {
+                                Label(L(kind.rawValue), systemImage: "checkmark")
+                            } else {
+                                Text(L(kind.rawValue))
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "bolt.horizontal.fill")
+                            .font(.system(size: 6.5, weight: .bold))
+                            .foregroundStyle(active ? color : TVPropagationPalette.muted)
+                        Text(kindShortLabel)
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(TVPropagationPalette.ink)
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 6.5, weight: .bold))
+                            .foregroundStyle(color.opacity(0.85))
+                    }
+                    .padding(.horizontal, 5)
+                    .frame(maxWidth: .infinity, minHeight: 19, maxHeight: 19)
+                    .background(Color.black.opacity(0.55))
+                    .overlay(Rectangle().stroke(.white.opacity(0.16), lineWidth: 0.6))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .help(L(interferer.kind.rawValue))
+
+                // Row 3: Per-digit SDR VFO (21pt, aligned with TX VFO)
+                RadioVFOControl(
+                    frequencyHz: $interferer.carrierHz,
+                    color: color,
+                    enabled: active,
+                    decimals: 3,
+                    fontSize: 10.0
+                ) {
+                    ForEach(RadioBandPreset.allCases) { preset in
+                        Button(preset.localizedTitle) { interferer.carrierHz = preset.frequencyHz }
+                    }
+                    if !model.settings.receivers.isEmpty {
+                        Divider()
+                        ForEach(Array(model.settings.receivers.enumerated()), id: \.element.id) { idx, rx in
+                            Button(String(format: L("Sync to RX %d (%@)"), idx + 1, RadioFrequencyFormat.mhz(rx.tuningHz, digits: 3))) {
+                                interferer.carrierHz = rx.tuningHz
+                            }
+                        }
+                    }
+                    let activeTX = Array(model.settings.transmitters.enumerated()).filter { model.isEffectivelyOnAir($0.element) }
+                    if !activeTX.isEmpty {
+                        Divider()
+                        ForEach(activeTX, id: \.element.id) { idx, tx in
+                            Button(String(format: L("Sync to CH %02d (%@)"), idx + 1, RadioFrequencyFormat.mhz(tx.carrierHz, digits: 3))) {
+                                interferer.carrierHz = tx.carrierHz
+                            }
+                        }
+                    }
+                }
+
+                // Row 4: Endless VFO Vernier + bandwidth / rate readout (23pt, aligned with TX Vernier)
+                HStack(spacing: 4) {
+                    RadioVernierDial(
+                        frequencyHz: $interferer.carrierHz,
+                        stepHz: 500,
+                        enabled: true,
+                        accent: NSColor(color)
+                    )
+                    .frame(width: 22, height: 22)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(L("JAM FINE"))
+                            .font(.system(size: 6.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(TVPropagationPalette.muted)
+                        Text(metaLine)
+                            .font(.system(size: 7.5, weight: .medium, design: .monospaced)).monospacedDigit()
+                            .foregroundStyle(active ? TVPropagationPalette.ink.opacity(0.88) : TVPropagationPalette.muted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(height: 23)
+
+                // Row 5: DAW Power Fader + Vertical Interferer Profile (118pt, aligned with TX Fader + Spectrum)
+                HStack(spacing: 4) {
+                    RadioMixerFader(value: $interferer.powerDB, range: RadioSceneInterferer.powerRange, color: color, enabled: active)
+                        .frame(width: 36, height: 118)
+                    RadioInterfererVerticalPreview(interferer: $interferer, color: color, active: active)
+                        .frame(maxWidth: .infinity).frame(height: 118)
+                        .opacity(active ? 1 : 0.28)
+                }
+
+                // Row 6: Details & Position Button (19pt, aligned with TX source button)
+                Button {
+                    details = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 7.5))
+                            .foregroundStyle(active ? color : TVPropagationPalette.muted)
+                        Text(footerLabel)
+                            .font(.system(size: 8, design: .monospaced)).monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.75)
+                    }
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, minHeight: 19, maxHeight: 19)
+                    .background(active ? color.opacity(0.1) : .white.opacity(0.05))
+                    .overlay(Rectangle().stroke(active ? color.opacity(0.45) : .white.opacity(0.12), lineWidth: 0.5))
+                }
+                .buttonStyle(.plain)
+                .help(L("Click to configure interferer bandwidth, rate, position & height"))
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 4)
+        }
+        .background(Color(red: active ? 0.145 : 0.095, green: active ? 0.11 : 0.085, blue: active ? 0.115 : 0.09))
+        .overlay(
+            Rectangle().stroke(active ? color.opacity(0.38) : .white.opacity(0.08), lineWidth: 0.75)
+        )
+        .overlay { RadioCardHoverBorder(hover: model.hover, id: interferer.id, color: color) }
+        .onHover { hovering in
+            if hovering { model.hover.stationID = interferer.id }
+            else if model.hover.stationID == interferer.id { model.hover.stationID = nil }
+        }
+        .contextMenu {
+            Button(active ? L("Power Off") : L("Power On")) { interferer.enabled.toggle() }
+            Menu(L("Interferer Type")) {
+                ForEach(RadioInterfererKind.allCases, id: \.self) { kind in
+                    Button(L(kind.rawValue)) { interferer.kind = kind }
+                }
+            }
+            if !model.settings.receivers.isEmpty {
+                Menu(L("Sync Carrier to RX")) {
+                    ForEach(Array(model.settings.receivers.enumerated()), id: \.element.id) { idx, rx in
+                        Button(String(format: L("Sync to RX %d (%@)"), idx + 1, RadioFrequencyFormat.mhz(rx.tuningHz, digits: 3))) {
+                            interferer.carrierHz = rx.tuningHz
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button(L("Configure Channel…")) { details = true }
+            Button(L("Reset Power to 0 dB")) { interferer.powerDB = 0 }
+            Divider()
+            Button(L("Remove interferer"), role: .destructive) {
+                model.removeInterferer(interferer.id)
+            }
+        }
+        .popover(isPresented: $details) {
+            TVServicePanel(title: "J\(index + 1) · \(L(interferer.kind.rawValue)) · \(RadioFrequencyFormat.mhz(interferer.carrierHz, digits: 3))") {
+                VStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(L("Carrier Frequency")).font(.system(size: 9)).foregroundStyle(TVPropagationPalette.muted)
+                            RadioVFOControl(
+                                frequencyHz: $interferer.carrierHz,
+                                color: color,
+                                enabled: true,
+                                decimals: 4,
+                                fontSize: 11,
+                                showsUnit: true
+                            ) {
+                                ForEach(RadioBandPreset.allCases) { preset in
+                                    Button(preset.localizedTitle) { interferer.carrierHz = preset.frequencyHz }
+                                }
+                            }
+                            .frame(width: 148)
+                        }
+                        TVRotaryParameter(name: "Power", value: $interferer.powerDB, range: RadioSceneInterferer.powerRange, initial: -6, step: 0.5, unit: "dB", digits: 1)
+                    }
+                    if showsBandwidth || showsRate {
+                        HStack {
+                            if showsBandwidth {
+                                RadioRotaryParameter(name: "WIDTH", value: $interferer.bandwidthHz, range: RadioSceneInterferer.bandwidthRange, initial: 30_000, scale: 1000, step: 1, unit: "kHz", digits: 0)
+                            }
+                            if showsRate {
+                                RadioRotaryParameter(name: "RATE", value: $interferer.rateHz, range: RadioSceneInterferer.rateRange, initial: 2.5, step: 0.2, unit: "Hz", digits: 1)
+                            }
+                        }
+                    }
+                    HStack {
+                        RadioRotaryParameter(name: "Position X", value: $interferer.positionKm, range: -10...10, initial: 0.8, step: 0.1, unit: "km")
+                        if model.settings.propagation.dimension == .twoD {
+                            RadioRotaryParameter(name: "Position Y", value: $interferer.positionYKm, range: -10...10, initial: -0.6, step: 0.1, unit: "km")
+                        }
+                        RadioRotaryParameter(name: "Antenna Height", value: $interferer.heightM, range: 2...300, initial: 25, step: 2, unit: "m", digits: 0)
+                    }
+                    Divider().opacity(0.2)
+                    HStack {
+                        Spacer()
+                        Button(role: .destructive) {
+                            details = false
+                            model.removeInterferer(interferer.id)
+                        } label: {
+                            Label(L("Remove interferer"), systemImage: "trash")
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.system(size: 10))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Vertical zero-IF spectral profile preview for an interferer strip (±384 kHz).
+/// Drag vertically to nudge center frequency continuously, matching TX strips.
+@MainActor
+private struct RadioInterfererVerticalPreview: View {
+    @Binding var interferer: RadioSceneInterferer
+    let color: Color
+    let active: Bool
+    @State private var dragStartCarrier: Double?
+    private let span: Double = RadioSceneSettings.sampleRate
+
+    var body: some View {
+        GeometryReader { _ in
+            Canvas { context, size in
+                let plot = max(1, size.height - 9), width = max(1, size.width)
+                func y(_ offsetHz: Double) -> CGFloat { CGFloat(0.5 - offsetHz / span) * plot }
+                let levelFrac = CGFloat(min(1, max(0.08, Double(interferer.powerDB + 60) / 84.0)))
+                let peakX = width * levelFrac
+
+                let halfBW = interferer.effectiveBandwidthHz / 2
+                let top = max(0, y(halfBW)), bottom = min(plot, y(-halfBW))
+                if bottom > top {
+                    context.fill(Path(CGRect(x: 0, y: top, width: width, height: max(1, bottom - top))),
+                                 with: .color(color.opacity(0.16)))
+                }
+
+                var centerLine = Path()
+                centerLine.move(to: CGPoint(x: 0, y: plot / 2))
+                centerLine.addLine(to: CGPoint(x: width, y: plot / 2))
+                context.stroke(centerLine, with: .color(active ? color.opacity(0.45) : .white.opacity(0.15)),
+                               style: StrokeStyle(lineWidth: 0.6, dash: [2, 2]))
+
+                switch interferer.kind {
+                case .cwTone:
+                    var spike = Path()
+                    spike.move(to: CGPoint(x: 0, y: plot / 2))
+                    spike.addLine(to: CGPoint(x: peakX, y: plot / 2))
+                    context.stroke(spike, with: .color(color), lineWidth: 1.8)
+
+                case .bandNoise, .pulseRadar:
+                    let rect = CGRect(x: 0, y: top, width: peakX, height: max(2, bottom - top))
+                    context.fill(Path(rect), with: .linearGradient(Gradient(colors: [color.opacity(0.14), color.opacity(0.55)]),
+                                                                   startPoint: .zero, endPoint: CGPoint(x: peakX, y: 0)))
+                    var border = Path()
+                    border.move(to: CGPoint(x: 0, y: top))
+                    border.addLine(to: CGPoint(x: peakX, y: top))
+                    border.addLine(to: CGPoint(x: peakX, y: bottom))
+                    border.addLine(to: CGPoint(x: 0, y: bottom))
+                    context.stroke(border, with: .color(color),
+                                   style: StrokeStyle(lineWidth: 1, dash: interferer.kind == .pulseRadar ? [3, 2] : []))
+
+                case .sweepChirp:
+                    var diag = Path()
+                    diag.move(to: CGPoint(x: 2, y: bottom))
+                    diag.addLine(to: CGPoint(x: peakX, y: top))
+                    context.stroke(diag, with: .color(color), lineWidth: 1.4)
+                    var sweep2 = Path()
+                    sweep2.move(to: CGPoint(x: 2, y: (top + bottom) * 0.5))
+                    sweep2.addLine(to: CGPoint(x: peakX * 0.65, y: top))
+                    context.stroke(sweep2, with: .color(color.opacity(0.45)), lineWidth: 0.9)
+
+                case .combSpurs:
+                    let lines = 7
+                    let spacing = max(500.0, interferer.bandwidthHz / Double(lines - 1))
+                    let startOffset = -Double(lines - 1) * 0.5 * spacing
+                    for k in 0..<lines {
+                        let py = y(startOffset + Double(k) * spacing)
+                        guard py >= 0 && py <= plot else { continue }
+                        var spur = Path()
+                        spur.move(to: CGPoint(x: 0, y: py))
+                        spur.addLine(to: CGPoint(x: peakX * 0.85, y: py))
+                        context.stroke(spur, with: .color(color), lineWidth: 1.1)
+                    }
+
+                case .broadbandImpulse:
+                    for row in stride(from: CGFloat(4), to: plot - 2, by: 8) {
+                        let len = peakX * (0.35 + 0.65 * abs(sin(row * 1.7)))
+                        var arc = Path()
+                        arc.move(to: CGPoint(x: 0, y: row))
+                        arc.addLine(to: CGPoint(x: len, y: row))
+                        context.stroke(arc, with: .color(color.opacity(0.75)), lineWidth: 0.9)
+                    }
+                }
+
+                let barWidth = max(8, width - 6)
+                context.fill(Path(CGRect(x: 3, y: size.height - 5, width: barWidth, height: 2.5)),
+                             with: .linearGradient(Gradient(colors: [.black, color.opacity(0.4), color]),
+                                                   startPoint: CGPoint(x: 3, y: 0), endPoint: CGPoint(x: 3 + barWidth, y: 0)))
+            }
+            .background(.black.opacity(0.55))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if dragStartCarrier == nil { dragStartCarrier = interferer.carrierHz }
+                        let deltaHz = -Double(value.translation.height) * 250.0
+                        interferer.carrierHz = RadioFrequencyFormat.clamped((dragStartCarrier ?? interferer.carrierHz) + deltaHz)
+                    }
+                    .onEnded { _ in dragStartCarrier = nil }
+            )
+        }
+        .overlay(Rectangle().stroke(.white.opacity(0.08), lineWidth: 0.5))
+        .help(L("Interferer RF profile (±384 kHz) · drag vertically to nudge center frequency"))
+    }
+}
+
+/// Compact side-by-side "+ JAM" slot at the trailing end of the mixer rack.
+@MainActor
+private struct RadioInterfererAddSlotCard: View {
+    let count: Int
+    let onAdd: (RadioInterfererKind) -> Void
+    private let jamRed = interfererColor(0)
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(String(format: "JAM %d/%d", count, RadioSceneSettings.interfererSlots))
+                .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(jamRed.opacity(0.85))
+                .padding(.top, 8)
+
+            Button {
+                onAdd(.bandNoise)
+            } label: {
+                VStack(spacing: 4) {
+                    Image(systemName: "plus.circle")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(jamRed)
+                    Text(L("Add JAM"))
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(TVPropagationPalette.ink)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(jamRed.opacity(0.08))
+                .overlay(Rectangle().stroke(jamRed.opacity(0.4), lineWidth: 0.6))
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 5)
+            .help(L("Add an independent RF interferer strip next to TX channels (up to 8)"))
+
+            VStack(spacing: 3) {
+                quickKind("Noise", .bandNoise)
+                quickKind("CW", .cwTone)
+                quickKind("Chirp", .sweepChirp)
+                quickKind("Pulse", .pulseRadar)
+                quickKind("Spurs", .combSpurs)
+                quickKind("Arc", .broadbandImpulse)
+            }
+            .padding(.horizontal, 5)
+
+            Spacer(minLength: 4)
+        }
+        .background(Color(white: 0.085))
+        .overlay(
+            Rectangle().stroke(jamRed.opacity(0.28), style: StrokeStyle(lineWidth: 0.8, dash: [4, 3]))
+        )
+    }
+
+    private func quickKind(_ label: String, _ kind: RadioInterfererKind) -> some View {
+        Button {
+            onAdd(kind)
+        } label: {
+            Text("+ \(label)")
+                .font(.system(size: 7.5, weight: .medium, design: .monospaced))
+                .foregroundStyle(TVPropagationPalette.muted)
+                .frame(maxWidth: .infinity)
+                .frame(height: 17)
+                .background(Color.white.opacity(0.04))
+                .overlay(Rectangle().stroke(.white.opacity(0.1), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+        .help(L(kind.rawValue))
     }
 }
 
@@ -808,7 +1552,9 @@ private struct RadioModePickerPopover: View {
     let accent: Color
     @Binding var isPresented: Bool
     @State private var hovered: RadioSceneMode?
+    @State private var highlighted: RadioSceneMode?
     @State private var query = ""
+    @State private var keyMonitor: Any?
     @FocusState private var searchFocused: Bool
 
     private var trimmedQuery: String {
@@ -831,147 +1577,208 @@ private struct RadioModePickerPopover: View {
         }
     }
 
-    private var firstMatch: RadioSceneMode? {
-        filteredCategories.first?.modes.first
+    private var flatMatches: [RadioSceneMode] {
+        filteredCategories.flatMap(\.modes)
+    }
+
+    private var activeMatch: RadioSceneMode? {
+        let flat = flatMatches
+        if let highlighted, flat.contains(highlighted) { return highlighted }
+        if !trimmedQuery.isEmpty { return flat.first }
+        return flat.contains(mode) ? mode : flat.first
+    }
+
+    private func moveHighlight(delta: Int, scrollProxy: ScrollViewProxy) {
+        let flat = flatMatches
+        guard !flat.isEmpty else { return }
+        let current = activeMatch.flatMap { flat.firstIndex(of: $0) } ?? (delta > 0 ? -1 : 0)
+        let nextIndex = (current + delta + flat.count) % flat.count
+        let next = flat[nextIndex]
+        highlighted = next
+        withAnimation(.easeOut(duration: 0.12)) {
+            scrollProxy.scrollTo(next, anchor: .center)
+        }
+    }
+
+    private func confirmSelection() {
+        if let target = activeMatch {
+            mode = target
+            isPresented = false
+        }
     }
 
     var body: some View {
         let sections = filteredCategories
-        let topMatch = trimmedQuery.isEmpty ? nil : firstMatch
+        let currentHighlight = activeMatch
 
-        VStack(spacing: 0) {
-            // Auto-focused search header: typing immediately filters modes (supports English, Chinese & IME)
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(searchFocused ? accent : TVPropagationPalette.muted)
-                TextField(
-                    AppLanguage.current == .english
-                        ? "Type to filter modes (e.g. NBFM, VSB, FT8)…"
-                        : "直接输入搜索模式（如 NBFM、脉宽、FT8）…",
-                    text: $query
-                )
-                .textFieldStyle(.plain)
-                .font(.system(size: 11))
-                .foregroundStyle(TVPropagationPalette.ink)
-                .focused($searchFocused)
-                .onSubmit {
-                    if let target = firstMatch {
-                        mode = target
-                        isPresented = false
+        ScrollViewReader { scrollProxy in
+            VStack(spacing: 0) {
+                // Auto-focused search header: typing immediately filters modes (supports English, Chinese & IME)
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(searchFocused ? accent : TVPropagationPalette.muted)
+                    TextField(
+                        AppLanguage.current == .english
+                            ? "Type to filter modes (↑↓ select, ↵ confirm)…"
+                            : "直接输入搜索模式（↑↓ 选择，↵ 确认）…",
+                        text: $query
+                    )
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 11))
+                    .foregroundStyle(TVPropagationPalette.ink)
+                    .focused($searchFocused)
+                    .onSubmit { confirmSelection() }
+                    if !query.isEmpty {
+                        Button {
+                            query = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(TVPropagationPalette.muted)
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(TVPropagationPalette.muted)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color.black.opacity(0.45))
-            .overlay(Rectangle().frame(height: 0.6).foregroundStyle(.white.opacity(0.12)), alignment: .bottom)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.45))
+                .overlay(Rectangle().frame(height: 0.6).foregroundStyle(.white.opacity(0.12)), alignment: .bottom)
 
-            ScrollView {
-                if sections.isEmpty {
-                    VStack(spacing: 6) {
-                        Image(systemName: "waveform.slash")
-                            .font(.system(size: 18))
-                            .foregroundStyle(TVPropagationPalette.muted.opacity(0.6))
-                        Text(AppLanguage.current == .english ? "No matching modulation modes" : "未找到匹配的调制模式")
-                            .font(.system(size: 11))
-                            .foregroundStyle(TVPropagationPalette.muted)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 48)
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(sections.enumerated()), id: \.element.category) { idx, section in
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(section.category.rawValue)
-                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(accent.opacity(0.9))
-                                    .padding(.horizontal, 6)
-                                    .padding(.top, 2)
-
-                                ForEach(section.modes, id: \.self) { option in
-                                    let selected = option == mode
-                                    let isTopMatch = option == topMatch
-                                    let isHovered = hovered == option
-                                    Button {
-                                        mode = option
-                                        isPresented = false
-                                    } label: {
-                                        HStack(alignment: .top, spacing: 8) {
-                                            Text(option.rawValue)
-                                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                                .foregroundStyle((selected || isTopMatch) ? Color.black : accent)
-                                                .frame(width: 52, alignment: .center)
-                                                .padding(.vertical, 2)
-                                                .background((selected || isTopMatch) ? accent : accent.opacity(0.12))
-                                                .overlay(Rectangle().stroke(accent.opacity((selected || isTopMatch) ? 1.0 : 0.35), lineWidth: 0.6))
-
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                HStack(spacing: 4) {
-                                                    Text(option.bilingualTitle)
-                                                        .font(.system(size: 10.5, weight: .semibold))
-                                                        .foregroundStyle(TVPropagationPalette.ink)
-                                                        .lineLimit(1)
-                                                    Spacer(minLength: 4)
-                                                    if isTopMatch {
-                                                        Text("↵")
-                                                            .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                                            .foregroundStyle(accent)
-                                                    } else if selected {
-                                                        Image(systemName: "checkmark")
-                                                            .font(.system(size: 9, weight: .bold))
-                                                            .foregroundStyle(accent)
-                                                    }
-                                                }
-                                                Text(option.modeDescription)
-                                                    .font(.system(size: 9.5))
-                                                    .foregroundStyle(TVPropagationPalette.muted)
-                                                    .fixedSize(horizontal: false, vertical: true)
-                                                    .multilineTextAlignment(.leading)
-                                            }
-                                        }
+                ScrollView {
+                    if sections.isEmpty {
+                        VStack(spacing: 6) {
+                            Image(systemName: "waveform.slash")
+                                .font(.system(size: 18))
+                                .foregroundStyle(TVPropagationPalette.muted.opacity(0.6))
+                            Text(AppLanguage.current == .english ? "No matching modulation modes" : "未找到匹配的调制模式")
+                                .font(.system(size: 11))
+                                .foregroundStyle(TVPropagationPalette.muted)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 48)
+                    } else {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(sections.enumerated()), id: \.element.category) { idx, section in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(section.category.rawValue)
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(accent.opacity(0.9))
                                         .padding(.horizontal, 6)
-                                        .padding(.vertical, 5)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(
-                                            (selected || isTopMatch) ? accent.opacity(0.14) :
-                                            (isHovered ? Color.white.opacity(0.07) : Color.clear)
-                                        )
-                                        .overlay(
-                                            Rectangle().stroke((selected || isTopMatch) ? accent.opacity(0.45) : Color.clear, lineWidth: 0.6)
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-                                    .onHover { inside in
-                                        if inside { hovered = option } else if hovered == option { hovered = nil }
+                                        .padding(.top, 2)
+
+                                    ForEach(section.modes, id: \.self) { option in
+                                        let selected = option == mode
+                                        let isHighlighted = option == currentHighlight
+                                        let isHovered = hovered == option
+                                        Button {
+                                            mode = option
+                                            isPresented = false
+                                        } label: {
+                                            HStack(alignment: .top, spacing: 8) {
+                                                Text(option.rawValue)
+                                                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                                    .foregroundStyle((selected || isHighlighted) ? Color.black : accent)
+                                                    .frame(width: 52, alignment: .center)
+                                                    .padding(.vertical, 2)
+                                                    .background((selected || isHighlighted) ? accent : accent.opacity(0.12))
+                                                    .overlay(Rectangle().stroke(accent.opacity((selected || isHighlighted) ? 1.0 : 0.35), lineWidth: 0.6))
+
+                                                VStack(alignment: .leading, spacing: 2) {
+                                                    HStack(spacing: 4) {
+                                                        Text(option.bilingualTitle)
+                                                            .font(.system(size: 10.5, weight: .semibold))
+                                                            .foregroundStyle(TVPropagationPalette.ink)
+                                                            .lineLimit(1)
+                                                        Spacer(minLength: 4)
+                                                        if isHighlighted && (!trimmedQuery.isEmpty || highlighted != nil) {
+                                                            Text("↵")
+                                                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                                                .foregroundStyle(accent)
+                                                        } else if selected {
+                                                            Image(systemName: "checkmark")
+                                                                .font(.system(size: 9, weight: .bold))
+                                                                .foregroundStyle(accent)
+                                                        }
+                                                    }
+                                                    Text(option.modeDescription)
+                                                        .font(.system(size: 9.5))
+                                                        .foregroundStyle(TVPropagationPalette.muted)
+                                                        .fixedSize(horizontal: false, vertical: true)
+                                                        .multilineTextAlignment(.leading)
+                                                }
+                                            }
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 5)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .background(
+                                                (selected || isHighlighted) ? accent.opacity(0.14) :
+                                                (isHovered ? Color.white.opacity(0.07) : Color.clear)
+                                            )
+                                            .overlay(
+                                                Rectangle().stroke((selected || isHighlighted) ? accent.opacity(0.45) : Color.clear, lineWidth: 0.6)
+                                            )
+                                        }
+                                        .id(option)
+                                        .buttonStyle(.plain)
+                                        .onHover { inside in
+                                            if inside { hovered = option } else if hovered == option { hovered = nil }
+                                        }
                                     }
                                 }
-                            }
-                            if idx < sections.count - 1 {
-                                Divider().opacity(0.22)
+                                if idx < sections.count - 1 {
+                                    Divider().opacity(0.22)
+                                }
                             }
                         }
+                        .padding(10)
                     }
-                    .padding(10)
                 }
             }
-        }
-        .frame(width: 410, height: 480)
-        .background(Color(red: 0.08, green: 0.09, blue: 0.11))
-        .onAppear {
-            searchFocused = true
-            DispatchQueue.main.async {
+            .frame(width: 410, height: 480)
+            .background(Color(red: 0.08, green: 0.09, blue: 0.11))
+            .onChange(of: query) { _ in
+                highlighted = trimmedQuery.isEmpty ? mode : flatMatches.first
+                if let target = highlighted {
+                    scrollProxy.scrollTo(target, anchor: .center)
+                }
+            }
+            .onAppear {
+                highlighted = nil
                 searchFocused = true
+                DispatchQueue.main.async {
+                    searchFocused = true
+                    scrollProxy.scrollTo(mode, anchor: .center)
+                }
+                if keyMonitor == nil {
+                    keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                        if let textView = NSApp.keyWindow?.firstResponder as? NSTextView, textView.hasMarkedText() {
+                            return event
+                        }
+                        switch event.keyCode {
+                        case 125: // Down arrow
+                            moveHighlight(delta: 1, scrollProxy: scrollProxy)
+                            return nil
+                        case 126: // Up arrow
+                            moveHighlight(delta: -1, scrollProxy: scrollProxy)
+                            return nil
+                        case 53: // Escape
+                            isPresented = false
+                            return nil
+                        case 36, 76: // Return / Enter
+                            confirmSelection()
+                            return nil
+                        default:
+                            return event
+                        }
+                    }
+                }
+            }
+            .onDisappear {
+                if let monitor = keyMonitor {
+                    NSEvent.removeMonitor(monitor)
+                    keyMonitor = nil
+                }
             }
         }
     }
@@ -1164,6 +1971,47 @@ private struct RadioSceneTXCard: View {
         }
         .onDrop(of: [UTType.fileURL, UTType.audio], isTargeted: $dropTargeted) { providers in
             model.dropSource(station.id, providers: providers)
+        }
+        .contextMenu {
+            Button(station.enabled ? L("Power Off") : L("Power On")) {
+                station.enabled.toggle()
+            }
+            Button(soloed ? L("Clear Solo") : L("Solo")) {
+                model.toggleSolo(station.id)
+            }
+            if !model.settings.receivers.isEmpty {
+                Divider()
+                Menu(L("Tune RX to This Channel")) {
+                    ForEach(Array(model.settings.receivers.enumerated()), id: \.element.id) { idx, rx in
+                        Button(String(format: L("Sync RX %d (Mode & Freq)"), idx + 1)) {
+                            model.syncReceiver(rx.id, to: station.id, matchMode: true)
+                        }
+                    }
+                }
+                Menu(L("Sync Carrier to RX")) {
+                    ForEach(Array(model.settings.receivers.enumerated()), id: \.element.id) { idx, rx in
+                        Button(String(format: L("Sync to RX %d (%@)"), idx + 1, RadioFrequencyFormat.mhz(rx.tuningHz, digits: 3))) {
+                            station.carrierHz = rx.tuningHz
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button(L("Configure Channel…")) {
+                details = true
+            }
+            if model.sourceNames[station.id] != nil {
+                Button(L("Clear Audio Source")) {
+                    model.clearSource(station.id)
+                }
+            }
+            Button(L("Reset Power to 0 dB")) {
+                station.powerDB = 0
+            }
+            Divider()
+            Button(L("Reset Channel"), role: .destructive) {
+                model.resetTX(station.id)
+            }
         }
         .popover(isPresented: $details) {
             TVServicePanel(title: "CH \(index + 1) · \(station.mode.rawValue) · \(RadioFrequencyFormat.mhz(station.carrierHz, digits: 3))") {
@@ -1547,6 +2395,7 @@ private struct RadioSceneRXCard: View {
     @ObservedObject var signal: RadioSceneStationSignal
     @Binding var station: RadioSceneRX
     let index: Int
+    var compactHeader: Bool = false
     @State private var details = false
     @State private var splitRatio: CGFloat = 0.5
     private let accent = EditingTool.radio.logoAccentColor
@@ -1558,17 +2407,46 @@ private struct RadioSceneRXCard: View {
         }
     }
 
-    private var isMonitored: Bool {
-        if model.monitor == .all { return station.enabled }
-        return model.monitor.selectedReceiver(in: model.settings.receivers) == station.id
+    private var isSoloMonitored: Bool {
+        if case .single = model.monitor {
+            return model.monitor.selectedReceiver(in: model.settings.receivers) == station.id
+        }
+        return false
+    }
+
+    private var isAllMonitored: Bool {
+        model.monitor == .all && station.enabled
+    }
+
+    private var monitorButtonText: String {
+        if model.settings.receivers.count <= 1 {
+            return station.enabled ? L("● MON") : L("MON")
+        }
+        if isSoloMonitored { return L("● MON") }
+        if isAllMonitored { return L("ALL") }
+        return L("MON")
+    }
+
+    private var monitorButtonHelp: String {
+        if model.settings.receivers.count <= 1 {
+            return L("Monitoring this receiver")
+        }
+        if isSoloMonitored {
+            return L("Solo-monitoring this receiver · click again to listen to all RX")
+        }
+        if isAllMonitored {
+            return L("Listening to all receivers · click to solo-monitor this RX")
+        }
+        return L("Click to solo-monitor this receiver")
     }
 
     var body: some View {
+        let iconW: CGFloat = compactHeader ? 19 : 22
         VStack(spacing: 4) {
             // Header: RX index, mode, 100 Hz SDR VFO + single chevron, overload LED, stateful Monitor pill, settings, power
-            HStack(spacing: 4) {
+            HStack(spacing: compactHeader ? 3 : 4) {
                 Text("RX\(index + 1)")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                    .font(.system(size: compactHeader ? 9 : 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(station.enabled ? TVPropagationPalette.ink : TVPropagationPalette.muted)
 
                 RadioModeMenuPicker(mode: $station.mode, accent: accent, fillWidth: false)
@@ -1579,7 +2457,7 @@ private struct RadioSceneRXCard: View {
                     color: accent,
                     enabled: station.enabled,
                     decimals: 4,
-                    fontSize: 10.0,
+                    fontSize: compactHeader ? 9.5 : 10.0,
                     showsUnit: false
                 ) {
                     ForEach(RadioBandPreset.allCases) { preset in
@@ -1589,42 +2467,46 @@ private struct RadioSceneRXCard: View {
                     if !activeTX.isEmpty {
                         Divider()
                         ForEach(activeTX, id: \.element.id) { idx, tx in
-                            Button(String(format: L("Tune to CH %02d (%@)"), idx + 1, RadioFrequencyFormat.mhz(tx.carrierHz, digits: 3))) {
-                                station.tuningHz = tx.carrierHz
+                            Button(String(format: L("Sync CH %02d · %@ (%@)"), idx + 1, tx.mode.rawValue,
+                                          RadioFrequencyFormat.mhz(tx.carrierHz, digits: 3))) {
+                                model.syncReceiver(station.id, to: tx.id, matchMode: true)
                             }
                         }
-                    }
-                    let amateurTX = activeTX.filter { $0.element.parameters.usesNativeAmateur($0.element.mode) }
-                    if !amateurTX.isEmpty {
-                        Menu(L("Match Digital TX Mode and Dial")) {
-                            ForEach(amateurTX, id: \.element.id) { idx, tx in
-                                Button(String(format: "TX %02d · %@ · %@", idx + 1, tx.mode.rawValue,
-                                              RadioFrequencyFormat.mhz(tx.carrierHz, digits: 4))) {
-                                    model.matchAmateurTransmitter(tx.id, to: station.id)
+                        Menu(L("Tune Frequency Only")) {
+                            ForEach(activeTX, id: \.element.id) { idx, tx in
+                                Button(String(format: L("Tune to CH %02d (%@)"), idx + 1,
+                                              RadioFrequencyFormat.mhz(tx.carrierHz, digits: 3))) {
+                                    model.syncReceiver(station.id, to: tx.id, matchMode: false)
                                 }
                             }
                         }
                     }
                 }
-                .frame(maxWidth: 118)
+                .frame(maxWidth: compactHeader ? 104 : 118)
 
                 Spacer(minLength: 2)
 
                 RadioSceneRFIndicator(display: model.rxDisplay(station.id), enabled: station.enabled)
 
                 Button {
-                    model.monitor = .single(station.id)
+                    if model.settings.receivers.count > 1 && isSoloMonitored {
+                        model.monitor = .all
+                    } else {
+                        model.monitor = .single(station.id)
+                    }
                 } label: {
-                    Text(isMonitored ? L("● MON") : L("MON"))
+                    let solidActive = (isSoloMonitored || (model.settings.receivers.count <= 1 && isAllMonitored)) && station.enabled
+                    let outlineActive = !solidActive && isAllMonitored
+                    Text(monitorButtonText)
                         .font(.system(size: 7.5, weight: .bold, design: .monospaced))
-                        .foregroundStyle(isMonitored && station.enabled ? Color.black : TVPropagationPalette.muted)
-                        .padding(.horizontal, 5)
+                        .foregroundStyle(solidActive ? Color.black : (outlineActive ? accent : TVPropagationPalette.muted))
+                        .padding(.horizontal, compactHeader ? 4 : 5)
                         .frame(height: 19)
-                        .background(isMonitored && station.enabled ? accent : Color.white.opacity(0.06))
-                        .overlay(Rectangle().stroke(isMonitored ? accent : .white.opacity(0.14), lineWidth: 0.6))
+                        .background(solidActive ? accent : (outlineActive ? accent.opacity(0.16) : Color.white.opacity(0.06)))
+                        .overlay(Rectangle().stroke((solidActive || outlineActive || isSoloMonitored) ? accent : .white.opacity(0.14), lineWidth: 0.6))
                 }
                 .buttonStyle(.plain)
-                .help(L("Solo-monitor this receiver"))
+                .help(monitorButtonHelp)
 
                 RadioAntennaButton(antenna: $station.antenna, frequencyHz: $station.tuningHz,
                                    station: "RX\(index + 1)", accent: accent)
@@ -1635,7 +2517,7 @@ private struct RadioSceneRXCard: View {
                     Image(systemName: "slider.horizontal.below.rectangle")
                         .font(.system(size: 9.5))
                         .foregroundStyle(TVPropagationPalette.ink.opacity(0.8))
-                        .frame(width: 22, height: 19)
+                        .frame(width: iconW, height: 19)
                         .background(Color.white.opacity(0.05))
                         .overlay(Rectangle().stroke(.white.opacity(0.12), lineWidth: 0.5))
                 }
@@ -1649,7 +2531,7 @@ private struct RadioSceneRXCard: View {
                     Image(systemName: "power")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(station.enabled ? accent : TVPropagationPalette.muted)
-                        .frame(width: 22, height: 19)
+                        .frame(width: iconW, height: 19)
                         .background(station.enabled ? accent.opacity(0.16) : Color.white.opacity(0.04))
                         .overlay(Rectangle().stroke(station.enabled ? accent.opacity(0.6) : .white.opacity(0.12), lineWidth: 0.6))
                 }
@@ -4408,6 +5290,9 @@ private struct RadioSceneMessageHistoryPane: View {
     @ObservedObject var display: RadioSceneRXDisplay
     let mode: RadioSceneMode
     let enabled: Bool
+    @State private var copied = false
+    @State private var hoverClear = false
+    @State private var resetCopyTask: Task<Void, Never>?
 
     private var accentColor: Color {
         switch mode {
@@ -4465,6 +5350,12 @@ private struct RadioSceneMessageHistoryPane: View {
         guard !content.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(content, forType: .string)
+        copied = true
+        resetCopyTask?.cancel()
+        resetCopyTask = Task {
+            try? await Task.sleep(for: .milliseconds(1200))
+            if !Task.isCancelled { copied = false }
+        }
     }
 
     private func clearHistory() {
@@ -4491,75 +5382,94 @@ private struct RadioSceneMessageHistoryPane: View {
                         .foregroundStyle(accentColor)
                     Spacer(minLength: 2)
                     Button(action: copyAll) {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 7.5))
-                            .foregroundStyle(hasContent ? TVPropagationPalette.ink.opacity(0.85) : TVPropagationPalette.muted.opacity(0.35))
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 7.5, weight: copied ? .bold : .regular))
+                            .foregroundStyle(copied ? Color.green : (hasContent ? TVPropagationPalette.ink.opacity(0.85) : TVPropagationPalette.muted.opacity(0.35)))
+                            .frame(width: 18, height: 16)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!hasContent)
-                    .help(L("Copy history"))
+                    .help(copied ? L("Copied to clipboard") : L("Copy history"))
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.12))
+                        .frame(width: 0.5, height: 9)
 
                     Button(action: clearHistory) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 7, weight: .bold))
-                            .foregroundStyle(hasContent ? TVPropagationPalette.muted : TVPropagationPalette.muted.opacity(0.35))
+                        Image(systemName: "trash")
+                            .font(.system(size: 7.5, weight: .medium))
+                            .foregroundStyle(hasContent ? (hoverClear ? Color.orange : TVPropagationPalette.muted) : TVPropagationPalette.muted.opacity(0.35))
+                            .frame(width: 18, height: 16)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!hasContent)
+                    .onHover { hoverClear = $0 }
                     .help(L("Clear history"))
                 }
                 .padding(.horizontal, 5)
-                .frame(height: 16)
+                .frame(height: 17)
                 .background(Color.white.opacity(0.04))
                 .overlay(Rectangle().frame(height: 0.5).foregroundStyle(.white.opacity(0.1)), alignment: .bottom)
 
                 // Scrollable live transcript / packet log
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 3) {
-                        if let text = continuousText {
-                            if text.isEmpty {
-                                Text(L("Waiting for decoded text…"))
-                                    .font(.system(size: 8.5, design: .monospaced))
-                                    .foregroundStyle(TVPropagationPalette.muted.opacity(0.7))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollViewReader { scrollProxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 3) {
+                            if let text = continuousText {
+                                if text.isEmpty {
+                                    Text(L("Waiting for decoded text…"))
+                                        .font(.system(size: 8.5, design: .monospaced))
+                                        .foregroundStyle(TVPropagationPalette.muted.opacity(0.7))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    Text(text)
+                                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                        .foregroundStyle(enabled ? accentColor : TVPropagationPalette.muted)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .textSelection(.enabled)
+                                    Color.clear
+                                        .frame(height: 1)
+                                        .id("tape-bottom")
+                                }
                             } else {
-                                Text(text)
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(enabled ? accentColor : TVPropagationPalette.muted)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .textSelection(.enabled)
-                            }
-                        } else {
-                            if let pending = livePendingLine {
-                                Text("▸ " + pending)
-                                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                    .foregroundStyle(.orange)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            }
-                            if historyItems.isEmpty && livePendingLine == nil {
-                                Text(L("Waiting for decoded messages…"))
-                                    .font(.system(size: 8.5, design: .monospaced))
-                                    .foregroundStyle(TVPropagationPalette.muted.opacity(0.7))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                            } else {
-                                ForEach(historyItems.reversed(), id: \.id) { item in
-                                    HStack(alignment: .top, spacing: 4) {
-                                        Text(String(format: "#%02d", item.id))
-                                            .font(.system(size: 7.5, design: .monospaced)).monospacedDigit()
-                                            .foregroundStyle(TVPropagationPalette.muted.opacity(0.7))
-                                        Text(item.text)
-                                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                                            .foregroundStyle(enabled ? accentColor : TVPropagationPalette.muted)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .textSelection(.enabled)
+                                if let pending = livePendingLine {
+                                    Text("▸ " + pending)
+                                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(.orange)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                if historyItems.isEmpty && livePendingLine == nil {
+                                    Text(L("Waiting for decoded messages…"))
+                                        .font(.system(size: 8.5, design: .monospaced))
+                                        .foregroundStyle(TVPropagationPalette.muted.opacity(0.7))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                } else {
+                                    ForEach(historyItems.reversed(), id: \.id) { item in
+                                        HStack(alignment: .top, spacing: 4) {
+                                            Text(String(format: "#%02d", item.id))
+                                                .font(.system(size: 7.5, design: .monospaced)).monospacedDigit()
+                                                .foregroundStyle(TVPropagationPalette.muted.opacity(0.7))
+                                            Text(item.text)
+                                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                                                .foregroundStyle(enabled ? accentColor : TVPropagationPalette.muted)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .textSelection(.enabled)
+                                        }
+                                        .padding(.vertical, 1.5)
+                                        .overlay(Rectangle().frame(height: 0.5).foregroundStyle(.white.opacity(0.06)), alignment: .bottom)
                                     }
-                                    .padding(.vertical, 1.5)
-                                    .overlay(Rectangle().frame(height: 0.5).foregroundStyle(.white.opacity(0.06)), alignment: .bottom)
                                 }
                             }
                         }
+                        .padding(5)
                     }
-                    .padding(5)
+                    .onChange(of: continuousText?.count ?? 0) { count in
+                        if count > 0 {
+                            scrollProxy.scrollTo("tape-bottom", anchor: .bottom)
+                        }
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -4576,6 +5486,7 @@ private struct RadioSceneMessageHistoryPane: View {
             .foregroundStyle(TVInstrumentPalette.muted)
             .lineLimit(1)
         }
+        .onDisappear { resetCopyTask?.cancel() }
     }
 }
 
@@ -4631,109 +5542,121 @@ private struct RadioSceneWaterfall: View {
         let lowerAbs = axisCenter - axisSpan / 2
         let upperAbs = axisCenter + axisSpan / 2
 
-        return VStack(spacing: 2) {
-            GeometryReader { geometry in
-                let traceHeight: CGFloat = 22
-                ZStack(alignment: .topLeading) {
-                    TVInstrumentPalette.screen
-                    if let image = history.croppedImage(lowerHz: lowerAbs, upperHz: upperAbs) {
-                        Image(decorative: image, scale: 1).resizable().interpolation(.none)
-                            .frame(width: geometry.size.width, height: max(1, geometry.size.height - traceHeight))
-                            .offset(y: traceHeight)
-                    }
-                    Canvas { context, size in
-                        for tick in 0...4 {
-                            let column = size.width * CGFloat(tick) / 4
-                            var grid = Path()
-                            grid.move(to: CGPoint(x: column, y: 0)); grid.addLine(to: CGPoint(x: column, y: size.height))
-                            context.stroke(grid, with: .color(.white.opacity(0.11)), lineWidth: 0.5)
+        return GeometryReader { outer in
+            let ticks: [Int] = outer.size.width < 185 ? [0, 2, 4] : [0, 1, 2, 3, 4]
+            VStack(spacing: 2) {
+                GeometryReader { geometry in
+                    let traceHeight: CGFloat = 22
+                    ZStack(alignment: .topLeading) {
+                        TVInstrumentPalette.screen
+                        if let image = history.croppedImage(lowerHz: lowerAbs, upperHz: upperAbs) {
+                            Image(decorative: image, scale: 1).resizable().interpolation(.none)
+                                .frame(width: geometry.size.width, height: max(1, geometry.size.height - traceHeight))
+                                .offset(y: traceHeight)
                         }
-                        let traceData = history.trace
-                        if traceData.count > 1 {
-                            let range = history.columnRange(lowerHz: lowerAbs, upperHz: upperAbs)
-                            let lo = range.lowerBound * Double(traceData.count - 1)
-                            let hi = range.upperBound * Double(traceData.count - 1)
-                            let steps = max(2, min(Int(size.width), max(2, Int((hi - lo).rounded(.up)) * 4)))
-                            var trace = Path()
-                            for step in 0..<steps {
-                                let frac = Double(step) / Double(steps - 1)
-                                let pos = lo + (hi - lo) * frac
-                                let i0 = min(traceData.count - 1, max(0, Int(floor(pos))))
-                                let i1 = min(traceData.count - 1, i0 + 1)
-                                let t = Float(pos - Double(i0))
-                                let db = traceData[i0] + (traceData[i1] - traceData[i0]) * t
-                                let point = CGPoint(
-                                    x: size.width * CGFloat(frac),
-                                    y: traceHeight * (1 - CGFloat(min(0, max(-100, db)) + 100) / 100)
-                                )
-                                if step == 0 { trace.move(to: point) } else { trace.addLine(to: point) }
+                        Canvas { context, size in
+                            for tick in 0...4 {
+                                let column = size.width * CGFloat(tick) / 4
+                                var grid = Path()
+                                grid.move(to: CGPoint(x: column, y: 0)); grid.addLine(to: CGPoint(x: column, y: size.height))
+                                context.stroke(grid, with: .color(.white.opacity(0.11)), lineWidth: 0.5)
                             }
-                            context.stroke(trace, with: .color(accent), lineWidth: 1.4)
+                            let traceData = history.trace
+                            if traceData.count > 1 {
+                                let range = history.columnRange(lowerHz: lowerAbs, upperHz: upperAbs)
+                                let lo = range.lowerBound * Double(traceData.count - 1)
+                                let hi = range.upperBound * Double(traceData.count - 1)
+                                let steps = max(2, min(Int(size.width), max(2, Int((hi - lo).rounded(.up)) * 4)))
+                                var trace = Path()
+                                for step in 0..<steps {
+                                    let frac = Double(step) / Double(steps - 1)
+                                    let pos = lo + (hi - lo) * frac
+                                    let i0 = min(traceData.count - 1, max(0, Int(floor(pos))))
+                                    let i1 = min(traceData.count - 1, i0 + 1)
+                                    let t = Float(pos - Double(i0))
+                                    let db = traceData[i0] + (traceData[i1] - traceData[i0]) * t
+                                    let point = CGPoint(
+                                        x: size.width * CGFloat(frac),
+                                        y: traceHeight * (1 - CGFloat(min(0, max(-100, db)) + 100) / 100)
+                                    )
+                                    if step == 0 { trace.move(to: point) } else { trace.addLine(to: point) }
+                                }
+                                context.stroke(trace, with: .color(accent), lineWidth: 1.4)
+                            }
+                            var separator = Path()
+                            separator.move(to: CGPoint(x: 0, y: traceHeight)); separator.addLine(to: CGPoint(x: size.width, y: traceHeight))
+                            context.stroke(separator, with: .color(.white.opacity(0.28)), lineWidth: 0.5)
                         }
-                        var separator = Path()
-                        separator.move(to: CGPoint(x: 0, y: traceHeight)); separator.addLine(to: CGPoint(x: size.width, y: traceHeight))
-                        context.stroke(separator, with: .color(.white.opacity(0.28)), lineWidth: 0.5)
-                    }
-                    TVLCDSurface()
+                        TVLCDSurface()
 
-                    RadioWaterfallMarkerView(
-                        model: model,
-                        center: axisCenter,
-                        span: axisSpan,
-                        traceHeight: traceHeight,
-                        owner: station.id,
-                        shadeOwnerBand: true
-                    )
+                        RadioWaterfallMarkerView(
+                            model: model,
+                            center: axisCenter,
+                            span: axisSpan,
+                            traceHeight: traceHeight,
+                            owner: station.id,
+                            shadeOwnerBand: true
+                        )
 
-                    if history.image == nil {
-                        Text(L("Waiting for RF samples"))
-                            .font(.system(size: 8, design: .monospaced))
-                            .foregroundStyle(TVInstrumentPalette.muted)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .allowsHitTesting(false)
-                    }
-
-                    RadioRXSpectrumDragSurface(
-                        rx: station,
-                        centerHz: axisCenter,
-                        spanHz: axisSpan,
-                        onTune: { next in station.tuningHz = next },
-                        onBandwidthDelta: onBandwidthDelta
-                    )
-
-                    // Compact Auto-Zoom / Full-Span toggle pill in top-right corner
-                    HStack {
-                        Spacer()
-                        Button {
-                            fullSpanOverride.toggle()
-                        } label: {
-                            Text((fullSpanOverride ? "FULL " : "BW ") + formatSpanBadge(axisSpan))
-                                .font(.system(size: 6.5, weight: .bold, design: .monospaced)).monospacedDigit()
-                                .foregroundStyle(fullSpanOverride ? TVInstrumentPalette.muted : accent)
-                                .padding(.horizontal, 4).padding(.vertical, 1.5)
-                                .background(Color.black.opacity(0.72))
-                                .overlay(Rectangle().stroke(fullSpanOverride ? .white.opacity(0.18) : accent.opacity(0.45), lineWidth: 0.5))
+                        if history.image == nil {
+                            Text(L("Waiting for RF samples"))
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundStyle(TVInstrumentPalette.muted)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .allowsHitTesting(false)
                         }
-                        .buttonStyle(.plain)
-                        .help(L("Toggle bandwidth-adaptive waterfall zoom vs full RX span"))
-                    }
-                    .padding(.top, traceHeight + 3)
-                    .padding(.trailing, 4)
-                }
-                .clipped()
-                .overlay(Rectangle().stroke(.black, lineWidth: 1.5))
-                .overlay(Rectangle().stroke(.white.opacity(0.07), lineWidth: 0.5).padding(1))
-            }
 
-            HStack(spacing: 0) {
-                ForEach(0...4, id: \.self) { tick in
-                    if tick > 0 { Spacer(minLength: 0) }
-                    Text(formatTick(tick, span: axisSpan, centerHz: axisCenter))
+                        RadioRXSpectrumDragSurface(
+                            rx: station,
+                            centerHz: axisCenter,
+                            spanHz: axisSpan,
+                            onTune: { next in station.tuningHz = next },
+                            onBandwidthDelta: onBandwidthDelta
+                        )
+
+                        // Compact Auto-Zoom / Full-Span toggle pill in top-right corner & dynamic time scale at bottom-right
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Button {
+                                fullSpanOverride.toggle()
+                            } label: {
+                                Text((fullSpanOverride ? "FULL " : "BW ") + formatSpanBadge(axisSpan))
+                                    .font(.system(size: 6.5, weight: .bold, design: .monospaced)).monospacedDigit()
+                                    .foregroundStyle(fullSpanOverride ? TVInstrumentPalette.muted : accent)
+                                    .padding(.horizontal, 4).padding(.vertical, 1.5)
+                                    .background(Color.black.opacity(0.72))
+                                    .overlay(Rectangle().stroke(fullSpanOverride ? .white.opacity(0.18) : accent.opacity(0.45), lineWidth: 0.5))
+                            }
+                            .buttonStyle(.plain)
+                            .help(L("Toggle bandwidth-adaptive waterfall zoom vs full RX span"))
+                            Spacer(minLength: 0)
+                            Text(RadioWaterfallSpeedState.formatTimeSpan(history.visibleSeconds))
+                                .font(.system(size: 6.5, weight: .medium, design: .monospaced)).monospacedDigit()
+                                .foregroundStyle(.white.opacity(0.65))
+                                .padding(.horizontal, 3).padding(.vertical, 0.5)
+                                .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 2))
+                                .allowsHitTesting(false)
+                        }
+                        .padding(.top, 3)
+                        .padding(.bottom, 3)
+                        .padding(.trailing, 4)
+                        .frame(width: geometry.size.width, height: max(1, geometry.size.height - traceHeight), alignment: .trailing)
+                        .offset(y: traceHeight)
+                    }
+                    .clipped()
+                    .overlay(Rectangle().stroke(.black, lineWidth: 1.5))
+                    .overlay(Rectangle().stroke(.white.opacity(0.07), lineWidth: 0.5).padding(1))
                 }
+
+                HStack(spacing: 0) {
+                    ForEach(Array(ticks.enumerated()), id: \.element) { pos, tick in
+                        if pos > 0 { Spacer(minLength: 2) }
+                        Text(formatTick(tick, span: axisSpan, centerHz: axisCenter))
+                    }
+                }
+                .font(.system(size: 7, design: .monospaced)).monospacedDigit()
+                .foregroundStyle(TVInstrumentPalette.muted)
+                .lineLimit(1)
             }
-            .font(.system(size: 7, design: .monospaced)).monospacedDigit()
-            .foregroundStyle(TVInstrumentPalette.muted)
-            .lineLimit(1)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(L("RX spectrum / waterfall"))
@@ -4750,7 +5673,7 @@ private struct RadioEnvironmentInspector: View {
     @Binding var tab: RadioEnvironmentTab
 
     var body: some View {
-        TVServicePanel(title: L("Shared Radio Environment · 30–3000 MHz")) {
+        TVServicePanel(title: L("Shared Radio Environment · 1.8–3000 MHz")) {
             VStack(alignment: .leading, spacing: 10) {
                 RadioDarkTabStrip(
                     options: RadioEnvironmentTab.allCases,
