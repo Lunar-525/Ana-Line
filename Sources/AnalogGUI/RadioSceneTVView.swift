@@ -231,7 +231,9 @@ struct RadioSceneTVTXCard: View {
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 4)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(red: active ? 0.145 : 0.095, green: active ? 0.125 : 0.09, blue: active ? 0.085 : 0.085))
         .overlay(Rectangle().stroke(active ? color.opacity(0.45) : .white.opacity(0.08), lineWidth: 0.75))
         .overlay { RadioCardHoverBorder(hover: model.hover, id: tv.id, color: color) }

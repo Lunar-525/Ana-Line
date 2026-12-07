@@ -113,6 +113,15 @@ public struct RadioMultiplayerEnvironmentState: Codable, Equatable, Sendable {
         self.propagation = settings.propagation
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        noiseDB = try c.decodeIfPresent(Float.self, forKey: .noiseDB) ?? -80
+        echoGain = try c.decodeIfPresent(Float.self, forKey: .echoGain) ?? 0
+        echoDelayMicroseconds = try c.decodeIfPresent(Double.self, forKey: .echoDelayMicroseconds) ?? 30.0
+        seed = try c.decodeIfPresent(UInt64.self, forKey: .seed) ?? 42
+        propagation = try c.decodeIfPresent(RadioPropagationSettings.self, forKey: .propagation) ?? RadioPropagationSettings()
+    }
+
     public func apply(to settings: inout RadioSceneSettings) {
         settings.noiseDB = noiseDB
         settings.echoGain = echoGain
@@ -175,6 +184,22 @@ public struct RadioMultiplayerTxSourceDescriptor: Codable, Equatable, Sendable {
         self.sampleRate = sampleRate
         self.channels = channels
         self.bitrateKbps = bitrateKbps
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try c.decodeIfPresent(RadioMultiplayerSourceKind.self, forKey: .kind) ?? .tone
+        revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 1
+        startSample = try c.decodeIfPresent(Int64.self, forKey: .startSample) ?? 0
+        assetId = try c.decodeIfPresent(String.self, forKey: .assetId)
+        mime = try c.decodeIfPresent(String.self, forKey: .mime)
+        loop = try c.decodeIfPresent(Bool.self, forKey: .loop)
+        durationSeconds = try c.decodeIfPresent(Double.self, forKey: .durationSeconds)
+        seekOffsetSeconds = try c.decodeIfPresent(Double.self, forKey: .seekOffsetSeconds)
+        codec = try c.decodeIfPresent(RadioMultiplayerLiveCodec.self, forKey: .codec)
+        sampleRate = try c.decodeIfPresent(Int.self, forKey: .sampleRate)
+        channels = try c.decodeIfPresent(Int.self, forKey: .channels)
+        bitrateKbps = try c.decodeIfPresent(Int.self, forKey: .bitrateKbps)
     }
 }
 
@@ -596,12 +621,20 @@ public struct RadioMultiplayerClientLeftPayload: Codable, Equatable, Sendable {
     public var clientName: String
     public var removedTxIds: [UUID]
     public var removedInterfererIds: [UUID]
+    public var hostClientId: UUID?
 
-    public init(clientId: UUID, clientName: String, removedTxIds: [UUID], removedInterfererIds: [UUID] = []) {
+    public init(
+        clientId: UUID,
+        clientName: String,
+        removedTxIds: [UUID],
+        removedInterfererIds: [UUID] = [],
+        hostClientId: UUID? = nil
+    ) {
         self.clientId = clientId
         self.clientName = clientName
         self.removedTxIds = removedTxIds
         self.removedInterfererIds = removedInterfererIds
+        self.hostClientId = hostClientId
     }
 }
 

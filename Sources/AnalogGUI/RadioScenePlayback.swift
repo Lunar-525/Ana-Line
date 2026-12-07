@@ -58,10 +58,16 @@ final class RadioSceneProcessor: @unchecked Sendable {
         engine = RadioSceneEngine(audioCursor: startSample)
     }
     func process(settings: RadioSceneSettings, clips: [UUID:RadioSceneClip],
+                 streamBuffer: RadioSceneStreamBuffer? = nil,
+                 clockOffsetSamples: Int64 = 0,
+                 sourceStarts: [UUID: Int64] = [:],
                  externalEnvironmentIQ: RadioExternalIQChunk? = nil,
                  externalReceiverIQ: [UUID: RadioExternalIQChunk] = [:]) async throws -> (frame: RadioSceneFrame, seconds: Double) {
         try await withCheckedThrowingContinuation { continuation in
             process(settings: settings, clips: clips,
+                    streamBuffer: streamBuffer,
+                    clockOffsetSamples: clockOffsetSamples,
+                    sourceStarts: sourceStarts,
                     externalEnvironmentIQ: externalEnvironmentIQ,
                     externalReceiverIQ: externalReceiverIQ) { outcome in
                 continuation.resume(with: outcome)
@@ -69,13 +75,16 @@ final class RadioSceneProcessor: @unchecked Sendable {
         }
     }
     func process(settings: RadioSceneSettings, clips: [UUID:RadioSceneClip],
+                 streamBuffer: RadioSceneStreamBuffer? = nil,
+                 clockOffsetSamples: Int64 = 0,
+                 sourceStarts: [UUID: Int64] = [:],
                  externalEnvironmentIQ: RadioExternalIQChunk? = nil,
                  externalReceiverIQ: [UUID: RadioExternalIQChunk] = [:],
                  completion: @escaping @Sendable (Result<(frame: RadioSceneFrame, seconds: Double),Error>) -> Void) {
             queue.async {
                 do {
                     let start = ContinuousClock.now
-                    let cursor = self.engine.audioCursor, count = 1024
+                    let cursor = self.engine.audioCursor + clockOffsetSamples, count = 1024
                     if let externalEnvironmentIQ {
                         let frame = try self.engine.process(
                             [:], rightInputs: [:], count: count, settings: settings,
@@ -96,12 +105,17 @@ final class RadioSceneProcessor: @unchecked Sendable {
                     var inputs: [UUID:[Float]] = [:]
                     var rightInputs: [UUID:[Float]] = [:]
                     for tx in settings.transmitters {
-                        if tx.mode == .cw {
+                        if let streamed = streamBuffer?.pop(txID: tx.id, count: count) {
+                            inputs[tx.id] = streamed.left
+                            if tx.mode == .wfm, let right = streamed.right {
+                                rightInputs[tx.id] = right
+                            }
+                        } else if tx.mode == .cw {
                             if self.morse[tx.id]?.text != tx.morseText || self.morse[tx.id]?.speed != tx.wordsPerMinute {
                                 self.morse[tx.id] = (tx.morseText,tx.wordsPerMinute,cursor,(try? CWMorse.encode(tx.morseText,wordsPerMinute: tx.wordsPerMinute)) ?? [])
                             }
                             let key = self.morse[tx.id]!
-                            inputs[tx.id] = RadioSceneClip.block(key.samples,start: Int(cursor-key.start),count: count)
+                            inputs[tx.id] = RadioSceneClip.block(key.samples,start: Int(cursor-(sourceStarts[tx.id] ?? key.start)),count: count)
                         } else if tx.mode == .rtty {
                             let baud = tx.parameters.rtty.baudRate
                             let stop = tx.parameters.rtty.stopBits
@@ -110,7 +124,7 @@ final class RadioSceneProcessor: @unchecked Sendable {
                                 self.rtty[tx.id] = (tx.rttyText, baud, stop, cursor, encoded)
                             }
                             let key = self.rtty[tx.id]!
-                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
                         } else if tx.mode == .aprs {
                             let s = tx.parameters.aprs
                             if self.aprs[tx.id]?.settings != s {
@@ -118,7 +132,7 @@ final class RadioSceneProcessor: @unchecked Sendable {
                                 self.aprs[tx.id] = (s, cursor, pcm)
                             }
                             let key = self.aprs[tx.id]!
-                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
                         } else if tx.mode == .pocsag {
                             let s = tx.parameters.pocsag
                             if self.pocsag[tx.id]?.settings != s {
@@ -126,7 +140,7 @@ final class RadioSceneProcessor: @unchecked Sendable {
                                 self.pocsag[tx.id] = (s, cursor, nrz)
                             }
                             let key = self.pocsag[tx.id]!
-                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
                         } else if tx.mode == .c4fm {
                             let s = tx.parameters.c4fm
                             if self.c4fm[tx.id]?.settings != s {
@@ -134,7 +148,7 @@ final class RadioSceneProcessor: @unchecked Sendable {
                                 self.c4fm[tx.id] = (s, cursor, bb)
                             }
                             let key = self.c4fm[tx.id]!
-                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
                         } else if tx.mode == .sstv, clips[tx.id] == nil {
                             let mode = tx.parameters.sstv.sstvMode
                             let pattern = tx.parameters.sstv.pattern
@@ -144,13 +158,14 @@ final class RadioSceneProcessor: @unchecked Sendable {
                                 self.sstv[tx.id] = (mode, pattern, cursor, pcm)
                             }
                             let key = self.sstv[tx.id]!
-                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                            inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
                         } else if tx.parameters.usesNativeAmateur(tx.mode) {
                             continue
                         } else if let clip = clips[tx.id], !clip.samples.isEmpty {
-                            inputs[tx.id] = RadioSceneClip.block(clip.samples,start: Int(cursor-clip.startSample),count: count)
+                            let origin = sourceStarts[tx.id] ?? clip.startSample
+                            inputs[tx.id] = RadioSceneClip.block(clip.samples,start: Int(cursor-origin),count: count)
                             if tx.mode == .wfm, let right = clip.rightSamples, !right.isEmpty {
-                                rightInputs[tx.id] = RadioSceneClip.block(right, start: Int(cursor - clip.startSample), count: count)
+                                rightInputs[tx.id] = RadioSceneClip.block(right, start: Int(cursor - origin), count: count)
                             }
                         } else if tx.mode == .wfm {
                             // True stereo test beacon: distinct L/R harmonic tones so STEREO pilot lock & collapse to mono are immediately audible.
@@ -624,6 +639,9 @@ final class RadioSceneStateBox: @unchecked Sendable {
     private var _settings: RadioSceneSettings
     private var _monitor: RadioSceneMonitor
     private var _clips: [UUID:RadioSceneClip]
+    private var _clockOffsetSamples: Int64 = 0
+    private var _sourceStarts: [UUID: Int64] = [:]
+    let streamBuffer: RadioSceneStreamBuffer
     private var _tvAudioRXID: UUID?
     private var _recorder: RadioSceneWAVRecorder?
     private var _txDisplays: [UUID:RadioSceneTXDisplay] = [:]
@@ -632,10 +650,16 @@ final class RadioSceneStateBox: @unchecked Sendable {
     let freePanoramaDisplay: RadioSceneFreePanoramaDisplay
     let firstSample: Int64
     init(settings: RadioSceneSettings, monitor: RadioSceneMonitor, clips: [UUID:RadioSceneClip],
+         streamBuffer: RadioSceneStreamBuffer = RadioSceneStreamBuffer(),
+         clockOffsetSamples: Int64 = 0,
+         sourceStarts: [UUID: Int64] = [:],
          tvAudioRXID: UUID? = nil,
          recorder: RadioSceneWAVRecorder? = nil, firstSample: Int64,
          waterfallRowsPerSecond: Double = RadioWaterfallSpeedState.defaultRowsPerSecond) {
         _settings = settings; _monitor = monitor; _clips = clips
+        self.streamBuffer = streamBuffer
+        _clockOffsetSamples = clockOffsetSamples
+        _sourceStarts = sourceStarts
         _tvAudioRXID = tvAudioRXID
         _recorder = recorder; self.firstSample = firstSample
         _waterfallRowsPerSecond = waterfallRowsPerSecond
@@ -649,17 +673,19 @@ final class RadioSceneStateBox: @unchecked Sendable {
         for rx in rxs { rx.setWaterfallRowsPerSecond(rate) }
         freePanoramaDisplay.setWaterfallRowsPerSecond(rate)
     }
-    func snapshot() -> (RadioSceneSettings, RadioSceneMonitor, [UUID:RadioSceneClip], RadioSceneWAVRecorder?, UUID?) {
+    func snapshot() -> (RadioSceneSettings, RadioSceneMonitor, [UUID:RadioSceneClip], RadioSceneWAVRecorder?, UUID?, Int64, [UUID: Int64]) {
         lock.lock(); defer { lock.unlock() }
-        return (_settings, _monitor, _clips, _recorder, _tvAudioRXID)
+        return (_settings, _monitor, _clips, _recorder, _tvAudioRXID, _clockOffsetSamples, _sourceStarts)
     }
-    func update(settings: RadioSceneSettings? = nil, monitor: RadioSceneMonitor? = nil, clips: [UUID:RadioSceneClip]? = nil, tvAudioRXID: UUID?? = nil) {
+    func update(settings: RadioSceneSettings? = nil, monitor: RadioSceneMonitor? = nil, clips: [UUID:RadioSceneClip]? = nil, tvAudioRXID: UUID?? = nil, clockOffsetSamples: Int64? = nil, sourceStarts: [UUID: Int64]? = nil) {
         let began = ContinuousClock.now
         lock.lock()
         if let settings { _settings = settings }
         if let monitor { _monitor = monitor }
         if let clips { _clips = clips }
         if let tvAudioRXID { _tvAudioRXID = tvAudioRXID }
+        if let clockOffsetSamples { _clockOffsetSamples = clockOffsetSamples }
+        if let sourceStarts { _sourceStarts = sourceStarts }
         lock.unlock()
         let d = began.duration(to: .now).components
         RadioSceneTelemetry.knobDragPushNanos += Int(Double(d.seconds)*1e9+Double(d.attoseconds)/1e9)
@@ -736,10 +762,17 @@ final class RadioSceneProducer: @unchecked Sendable {
             return
         }
         let started = ContinuousClock.now
-        let (settings, monitor, clips, recorder, tvAudioRXID) = state.snapshot()
+        let (settings, monitor, clips, recorder, tvAudioRXID, clockOffsetSamples, sourceStarts) = state.snapshot()
         let fallbackCenterHz = settings.receivers.first?.tuningHz ?? settings.panoramaProbe.centerHz
         let envIQ = webSDR?.pullEnvironmentIQ(rfCount: 1024 * 16, fallbackCenterHz: fallbackCenterHz)
-        processor.process(settings: settings, clips: clips, externalEnvironmentIQ: envIQ) { [weak self] outcome in
+        processor.process(
+            settings: settings,
+            clips: clips,
+            streamBuffer: state.streamBuffer,
+            clockOffsetSamples: clockOffsetSamples,
+            sourceStarts: sourceStarts,
+            externalEnvironmentIQ: envIQ
+        ) { [weak self] outcome in
             guard let self else { return }
             let result: (frame: RadioSceneFrame, seconds: Double)
             do { result = try outcome.get() } catch {
@@ -955,7 +988,36 @@ final class RadioSceneModel: ObservableObject {
     let undoState = RadioSceneUndoState()
     let waterfallSpeed = RadioWaterfallSpeedState()
     let webSDR = RadioWebSDRManager()
+    let multiplayer = RadioMultiplayerManager()
+    let multiplayerStreamBuffer = RadioSceneStreamBuffer()
+    private(set) var multiplayerClockOffsetSamples: Int64 = 0
+    private(set) var multiplayerSourceStarts: [UUID: Int64] = [:]
     let tvRuntime = RadioSceneTVRuntime()
+
+    init() {
+        multiplayer.attach(to: self)
+    }
+
+    func setMultiplayerClock(offsetSamples: Int64, sourceStarts: [UUID: Int64]) {
+        multiplayerClockOffsetSamples = offsetSamples
+        multiplayerSourceStarts = sourceStarts
+        state?.update(clockOffsetSamples: offsetSamples, sourceStarts: sourceStarts)
+    }
+
+    func applyMultiplayerScene(_ next: RadioSceneSettings) {
+        settings = next
+        bumpStructure()
+        for tx in settings.transmitters { stationSignal(tx.id).notify() }
+    }
+
+    func setMultiplayerRemoteClip(_ id: UUID, samples: [Float], rightSamples: [Float]?, startSample: Int64, name: String) {
+        guard !samples.isEmpty else { return }
+        clips[id] = RadioSceneClip(samples: samples, rightSamples: rightSamples, startSample: startSample)
+        sourceNames[id] = name
+        multiplayerSourceStarts[id] = startSample
+        pushParameters()
+        stationSignal(id).notify()
+    }
     lazy var localWidebandHistory = TVSpectrumHistory(
         width: 1024,
         height: RadioWaterfallSpeedState.waterfallHeight,
@@ -1258,11 +1320,15 @@ final class RadioSceneModel: ObservableObject {
 
     func editTX(_ id: UUID,_ body: (inout RadioSceneTX) -> Void) {
         guard let n = settings.transmitters.firstIndex(where: { $0.id == id }) else { return }
+        if multiplayer.connected && !multiplayer.isOwnedTX(id) { return }
         withUndoRecord(String(format: "TX %02d", n + 1), coalesceKey: "tx:\(id.uuidString)") {
             let before = settings.transmitters[n]
             body(&settings.transmitters[n])
             let after = settings.transmitters[n]
-            if before != after { markSessionDirty() }
+            if before != after {
+                markSessionDirty()
+                multiplayer.onLocalTXEdited(after)
+            }
             if soloedTX.contains(id), !after.enabled, before.enabled {
                 soloedTX.remove(id)
                 for tx in settings.transmitters where tx.id != id { stationSignal(tx.id).notify() }
@@ -1357,6 +1423,7 @@ final class RadioSceneModel: ObservableObject {
                 if environmentMode == .webSDR, n == 0 {
                     webSDR.retune(frequencyHz: after.tuningHz)
                 }
+                multiplayer.onLocalRXTuningChanged(settings.receivers)
             }
             stationSignal(id).notify()
             mapSignal.notify()
@@ -1466,6 +1533,7 @@ final class RadioSceneModel: ObservableObject {
     func edit(_ body: (inout RadioSceneSettings) -> Void) {
         withUndoRecord(L("RF Environment"), coalesceKey: "env") {
             body(&settings); markSessionDirty(); bumpStructure()
+            multiplayer.onLocalEnvironmentEdited(settings)
             tvRuntime.schedulePausedRefresh(model: self)
         }
     }
@@ -1516,7 +1584,14 @@ final class RadioSceneModel: ObservableObject {
     var audioOverruns: Int { audio.overruns }
 
     private func pushParameters() {
-        state?.update(settings: effectiveSettings, monitor: monitor, clips: clips, tvAudioRXID: .some(tvAudioReceiverID))
+        state?.update(
+            settings: effectiveSettings,
+            monitor: monitor,
+            clips: clips,
+            tvAudioRXID: .some(tvAudioReceiverID),
+            clockOffsetSamples: multiplayerClockOffsetSamples,
+            sourceStarts: multiplayerSourceStarts
+        )
     }
 
     func txDisplay(_ id: UUID) -> RadioSceneTXDisplay { state?.txDisplay(id) ?? cachedBox.txDisplay(id) }
@@ -1524,6 +1599,9 @@ final class RadioSceneModel: ObservableObject {
     var freePanoramaDisplay: RadioSceneFreePanoramaDisplay { state?.freePanoramaDisplay ?? cachedBox.freePanoramaDisplay }
     private lazy var cachedBox = RadioSceneStateBox(
         settings: effectiveSettings, monitor: monitor, clips: clips,
+        streamBuffer: multiplayerStreamBuffer,
+        clockOffsetSamples: multiplayerClockOffsetSamples,
+        sourceStarts: multiplayerSourceStarts,
         firstSample: 0, waterfallRowsPerSecond: waterfallSpeed.rowsPerSecond
     )
 
@@ -2151,6 +2229,7 @@ final class RadioSceneModel: ObservableObject {
                 if settings.transmitters.contains(where: { $0.id == id }) {
                     sourceFiles[id] = (url, .sstvImage)
                     setSource(id, samples: pcm, name: url.lastPathComponent)
+                    multiplayer.onLocalMediaLoaded(txID: id, url: url, kind: .sstvImage, durationSeconds: Double(pcm.count) / 48_000.0)
                     clock.status = String(format: L("Encoded SSTV image (%@): %@"), mode.rawValue, url.lastPathComponent)
                 }
             } catch {
@@ -2187,6 +2266,7 @@ final class RadioSceneModel: ObservableObject {
                 if settings.transmitters.contains(where: { $0.id == id }) {
                     sourceFiles[id] = (url, .audio)
                     setSource(id, samples: stereo.left, rightSamples: stereo.right, name: url.lastPathComponent)
+                    multiplayer.onLocalMediaLoaded(txID: id, url: url, kind: .audio, durationSeconds: Double(stereo.left.count) / 48_000.0)
                     clock.status = String(format: L("Loaded audio: %@"), url.lastPathComponent)
                 }
             } catch {
@@ -2219,6 +2299,7 @@ final class RadioSceneModel: ObservableObject {
         sourceNames[id] = nil
         sourceFiles[id] = nil
         markSessionDirty()
+        multiplayer.onLocalSourceCleared(txID: id)
         pushParameters()
         stationSignal(id).notify()
     }
@@ -2475,6 +2556,9 @@ final class RadioSceneModel: ObservableObject {
         let id = generation, firstSample = Int64(clock.seconds*48_000)
         playbackStart = Double(firstSample)/48_000; clock.playing = true; clock.underruns = 0
         let box = RadioSceneStateBox(settings: effectiveSettings, monitor: monitor, clips: clips,
+                                     streamBuffer: multiplayerStreamBuffer,
+                                     clockOffsetSamples: multiplayerClockOffsetSamples,
+                                     sourceStarts: multiplayerSourceStarts,
                                      tvAudioRXID: tvAudioReceiverID,
                                      recorder: activeRecorder, firstSample: firstSample,
                                      waterfallRowsPerSecond: waterfallSpeed.rowsPerSecond)

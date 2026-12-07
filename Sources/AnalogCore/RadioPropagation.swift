@@ -30,6 +30,20 @@ public struct RadioPropagationSettings: Codable, Equatable, Sendable {
 
     public init() {}
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dimension = try c.decodeIfPresent(RadioPropagationDimension.self, forKey: .dimension) ?? .oneD
+        refractionK = try c.decodeIfPresent(Float.self, forKey: .refractionK) ?? (4 / 3)
+        ridgeEnabled = try c.decodeIfPresent(Bool.self, forKey: .ridgeEnabled) ?? false
+        ridgeHeightM = try c.decodeIfPresent(Float.self, forKey: .ridgeHeightM) ?? 85
+        ridgePositionXKm = try c.decodeIfPresent(Double.self, forKey: .ridgePositionXKm) ?? 0
+        ridgePositionYKm = try c.decodeIfPresent(Double.self, forKey: .ridgePositionYKm) ?? 0
+        ridgeRadiusKm = try c.decodeIfPresent(Double.self, forKey: .ridgeRadiusKm) ?? 1.5
+        groundReflection = try c.decodeIfPresent(Float.self, forKey: .groundReflection) ?? 0
+        surfaceRoughnessM = try c.decodeIfPresent(Float.self, forKey: .surfaceRoughnessM) ?? 0.08
+        weather = try c.decodeIfPresent(TVWeatherSettings.self, forKey: .weather) ?? TVWeatherSettings()
+    }
+
     public func validate() throws {
         let fChecks: [(Float, ClosedRange<Float>)] = [
             (refractionK, 0.65...4),

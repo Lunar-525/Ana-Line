@@ -298,6 +298,10 @@ private struct RadioSceneTransport: View {
                 .frame(width: 148)
 
             if model.environmentMode == .local {
+                RadioMultiplayerButton(manager: model.multiplayer)
+            }
+
+            if model.environmentMode == .local {
                 Menu {
                     Button(L("Co-Channel Crosstalk (100 MHz)")) { model.demo(0) }
                     Button(L("Adjacent-Channel Selectivity (100 / 100.012 MHz)")) { model.demo(1) }
@@ -1224,6 +1228,7 @@ private struct RadioSceneInterfererCard: View {
                 }
 
                 // Row 6: Details & Customization Button (19pt, aligned with TX source button)
+                Spacer(minLength: 0)
                 Button {
                     details = true
                 } label: {
@@ -1246,7 +1251,9 @@ private struct RadioSceneInterfererCard: View {
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 4)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(red: active ? 0.145 : 0.095, green: active ? 0.11 : 0.085, blue: active ? 0.115 : 0.09))
         .overlay(
             Rectangle().stroke(active ? color.opacity(0.38) : .white.opacity(0.08), lineWidth: 0.75)
@@ -1785,12 +1792,12 @@ private struct RadioInterfererAddSlotCard: View {
     private let jamRed = interfererColor(0)
 
     var body: some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 4) {
             Text(String(format: "JAM %d/%d", count, RadioSceneSettings.interfererSlots))
                 .font(.system(size: 7.5, weight: .bold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(jamRed.opacity(0.85))
-                .padding(.top, 7)
+                .padding(.top, 5)
 
             Menu {
                 ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
@@ -1807,26 +1814,27 @@ private struct RadioInterfererAddSlotCard: View {
                     }
                 }
             } label: {
-                VStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Image(systemName: "plus.circle")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(jamRed)
                     Text(L("Add JAM"))
-                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
                         .foregroundStyle(TVPropagationPalette.ink)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(jamRed.opacity(0.08))
-                .overlay(Rectangle().stroke(jamRed.opacity(0.4), lineWidth: 0.6))
+                .frame(height: 24)
             } primaryAction: {
                 onAdd(.bandNoise)
             }
             .menuStyle(.borderlessButton)
+            .frame(maxWidth: .infinity, minHeight: 24, maxHeight: 24)
+            .background(jamRed.opacity(0.08))
+            .overlay(Rectangle().stroke(jamRed.opacity(0.4), lineWidth: 0.6))
             .padding(.horizontal, 5)
             .help(L("Add an independent RF interferer strip next to TX channels (up to 8)"))
 
-            VStack(spacing: 2.5) {
+            VStack(spacing: 2) {
                 quickKind("Noise", .bandNoise)
                 quickKind("SMPS", .smpsHum)
                 quickKind("PL Arc", .powerLineArc)
@@ -1838,8 +1846,9 @@ private struct RadioInterfererAddSlotCard: View {
             }
             .padding(.horizontal, 5)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(white: 0.085))
         .overlay(
             Rectangle().stroke(jamRed.opacity(0.28), style: StrokeStyle(lineWidth: 0.8, dash: [4, 3]))
@@ -1854,7 +1863,7 @@ private struct RadioInterfererAddSlotCard: View {
                 .font(.system(size: 7.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(TVPropagationPalette.muted)
                 .frame(maxWidth: .infinity)
-                .frame(height: 16)
+                .frame(height: 15.5)
                 .background(Color.white.opacity(0.04))
                 .overlay(Rectangle().stroke(.white.opacity(0.1), lineWidth: 0.5))
         }
@@ -2574,7 +2583,9 @@ private struct RadioSceneTXCard: View {
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 4)
+            .frame(maxHeight: .infinity, alignment: .top)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(Color(white: effectiveOn ? 0.125 : 0.088))
         .overlay(
             Rectangle().stroke(

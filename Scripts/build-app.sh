@@ -22,6 +22,13 @@ BUILD_TIME=$(date '+%Y-%m-%d %H:%M:%S %z')
 mkdir -p "$APP/MacOS" "$APP/Resources"
 cp "$BIN_DIR/AnaLine" "$APP/MacOS/AnaLine.next"
 mv -f "$APP/MacOS/AnaLine.next" "$APP/MacOS/AnaLine"
+if [ -f Server/RadioServer/src/main.cpp ]; then
+    mkdir -p build/RadioServer
+    clang++ -std=c++20 -O2 -IServer/RadioServer/src \
+        Server/RadioServer/src/main.cpp Server/RadioServer/src/server.cpp \
+        -o build/RadioServer/AnaLineRadioServer -lpthread
+    cp build/RadioServer/AnaLineRadioServer "$APP/MacOS/AnaLineRadioServer"
+fi
 sed -e "s/__APP_VERSION__/$APP_VERSION/g" -e "s/__BUILD_ID__/$BUILD_ID/g" -e "s/__BUILD_TIME__/$BUILD_TIME/g" \
     -e "s/__BUILD_CONFIGURATION__/$BUILD_CONFIGURATION/g" Scripts/Info.plist > "$APP/Info.plist"
 # The local sample is excluded from version control.

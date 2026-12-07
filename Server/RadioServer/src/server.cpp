@@ -232,10 +232,12 @@ void RadioServer::disconnectClient(Connection& conn) {
         }
     }
 
+    std::string promotedHost;
     if (wasHost) {
         for (auto& other : connections_) {
             if (other->fd != net::kInvalidSocket && other->authenticated) {
                 other->role = "host";
+                promotedHost = other->clientId;
                 break;
             }
         }
@@ -246,6 +248,7 @@ void RadioServer::disconnectClient(Connection& conn) {
     payload["clientName"] = departedName;
     payload["removedTxIds"] = std::move(removedTxIds);
     payload["removedInterfererIds"] = std::move(removedIfIds);
+    if (!promotedHost.empty()) payload["hostClientId"] = promotedHost;
     broadcastJson(makeEnvelope("client_left", std::move(payload)));
 }
 
@@ -351,7 +354,13 @@ void RadioServer::handleHttpRequest(Connection& conn, const HttpRequest& req) {
             handleWritable(conn);
             return;
         }
-        if (req.body.size() > config_.maxAssetBytes) {
+        std::string mime = req.header("content-type");
+        if (mime.empty()) mime = "application/octet-stream";
+        size_t maxAssetBytes = config_.maxAssetBytes;
+        if (toLowerAscii(mime).starts_with("image/")) {
+            maxAssetBytes = std::min<size_t>(maxAssetBytes, 8 * 1024 * 1024);
+        }
+        if (req.body.size() > maxAssetBytes) {
             queueRaw(conn, buildHttpJsonResponse(413, "Payload Too Large", R"({"error":"Asset exceeds maxAssetBytes"})"));
             conn.mode = ConnMode::HttpClosing;
             conn.closeAfterFlush = true;
@@ -360,8 +369,6 @@ void RadioServer::handleHttpRequest(Connection& conn, const HttpRequest& req) {
         }
 
         std::string assetId = sha256Hex(req.body.data(), req.body.size());
-        std::string mime = req.header("content-type");
-        if (mime.empty()) mime = "application/octet-stream";
 
         auto it = assets_.find(assetId);
         if (it == assets_.end()) {
