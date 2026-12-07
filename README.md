@@ -16,7 +16,7 @@ AnaLine 是一个主要用 Swift 编写的模拟影像与音频实验工具。ma
 | **3GP Damage** | 2010 年代手机录像：QVGA／QCIF、15 fps、低码率压缩、偏色过曝、动态模糊、8 kHz 单声道削波，可逐代再压 1–5 次并导出 3GP |
 | **SSTV · 慢扫描电视** | Robot36、Martin M1、Scottie S1、PD120；逐行传输、时变信道、声音监听与麦克风实时接收 |
 | **Terrestrial · 地面模拟电视** | PAL-D/K / NTSC-M 图像与 FM 伴音收发、交互传播与天气、接收仪表、线缆仿真、CRT 显示、Clean Feed、会话与离线输出 |
-| **Radio · 共享无线电环境** | 固定 8 TX / 2 RX；独立音源与调制／解调、RF 叠加串台、传播反射、双 RX 瀑布图与音频监听 |
+| **Radio · 共享无线电环境** | 最高 16 TX / 4 RX / 8 干扰源 / 2 组地面电视收发（TVT/TVR）；模拟与数字调制解调、17 种射频干扰源、1.8–3000 MHz 宽带全景、1D/2D 传播模型、WebSDR 桥接与 WAV 录制 |
 | **Tape · 磁带音频** | CHF60 近似模型、立体声实时处理、FF8 风格走带面板、录音电平、磁头／磁带健康度、底噪与原声对比 |
 
 ### Film Damage：逐步虚拟暗房
@@ -88,14 +88,14 @@ CRT 属于显示层；离线 MOV 输出包含线缆处理后的画面，CRT 显�
 
 操作与限制见[使用说明的 SSTV 章节](Docs/Usage.md#sstv--多模式)，时序依据与验证见 [SSTV 调研](Docs/SSTV-research.md)。
 
-### Radio：8 发射机 / 2 接收机共享环境
+### Radio：共享无线电与地面电视环境
 
-八个 TX 槽位与两个 RX 常驻，每台设备都有独立电源和参数。TX 可使用不同测试音、音频文件或 CW Morse 文本；TX 调制与 RX 解调独立选择，支持 **AM、FM、USB、LSB、CW、PM**。
+支持最高 **16 路发射机（TX）、4 路接收机（RX）、8 路射频干扰源（JAM）** 以及 **2 组专用地面模拟电视发射／接收机（TVT / TVR）**，在同一物理传播与噪声空间中实时交互。
 
-- 所有 TX 在接收机解调前进行复数 RF 叠加，串台、差拍、衰落与 FM 同频捕获来自同一共享信号环境。
-- 调整设备位置、功率、反射、环境噪声、接收增益与过载；内置近频串台、邻频选择性和 FM 捕获演示。
-- 双 RX 瀑布图配合可缩放、平移的宽带 RF 全景，标出各发射载波、接收调谐位置与 IF 通带。
-- 单独监听 RX1 / RX2，或将两台接收机分别送到左右声道。
+- **模拟与数字调制**：TX 与 RX 独立选择，覆盖 **AM、DSB-SC、VSB、FM、NBFM、WFM 立体声、USB / LSB、CW、PM、PWM、PPM**，以及 **RTTY、PSK31/63/125、FT8/FT4、WSPR、JT65/JT9、JS8、Olivia/Contestia、MFSK16、MT63、Hellschreiber、Thor/DominoEX、APRS、POCSAG、C4FM、LoRa、SSTV**；支持音频文件、测试音与文本／图像实时编码。
+- **17 种射频干扰源与 14 个预设**：覆盖宽带底噪、CW 阻塞、扫频干扰、脉冲雷达、开关电源、高压电弧、微波炉、电机火花、数字宽带噪声等，支持频谱斜率、频率漂移、AM/FM 调制与随机抖动调节。
+- **场景内地面模拟电视（TVT / TVR）**：复用 AsyncAlter 真实 17.734 / 14.318 MHz PAL-D/K 与 NTSC-M 通道及三段重叠 `TVFramePipeline`；支持彩条、图片与视频（含进度条拖拽），可将带内电台与干扰源实时上采样混入电视 RF 通道，并直接复用主场景 FM 接收机解调电视伴音（与普通 RX 调谐到 `TV·S` 伴音载波完全同步）。
+- **宽带全景、传播与外设桥接**：提供 **1.8–3000 MHz** 连续对数缩放全景、自由全景探针、1D/2D 地形与天气传播模型、多种天线方向图、WebSDR 实时射频环境桥接，以及单路／全路监听与立体声 WAV 录制。
 
 详见[共享无线电场景](Docs/Radio-Scene.md)与[调制／解调核心](Docs/Radio-FM.md)。
 
@@ -108,6 +108,18 @@ CRT 属于显示层；离线 MOV 输出包含线缆处理后的画面，CRT 显�
 CHF60 是参考公开 CHF 测量数据的近似模型，FF8 面板为外观参考。标定范围与第三方代码来源见[磁带模型说明](Docs/Tape-CHF60.md)。
 
 ## 安装与构建
+
+### 预编译 Alpha Release（macOS Apple Silicon）
+
+可在 [GitHub Releases](https://github.com/Lunar-525/Ana-Line/releases/tag/v0.1.0-alpha.1) 下载预编译的 `.dmg` 或 `.zip` 安装包（`arm64`），拖入 `/Applications` 即可使用。由于 Alpha 构建使用本地 ad-hoc 签名、尚未经过 Apple 公证，如遇 Gatekeeper 提示无法打开，可执行：
+
+```sh
+xattr -dr com.apple.quarantine /Applications/AnaLine.app
+```
+
+视频导入与导出功能需要本机安装 `ffmpeg` / `ffprobe`（例如 `brew install ffmpeg`）。
+
+### 从源码构建
 
 macOS 端要求 **macOS 13+**，以及支持 **Swift 6** 的 Xcode 或 Command Line Tools。Swift 包无需下载外部构建依赖；Tape DSP 包含 C++ 代码与 GPLv3 的 CHOW 衍生实现。Terrestrial 视频导入与输出需要本机安装 **FFmpeg / ffprobe**，作为外部程序调用，不随项目分发。
 
