@@ -297,12 +297,6 @@ private struct RadioSceneTransport: View {
             RadioEnvironmentModeButton(model: model)
                 .frame(width: 148)
 
-            RadioSceneUndoButtons(
-                undoState: model.undoState,
-                onUndo: { _ = model.undo() },
-                onRedo: { _ = model.redo() }
-            )
-
             if model.environmentMode == .local {
                 Menu {
                     Button(L("Co-Channel Crosstalk (100 MHz)")) { model.demo(0) }
@@ -324,27 +318,27 @@ private struct RadioSceneTransport: View {
                     Divider()
                     Button(L("Analog Terrestrial TV (PAL-D/K 495.25 MHz)")) { model.demo(14) }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 5) {
                         Image(systemName: "sparkles.tv")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(accent)
                         Text(L("Demos"))
                             .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(TVPropagationPalette.ink)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 7.5, weight: .bold))
                             .foregroundStyle(TVPropagationPalette.muted)
                     }
-                    .foregroundStyle(TVPropagationPalette.ink)
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 10)
                     .frame(height: 36)
-                    .background(TVPropagationPalette.panel)
-                    .overlay(Rectangle().stroke(.white.opacity(0.14), lineWidth: 0.75))
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .frame(height: 36)
+                .background(TVPropagationPalette.panel)
+                .overlay(Rectangle().stroke(.white.opacity(0.14), lineWidth: 0.75))
             }
-
-            RadioSceneSessionButton(model: model)
 
             Menu {
                 let receivers = Array(model.settings.receivers.enumerated())
@@ -354,15 +348,28 @@ private struct RadioSceneTransport: View {
                 Divider()
                 Button(L("Listen to All")) { model.monitor = .all }
             } label: {
-                Label(model.monitorLabel, systemImage: "headphones")
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 36)
-                    .background(TVPropagationPalette.panel)
-                    .overlay(Rectangle().stroke(.white.opacity(0.14), lineWidth: 0.75))
+                HStack(spacing: 6) {
+                    Image(systemName: "headphones")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(accent)
+                    Text(model.monitorLabel)
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(TVPropagationPalette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .foregroundStyle(TVPropagationPalette.muted)
+                }
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
             }
             .menuStyle(.borderlessButton)
-            .frame(width: 136)
+            .menuIndicator(.hidden)
+            .frame(width: 132, height: 36)
+            .background(TVPropagationPalette.panel)
+            .overlay(Rectangle().stroke(.white.opacity(0.14), lineWidth: 0.75))
             .accessibilityLabel(L("Monitor RX routing"))
 
             HStack(spacing: 6) {
@@ -669,13 +676,14 @@ private struct RadioSceneMixerHeader: View {
                 .foregroundStyle(interferers.count < RadioSceneSettings.interfererSlots ? jamRed : TVPropagationPalette.muted.opacity(0.45))
                 .padding(.horizontal, 6)
                 .frame(height: 18)
-                .background(jamRed.opacity(interferers.count < RadioSceneSettings.interfererSlots ? 0.14 : 0.04))
-                .overlay(Rectangle().stroke(jamRed.opacity(interferers.count < RadioSceneSettings.interfererSlots ? 0.65 : 0.18), lineWidth: 0.6))
             } primaryAction: {
                 onAddInterferer(.bandNoise)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .frame(height: 18)
+            .background(jamRed.opacity(interferers.count < RadioSceneSettings.interfererSlots ? 0.14 : 0.04))
+            .overlay(Rectangle().stroke(jamRed.opacity(interferers.count < RadioSceneSettings.interfererSlots ? 0.65 : 0.18), lineWidth: 0.6))
             .disabled(interferers.count >= RadioSceneSettings.interfererSlots && interferers.isEmpty)
             .help(L("Add an independent RF interferer strip next to TX channels (up to 8)"))
 
@@ -707,13 +715,14 @@ private struct RadioSceneMixerHeader: View {
                 .foregroundStyle(canAddTVTX ? tvGold : TVPropagationPalette.muted.opacity(0.45))
                 .padding(.horizontal, 6)
                 .frame(height: 18)
-                .background(tvGold.opacity(canAddTVTX ? 0.14 : 0.04))
-                .overlay(Rectangle().stroke(tvGold.opacity(canAddTVTX ? 0.65 : 0.18), lineWidth: 0.6))
             } primaryAction: {
                 if canAddTVTX { _ = model.addTVPair(system: .palDK) }
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
+            .frame(height: 18)
+            .background(tvGold.opacity(canAddTVTX ? 0.14 : 0.04))
+            .overlay(Rectangle().stroke(tvGold.opacity(canAddTVTX ? 0.65 : 0.18), lineWidth: 0.6))
             .help(L("Add a dedicated wideband terrestrial analog TV broadcast transmitter (PAL-D/K or NTSC-M)"))
 
             if !model.soloedTX.isEmpty {
@@ -742,6 +751,7 @@ private struct RadioSceneMixerHeader: View {
                 .truncationMode(.tail)
         }
         .frame(height: 20)
+        .padding(.top, 4)
     }
 }
 

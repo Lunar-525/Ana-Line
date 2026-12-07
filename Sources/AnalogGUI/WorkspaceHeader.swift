@@ -17,6 +17,12 @@ struct WorkspaceHeader: View {
         HStack(alignment: .center, spacing: 16) {
             HStack(spacing: 16) {
                 AnaLineLogo(tool: model.tool, width: Self.logoWidth)
+                    .overlay(alignment: .bottomLeading) {
+                        if model.tool == .radio {
+                            RadioHeaderSessionLabel(radio: model.radio, sessionState: model.radio.sessionState)
+                                .offset(y: 15)
+                        }
+                    }
                 ToolModeSwitch(selection: $model.tool)
                     .disabled(model.busy)
             }
@@ -86,6 +92,38 @@ struct WorkspaceHeader: View {
             }
             .buttonStyle(HeaderImageButtonStyle())
             .disabled(model.busy)
+        }
+    }
+}
+
+@MainActor
+private struct RadioHeaderSessionLabel: View {
+    @ObservedObject var radio: RadioSceneModel
+    @ObservedObject var sessionState: RadioSessionBadgeState
+
+    private var sessionName: String? {
+        radio.sessionURL?.deletingPathExtension().lastPathComponent
+    }
+
+    var body: some View {
+        if let name = sessionName {
+            HStack(spacing: 4) {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(EditingTool.radio.logoAccentColor.opacity(0.85))
+                Text(name)
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(Color.white.opacity(0.62))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if sessionState.dirty {
+                    Circle()
+                        .fill(EditingTool.radio.logoAccentColor)
+                        .frame(width: 5, height: 5)
+                }
+            }
+            .frame(maxWidth: WorkspaceHeader.logoWidth, alignment: .leading)
+            .help(radio.sessionURL?.path ?? name)
         }
     }
 }

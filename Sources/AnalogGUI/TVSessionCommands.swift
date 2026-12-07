@@ -91,6 +91,12 @@ struct TVSessionCommands: Commands {
             }
             .keyboardShortcut("l", modifiers: [.command, .shift])
             .disabled(model?.tool != .tv)
+
+            Button(L("Benchmark…")) {
+                if let model { RadioBenchmarkWindowController.shared.show(model: model) }
+            }
+            .keyboardShortcut("b", modifiers: [.command, .option])
+            .disabled(model == nil)
         }
     }
 }

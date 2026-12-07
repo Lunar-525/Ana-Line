@@ -12,6 +12,10 @@ struct RadioScenePropagationView: View {
 
     @State private var autoFit = true
     @State private var dragging: DragTarget?
+    @State private var selectedTarget: DragTarget?
+    @State private var angleEditTarget: DragTarget?
+    @State private var lastClickTime: Date?
+    @State private var lastClickTarget: DragTarget?
     @State private var frozenHalfSpanKm: Double?
     @State private var frozenHeightScale: Double?
     private let accent = TVPropagationPalette.accent
@@ -31,6 +35,31 @@ struct RadioScenePropagationView: View {
         case tvRX(UUID)
         case probe
         case ridge
+
+        var stationID: UUID? {
+            switch self {
+            case .tx(let id), .rx(let id), .interferer(let id), .tvTX(let id), .tvRX(let id): return id
+            case .probe, .ridge: return nil
+            }
+        }
+
+        var supportsAntennaAngle: Bool {
+            stationID != nil
+        }
+    }
+
+    /// Active focused station ID: dims all other stations when a station is selected, hovered, dragged, or aiming.
+    private var focusedID: UUID? {
+        angleEditTarget?.stationID ?? dragging?.stationID ?? selectedTarget?.stationID ?? hover.stationID
+    }
+
+    private func stationOpacity(for id: UUID) -> Double {
+        guard let focus = focusedID else { return 1.0 }
+        return focus == id ? 1.0 : 0.22
+    }
+
+    private func isStationEmphasized(_ id: UUID) -> Bool {
+        id == hover.stationID || id == selectedTarget?.stationID || id == angleEditTarget?.stationID || id == dragging?.stationID
     }
 
     private var prop: RadioPropagationSettings { model.settings.propagation }
@@ -54,10 +83,17 @@ struct RadioScenePropagationView: View {
         return model.settings.receivers.first
     }
 
+    /// Hover-independent primary TX used for stable Auto-Fit vertical framing (prevents hover twitching!).
+    private var stablePrimaryTX: RadioSceneTX? {
+        let onAir = model.settings.transmitters.filter { model.isEffectivelyOnAir($0) }
+        guard let rx = activeRX else { return onAir.first }
+        return onAir.min(by: { abs($0.carrierHz - rx.tuningHz) < abs($1.carrierHz - rx.tuningHz) })
+    }
+
     private var primaryTX: RadioSceneTX? {
         let onAir = model.settings.transmitters.filter { model.isEffectivelyOnAir($0) }
         guard let rx = activeRX else { return onAir.first }
-        if let hovered = hover.stationID, let tx = onAir.first(where: { $0.id == hovered }) {
+        if let focus = focusedID, let tx = onAir.first(where: { $0.id == focus }) {
             return tx
         }
         return onAir.min(by: { abs($0.carrierHz - rx.tuningHz) < abs($1.carrierHz - rx.tuningHz) })
@@ -119,7 +155,7 @@ struct RadioScenePropagationView: View {
             + model.settings.tvReceivers.map(\.heightM)
             + (model.settings.panoramaProbe.enabled ? [model.settings.panoramaProbe.heightM] : [])
         var peak = max(onAirHeights.max() ?? 40, rxHeights.max() ?? 15)
-        if let rx = activeRX, let tx = primaryTX {
+        if let rx = activeRX, let tx = stablePrimaryTX {
             let distM = max(50, abs(rx.positionKm - tx.positionKm) * 1000)
             let lambda = RadioPropagationModel.speedOfLight / tx.carrierHz
             let r1Mid = 0.5 * sqrt(lambda * distM)
@@ -204,7 +240,7 @@ struct RadioScenePropagationView: View {
                     }
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
-                        guard dragging == nil else { return }
+                        guard dragging == nil, angleEditTarget == nil else { return }
                         switch phase {
                         case .active(let pt):
                             if let target = hitTest(location: pt, size: size) {
@@ -227,10 +263,39 @@ struct RadioScenePropagationView: View {
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in handleDrag(location: value.location, translation: value.translation, size: size) }
                             .onEnded { value in
-                                let wasClick = hypot(value.translation.width, value.translation.height) < 2.5
-                                if wasClick, case .rx(let rxID) = dragging {
-                                    model.environmentRX = rxID
-                                    model.setEnvironmentFreeMode(false)
+                                let wasClick = hypot(value.translation.width, value.translation.height) < 3.0
+                                if wasClick {
+                                    let clicked = hitTest(location: value.location, size: size)
+                                    let now = Date()
+                                    let isDoubleClick = clicked != nil
+                                        && clicked == lastClickTarget
+                                        && lastClickTime.map { now.timeIntervalSince($0) < 0.38 } == true
+                                    lastClickTime = now
+                                    lastClickTarget = clicked
+
+                                    if let clicked {
+                                        if isDoubleClick && clicked.supportsAntennaAngle {
+                                            if angleEditTarget == clicked {
+                                                angleEditTarget = nil
+                                            } else {
+                                                angleEditTarget = clicked
+                                                selectedTarget = clicked
+                                            }
+                                        } else {
+                                            if angleEditTarget != nil && angleEditTarget != clicked {
+                                                angleEditTarget = nil
+                                            }
+                                            selectedTarget = clicked.stationID != nil ? clicked : nil
+                                            if case .rx(let rxID) = clicked {
+                                                model.environmentRX = rxID
+                                                model.setEnvironmentFreeMode(false)
+                                            }
+                                        }
+                                    } else {
+                                        // Clicked empty sky/ground: exit angle edit & clear focus dimming
+                                        angleEditTarget = nil
+                                        selectedTarget = nil
+                                    }
                                 }
                                 dragging = nil
                                 frozenHalfSpanKm = nil
@@ -245,7 +310,47 @@ struct RadioScenePropagationView: View {
 
                     skyWeatherStrip(width: size.width)
 
-                    if let target = dragging, let label = dragReadout(for: target) {
+                    if let aimTarget = angleEditTarget, let info = antennaInfo(for: aimTarget) {
+                        HStack(spacing: 6) {
+                            Circle().fill(info.color).frame(width: 6, height: 6)
+                            Text(info.name)
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(info.color)
+                            Text(String(format: "AZ %03.0f° · EL %+.0f°", info.antenna.azimuthDegrees, info.antenna.elevationDegrees))
+                                .font(.system(size: 8.5, design: .monospaced)).monospacedDigit()
+                                .foregroundStyle(TVPropagationPalette.ink)
+                            Button {
+                                editAntenna(for: aimTarget) { ant in
+                                    if ant.pattern == .uniform || ant.pattern == .axial {
+                                        ant.pattern = .directional
+                                        if ant.peakGainDBi < 1 { ant.peakGainDBi = 6 }
+                                    } else {
+                                        ant.pattern = .uniform
+                                    }
+                                }
+                            } label: {
+                                Text(info.antenna.pattern == .directional || info.antenna.pattern == .bidirectional ? L("Directional") : L("Omni"))
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundStyle(info.antenna.pattern == .directional ? .black : TVPropagationPalette.ink)
+                                    .padding(.horizontal, 5).padding(.vertical, 1.5)
+                                    .background(info.antenna.pattern == .directional ? info.color : Color.white.opacity(0.1))
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                angleEditTarget = nil
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 8, weight: .bold))
+                                    .foregroundStyle(TVPropagationPalette.muted)
+                                    .frame(width: 14, height: 14)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 7).padding(.vertical, 3)
+                        .background(TVPropagationPalette.panel.opacity(0.95))
+                        .overlay(Rectangle().stroke(info.color.opacity(0.75), lineWidth: 0.75))
+                        .position(x: size.width / 2, y: size.height - 14)
+                    } else if let target = dragging, let label = dragReadout(for: target) {
                         Text(label)
                             .font(.system(size: 8.5, design: .monospaced)).monospacedDigit()
                             .padding(.horizontal, 6).padding(.vertical, 2)
@@ -502,10 +607,13 @@ struct RadioScenePropagationView: View {
         let color: Color
         let highlighted: Bool
         let above: Bool
+        var opacity: Double = 1.0
     }
 
     private func drawBadges(_ badges: [MapBadge], into context: inout GraphicsContext, size: CGSize, minY: CGFloat) {
         var tiers = [[ClosedRange<CGFloat>]](repeating: [], count: 5)
+        var placements: [(badge: MapBadge, x: CGFloat, y: CGFloat, rect: CGRect)] = []
+        placements.reserveCapacity(badges.count)
         for badge in badges {
             let w = CGFloat(badge.text.count) * 5.2 + 6
             let x = min(size.width - 4 - w / 2, max(4 + w / 2, badge.anchor.x))
@@ -515,13 +623,23 @@ struct RadioScenePropagationView: View {
             let baseOffset: CGFloat = badge.above ? -10 - CGFloat(tier) * 11 : 10 + CGFloat(tier) * 11
             let y = min(size.height - 8, max(minY + 6, badge.anchor.y + baseOffset))
             let rect = CGRect(x: x - w / 2, y: y - 5, width: w, height: 10)
-            context.fill(Path(roundedRect: rect, cornerRadius: 2),
-                         with: .color(Color.black.opacity(badge.highlighted ? 0.88 : 0.68)))
-            if badge.highlighted {
-                context.stroke(Path(roundedRect: rect, cornerRadius: 2), with: .color(badge.color), lineWidth: 0.9)
-            }
-            context.draw(Text(badge.text).font(.system(size: 7.2, weight: .bold, design: .monospaced)).foregroundColor(badge.color),
-                         at: CGPoint(x: x, y: y), anchor: .center)
+            placements.append((badge, x, y, rect))
+        }
+        // Draw dimmed badges first, highlighted/focused badges last so the active label is never obscured.
+        for item in placements where !item.badge.highlighted {
+            let op = item.badge.opacity
+            context.fill(Path(roundedRect: item.rect, cornerRadius: 2),
+                         with: .color(Color.black.opacity(0.68 * op)))
+            context.draw(Text(item.badge.text).font(.system(size: 7.2, weight: .bold, design: .monospaced)).foregroundColor(item.badge.color.opacity(op)),
+                         at: CGPoint(x: item.x, y: item.y), anchor: .center)
+        }
+        for item in placements where item.badge.highlighted {
+            let op = item.badge.opacity
+            context.fill(Path(roundedRect: item.rect, cornerRadius: 2),
+                         with: .color(Color.black.opacity(0.88 * op)))
+            context.stroke(Path(roundedRect: item.rect, cornerRadius: 2), with: .color(item.badge.color.opacity(op)), lineWidth: 0.9)
+            context.draw(Text(item.badge.text).font(.system(size: 7.2, weight: .bold, design: .monospaced)).foregroundColor(item.badge.color.opacity(op)),
+                         at: CGPoint(x: item.x, y: item.y), anchor: .center)
         }
     }
 
@@ -634,8 +752,9 @@ struct RadioScenePropagationView: View {
                     rxXKm: rx.positionKm, rxYKm: 0, rxHeightM: rx.heightM,
                     frequencyHz: tx.carrierHz, settings: prop
                 )
-                let isHovered = tx.id == hover.stationID
+                let isEmph = isStationEmphasized(tx.id)
                 let isPrimary = tx.id == primaryTX?.id
+                let op = (focusedID == nil || focusedID == tx.id || focusedID == rx.id) ? 1.0 : 0.16
                 var ray = Path()
                 ray.move(to: txTop)
                 if report.obstructed && prop.ridgeEnabled {
@@ -643,9 +762,9 @@ struct RadioScenePropagationView: View {
                     ray.addLine(to: peak)
                 }
                 ray.addLine(to: rxTop)
-                let col = isHovered ? stationColor(index) : (isPrimary ? accent : stationColor(index).opacity(0.55))
+                let col = (isEmph ? stationColor(index) : (isPrimary ? accent : stationColor(index).opacity(0.55))).opacity(op)
                 context.stroke(ray, with: .color(col),
-                               style: StrokeStyle(lineWidth: isHovered ? 2.2 : (isPrimary ? 1.7 : 0.9), dash: report.obstructed ? [4, 2] : []))
+                               style: StrokeStyle(lineWidth: isEmph ? 2.2 : (isPrimary ? 1.7 : 0.9), dash: report.obstructed ? [4, 2] : []))
             }
         }
 
@@ -663,19 +782,20 @@ struct RadioScenePropagationView: View {
             let top = point1D(xKm: tx.positionKm, heightM: tx.heightM, size: size)
             let col = stationColor(index)
             let onAir = model.isEffectivelyOnAir(tx)
-            let isHovered = tx.id == hover.stationID
-            if onAir || isHovered {
+            let isEmph = isStationEmphasized(tx.id)
+            let op = stationOpacity(for: tx.id)
+            if onAir || isEmph {
                 var tower = Path()
                 tower.move(to: CGPoint(x: base.x - 4, y: base.y))
                 tower.addLine(to: top)
                 tower.addLine(to: CGPoint(x: base.x + 4, y: base.y))
-                context.stroke(tower, with: .color(col.opacity(isHovered ? 1 : 0.9)), lineWidth: isHovered ? 1.8 : 1.3)
-                let r: CGFloat = isHovered ? 4.2 : 3.0
-                context.fill(Path(ellipseIn: CGRect(x: top.x - r, y: top.y - r, width: r * 2, height: r * 2)), with: .color(col))
-                badges.append(MapBadge(anchor: top, text: "T\(index + 1)", color: col, highlighted: isHovered, above: true))
+                context.stroke(tower, with: .color(col.opacity((isEmph ? 1 : 0.9) * op)), lineWidth: isEmph ? 1.8 : 1.3)
+                let r: CGFloat = isEmph ? 4.2 : 3.0
+                context.fill(Path(ellipseIn: CGRect(x: top.x - r, y: top.y - r, width: r * 2, height: r * 2)), with: .color(col.opacity(op)))
+                badges.append(MapBadge(anchor: top, text: "T\(index + 1)", color: col, highlighted: isEmph, above: true, opacity: op))
             } else {
                 var mast = Path(); mast.move(to: base); mast.addLine(to: top)
-                context.stroke(mast, with: .color(col.opacity(0.14)), lineWidth: 0.6)
+                context.stroke(mast, with: .color(col.opacity(0.14 * op)), lineWidth: 0.6)
             }
         }
 
@@ -684,28 +804,30 @@ struct RadioScenePropagationView: View {
             let base = point1D(xKm: jam.positionKm, heightM: 0, size: size)
             let top = point1D(xKm: jam.positionKm, heightM: jam.heightM, size: size)
             let col = interfererColor(index)
-            let isHovered = jam.id == hover.stationID
+            let isEmph = isStationEmphasized(jam.id)
+            let op = stationOpacity(for: jam.id)
             if jam.enabled, let rx = activeRX {
                 let rxTop = point1D(xKm: rx.positionKm, heightM: rx.heightM, size: size)
                 var jRay = Path()
                 jRay.move(to: top); jRay.addLine(to: rxTop)
-                context.stroke(jRay, with: .color(col.opacity(isHovered ? 0.9 : 0.45)),
-                               style: StrokeStyle(lineWidth: isHovered ? 1.8 : 1.0, dash: [3, 2]))
+                let rayOp = (focusedID == nil || focusedID == jam.id || focusedID == rx.id) ? 1.0 : 0.16
+                context.stroke(jRay, with: .color(col.opacity((isEmph ? 0.9 : 0.45) * rayOp)),
+                               style: StrokeStyle(lineWidth: isEmph ? 1.8 : 1.0, dash: [3, 2]))
             }
             var mast = Path()
             mast.move(to: base); mast.addLine(to: top)
-            context.stroke(mast, with: .color(col.opacity(jam.enabled || isHovered ? 0.9 : 0.25)),
-                           style: StrokeStyle(lineWidth: isHovered ? 1.8 : 1.2, dash: jam.enabled ? [] : [2, 2]))
-            let r: CGFloat = isHovered ? 4.5 : 3.5
+            context.stroke(mast, with: .color(col.opacity((jam.enabled || isEmph ? 0.9 : 0.25) * op)),
+                           style: StrokeStyle(lineWidth: isEmph ? 1.8 : 1.2, dash: jam.enabled ? [] : [2, 2]))
+            let r: CGFloat = isEmph ? 4.5 : 3.5
             var diamond = Path()
             diamond.move(to: CGPoint(x: top.x, y: top.y - r))
             diamond.addLine(to: CGPoint(x: top.x + r, y: top.y))
             diamond.addLine(to: CGPoint(x: top.x, y: top.y + r))
             diamond.addLine(to: CGPoint(x: top.x - r, y: top.y))
             diamond.closeSubpath()
-            context.fill(diamond, with: .color(col.opacity(jam.enabled || isHovered ? 1 : 0.3)))
-            if jam.enabled || isHovered {
-                badges.append(MapBadge(anchor: top, text: "J\(index + 1)", color: col, highlighted: isHovered, above: true))
+            context.fill(diamond, with: .color(col.opacity((jam.enabled || isEmph ? 1 : 0.3) * op)))
+            if jam.enabled || isEmph {
+                badges.append(MapBadge(anchor: top, text: "J\(index + 1)", color: col, highlighted: isEmph, above: true, opacity: op))
             }
         }
 
@@ -714,37 +836,40 @@ struct RadioScenePropagationView: View {
         for (index, tv) in model.settings.tvTransmitters.enumerated() {
             let base = point1D(xKm: tv.positionKm, heightM: 0, size: size)
             let top = point1D(xKm: tv.positionKm, heightM: tv.heightM, size: size)
-            let isHovered = tv.id == hover.stationID
+            let isEmph = isStationEmphasized(tv.id)
+            let op = stationOpacity(for: tv.id)
             if tv.enabled {
                 for tvRX in model.settings.tvReceivers where tvRX.enabled && abs(tvRX.tuningHz - tv.carrierHz) <= RadioTVLinkEvaluator.captureHalfSpanHz {
                     let rxTop = point1D(xKm: tvRX.positionKm, heightM: tvRX.heightM, size: size)
                     var ray = Path()
                     ray.move(to: top); ray.addLine(to: rxTop)
-                    context.stroke(ray, with: .color(tvGold.opacity(isHovered ? 0.95 : 0.6)),
-                                   style: StrokeStyle(lineWidth: isHovered ? 2.0 : 1.3, dash: [5, 3]))
+                    let rayOp = (focusedID == nil || focusedID == tv.id || focusedID == tvRX.id) ? 1.0 : 0.16
+                    context.stroke(ray, with: .color(tvGold.opacity((isEmph ? 0.95 : 0.6) * rayOp)),
+                                   style: StrokeStyle(lineWidth: isEmph ? 2.0 : 1.3, dash: [5, 3]))
                 }
             }
             var mast = Path()
             mast.move(to: base); mast.addLine(to: top)
             mast.move(to: CGPoint(x: top.x - 5, y: top.y + 4)); mast.addLine(to: CGPoint(x: top.x + 5, y: top.y + 4))
-            context.stroke(mast, with: .color(tvGold.opacity(tv.enabled || isHovered ? 0.95 : 0.28)),
-                           style: StrokeStyle(lineWidth: isHovered ? 2.0 : 1.4))
-            let r: CGFloat = isHovered ? 4.8 : 3.8
+            context.stroke(mast, with: .color(tvGold.opacity((tv.enabled || isEmph ? 0.95 : 0.28) * op)),
+                           style: StrokeStyle(lineWidth: isEmph ? 2.0 : 1.4))
+            let r: CGFloat = isEmph ? 4.8 : 3.8
             context.fill(Path(CGRect(x: top.x - r, y: top.y - r, width: r * 2, height: r * 2)),
-                         with: .color(tvGold.opacity(tv.enabled || isHovered ? 1 : 0.35)))
-            badges.append(MapBadge(anchor: top, text: "TVT\(index + 1)", color: tvGold, highlighted: isHovered, above: true))
+                         with: .color(tvGold.opacity((tv.enabled || isEmph ? 1 : 0.35) * op)))
+            badges.append(MapBadge(anchor: top, text: "TVT\(index + 1)", color: tvGold, highlighted: isEmph, above: true, opacity: op))
         }
         for (index, tvRX) in model.settings.tvReceivers.enumerated() {
             let base = point1D(xKm: tvRX.positionKm, heightM: 0, size: size)
             let top = point1D(xKm: tvRX.positionKm, heightM: tvRX.heightM, size: size)
-            let isHovered = tvRX.id == hover.stationID
+            let isEmph = isStationEmphasized(tvRX.id)
+            let op = stationOpacity(for: tvRX.id)
             var mast = Path()
             mast.move(to: base); mast.addLine(to: top)
             mast.move(to: CGPoint(x: top.x - 5, y: top.y)); mast.addLine(to: CGPoint(x: top.x + 5, y: top.y))
             mast.move(to: CGPoint(x: top.x - 3, y: top.y - 3)); mast.addLine(to: CGPoint(x: top.x - 3, y: top.y + 3))
             mast.move(to: CGPoint(x: top.x + 3, y: top.y - 3)); mast.addLine(to: CGPoint(x: top.x + 3, y: top.y + 3))
-            context.stroke(mast, with: .color(tvGold.opacity(tvRX.enabled || isHovered ? 0.9 : 0.35)), lineWidth: isHovered ? 1.8 : 1.2)
-            badges.append(MapBadge(anchor: top, text: "TVR\(index + 1)", color: tvGold, highlighted: isHovered, above: false))
+            context.stroke(mast, with: .color(tvGold.opacity((tvRX.enabled || isEmph ? 0.9 : 0.35) * op)), lineWidth: isEmph ? 1.8 : 1.2)
+            badges.append(MapBadge(anchor: top, text: "TVR\(index + 1)", color: tvGold, highlighted: isEmph, above: false, opacity: op))
         }
 
         // RX antenna masts
@@ -752,16 +877,17 @@ struct RadioScenePropagationView: View {
             let base = point1D(xKm: rx.positionKm, heightM: 0, size: size)
             let top = point1D(xKm: rx.positionKm, heightM: rx.heightM, size: size)
             let isSelected = !model.environmentFreeMode && rx.id == activeRX?.id
-            let isHovered = rx.id == hover.stationID
-            let ink = isSelected || isHovered ? TVPropagationPalette.ink : TVPropagationPalette.muted
+            let isEmph = isStationEmphasized(rx.id)
+            let op = stationOpacity(for: rx.id)
+            let ink = (isSelected || isEmph ? TVPropagationPalette.ink : TVPropagationPalette.muted).opacity(op)
             var mast = Path()
             mast.move(to: base); mast.addLine(to: top)
             mast.move(to: CGPoint(x: base.x - 5, y: base.y)); mast.addLine(to: CGPoint(x: base.x + 5, y: base.y))
             mast.move(to: CGPoint(x: top.x - 5, y: top.y)); mast.addLine(to: CGPoint(x: top.x + 5, y: top.y))
             mast.move(to: CGPoint(x: top.x - 3, y: top.y - 3)); mast.addLine(to: CGPoint(x: top.x - 3, y: top.y + 3))
             mast.move(to: CGPoint(x: top.x + 3, y: top.y - 2)); mast.addLine(to: CGPoint(x: top.x + 3, y: top.y + 2))
-            context.stroke(mast, with: .color(ink), lineWidth: isSelected || isHovered ? 1.6 : 1)
-            badges.append(MapBadge(anchor: top, text: "R\(index + 1)", color: isSelected ? accent : TVPropagationPalette.ink, highlighted: isHovered || isSelected, above: true))
+            context.stroke(mast, with: .color(ink), lineWidth: isSelected || isEmph ? 1.6 : 1)
+            badges.append(MapBadge(anchor: top, text: "R\(index + 1)", color: isSelected ? accent : TVPropagationPalette.ink, highlighted: isEmph || isSelected, above: true, opacity: op))
         }
 
         // Independent FREE panorama probe
@@ -769,19 +895,21 @@ struct RadioScenePropagationView: View {
             let p = model.settings.panoramaProbe
             let base = point1D(xKm: p.positionKm, heightM: 0, size: size)
             let top = point1D(xKm: p.positionKm, heightM: p.heightM, size: size)
+            let op = focusedID == nil ? 1.0 : 0.25
             var mast = Path()
             mast.move(to: base); mast.addLine(to: top)
-            context.stroke(mast, with: .color(Color.cyan.opacity(0.85)), style: StrokeStyle(lineWidth: 1.3, dash: [3, 2]))
+            context.stroke(mast, with: .color(Color.cyan.opacity(0.85 * op)), style: StrokeStyle(lineWidth: 1.3, dash: [3, 2]))
             let ring = CGRect(x: top.x - 4.5, y: top.y - 4.5, width: 9, height: 9)
-            context.stroke(Path(ellipseIn: ring), with: .color(.cyan), lineWidth: 1.3)
+            context.stroke(Path(ellipseIn: ring), with: .color(Color.cyan.opacity(op)), lineWidth: 1.3)
             var cross = Path()
             cross.move(to: CGPoint(x: top.x - 7, y: top.y)); cross.addLine(to: CGPoint(x: top.x + 7, y: top.y))
             cross.move(to: CGPoint(x: top.x, y: top.y - 7)); cross.addLine(to: CGPoint(x: top.x, y: top.y + 7))
-            context.stroke(cross, with: .color(.cyan.opacity(0.8)), lineWidth: 0.8)
-            badges.append(MapBadge(anchor: top, text: "P", color: .cyan, highlighted: true, above: true))
+            context.stroke(cross, with: .color(Color.cyan.opacity(0.8 * op)), lineWidth: 0.8)
+            badges.append(MapBadge(anchor: top, text: "P", color: .cyan, highlighted: focusedID == nil, above: true, opacity: op))
         }
 
         drawBadges(badges, into: &context, size: size, minY: topY)
+        drawAngleEditor(into: &context, size: size)
     }
 
     // MARK: - 2D Planar Terrain & Fresnel Map
@@ -872,13 +1000,14 @@ struct RadioScenePropagationView: View {
                     rxXKm: rx.positionKm, rxYKm: rx.positionYKm, rxHeightM: rx.heightM,
                     frequencyHz: tx.carrierHz, settings: prop
                 )
-                let isHovered = tx.id == hover.stationID
+                let isEmph = isStationEmphasized(tx.id)
                 let isPrimary = tx.id == primaryTX?.id
                 let inWindow = RadioSceneEngine.isVisible(tx: tx, to: rx)
+                let rayOp = (focusedID == nil || focusedID == tx.id || focusedID == rx.id) ? 1.0 : 0.16
                 var link = Path(); link.move(to: txPt); link.addLine(to: rxPt)
-                let color = report.obstructed ? Color.orange.opacity(0.8) : (isHovered ? stationColor(index) : (isPrimary ? accent : stationColor(index).opacity(inWindow ? 0.52 : 0.22)))
-                context.stroke(link, with: .color(color),
-                               style: StrokeStyle(lineWidth: isHovered ? 2.1 : (isPrimary ? 1.6 : 0.9), dash: report.obstructed ? [4, 2] : (inWindow ? [] : [2, 3])))
+                let baseColor = report.obstructed ? Color.orange.opacity(0.8) : (isEmph ? stationColor(index) : (isPrimary ? accent : stationColor(index).opacity(inWindow ? 0.52 : 0.22)))
+                context.stroke(link, with: .color(baseColor.opacity(rayOp)),
+                               style: StrokeStyle(lineWidth: isEmph ? 2.1 : (isPrimary ? 1.6 : 0.9), dash: report.obstructed ? [4, 2] : (inWindow ? [] : [2, 3])))
             }
         }
 
@@ -888,109 +1017,281 @@ struct RadioScenePropagationView: View {
             let pt = point2D(xKm: tx.positionKm, yKm: tx.positionYKm, size: size)
             let col = stationColor(index)
             let onAir = model.isEffectivelyOnAir(tx)
-            let isHovered = tx.id == hover.stationID
-            let r: CGFloat = isHovered ? 5.5 : (onAir ? 4.5 : 2.2)
+            let isEmph = isStationEmphasized(tx.id)
+            let op = stationOpacity(for: tx.id)
+            let r: CGFloat = isEmph ? 5.5 : (onAir ? 4.5 : 2.2)
             let dot = Path(ellipseIn: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
-            context.fill(dot, with: .color(onAir || isHovered ? col : col.opacity(0.18)))
-            if onAir || isHovered {
-                context.stroke(dot, with: .color(TVPropagationPalette.ink.opacity(0.8)), lineWidth: isHovered ? 1.2 : 0.75)
-                badges.append(MapBadge(anchor: pt, text: "T\(index + 1)", color: col, highlighted: isHovered, above: true))
+            context.fill(dot, with: .color((onAir || isEmph ? col : col.opacity(0.18)).opacity(op)))
+            if onAir || isEmph {
+                context.stroke(dot, with: .color(TVPropagationPalette.ink.opacity(0.8 * op)), lineWidth: isEmph ? 1.2 : 0.75)
+                badges.append(MapBadge(anchor: pt, text: "T\(index + 1)", color: col, highlighted: isEmph, above: true, opacity: op))
             }
         }
 
         for (index, jam) in model.settings.interferers.enumerated() {
             let pt = point2D(xKm: jam.positionKm, yKm: jam.positionYKm, size: size)
             let col = interfererColor(index)
-            let isHovered = jam.id == hover.stationID
+            let isEmph = isStationEmphasized(jam.id)
+            let op = stationOpacity(for: jam.id)
             if jam.enabled, let rx = activeRX {
                 let rxPt = point2D(xKm: rx.positionKm, yKm: rx.positionYKm, size: size)
                 var link = Path(); link.move(to: pt); link.addLine(to: rxPt)
-                context.stroke(link, with: .color(col.opacity(isHovered ? 0.9 : 0.45)),
-                               style: StrokeStyle(lineWidth: isHovered ? 1.8 : 1.0, dash: [3, 2]))
+                let rayOp = (focusedID == nil || focusedID == jam.id || focusedID == rx.id) ? 1.0 : 0.16
+                context.stroke(link, with: .color(col.opacity((isEmph ? 0.9 : 0.45) * rayOp)),
+                               style: StrokeStyle(lineWidth: isEmph ? 1.8 : 1.0, dash: [3, 2]))
             }
-            let r: CGFloat = isHovered ? 6 : (jam.enabled ? 5 : 3)
+            let r: CGFloat = isEmph ? 6 : (jam.enabled ? 5 : 3)
             var tri = Path()
             tri.move(to: CGPoint(x: pt.x, y: pt.y - r))
             tri.addLine(to: CGPoint(x: pt.x + r, y: pt.y + r * 0.85))
             tri.addLine(to: CGPoint(x: pt.x - r, y: pt.y + r * 0.85))
             tri.closeSubpath()
-            context.fill(tri, with: .color(jam.enabled || isHovered ? col : col.opacity(0.25)))
-            if jam.enabled || isHovered {
-                context.stroke(tri, with: .color(.black), lineWidth: 0.9)
-                badges.append(MapBadge(anchor: pt, text: "J\(index + 1)", color: col, highlighted: isHovered, above: true))
+            context.fill(tri, with: .color((jam.enabled || isEmph ? col : col.opacity(0.25)).opacity(op)))
+            if jam.enabled || isEmph {
+                context.stroke(tri, with: .color(Color.black.opacity(op)), lineWidth: 0.9)
+                badges.append(MapBadge(anchor: pt, text: "J\(index + 1)", color: col, highlighted: isEmph, above: true, opacity: op))
             }
         }
 
         let tvGold2D = Color(red: 0.96, green: 0.72, blue: 0.24)
         for (index, tv) in model.settings.tvTransmitters.enumerated() {
             let pt = point2D(xKm: tv.positionKm, yKm: tv.positionYKm, size: size)
-            let isHovered = tv.id == hover.stationID
+            let isEmph = isStationEmphasized(tv.id)
+            let op = stationOpacity(for: tv.id)
             if tv.enabled {
                 for tvRX in model.settings.tvReceivers where tvRX.enabled && abs(tvRX.tuningHz - tv.carrierHz) <= RadioTVLinkEvaluator.captureHalfSpanHz {
                     let rxPt = point2D(xKm: tvRX.positionKm, yKm: tvRX.positionYKm, size: size)
                     var link = Path(); link.move(to: pt); link.addLine(to: rxPt)
-                    context.stroke(link, with: .color(tvGold2D.opacity(isHovered ? 0.95 : 0.6)),
-                                   style: StrokeStyle(lineWidth: isHovered ? 2.0 : 1.3, dash: [5, 3]))
+                    let rayOp = (focusedID == nil || focusedID == tv.id || focusedID == tvRX.id) ? 1.0 : 0.16
+                    context.stroke(link, with: .color(tvGold2D.opacity((isEmph ? 0.95 : 0.6) * rayOp)),
+                                   style: StrokeStyle(lineWidth: isEmph ? 2.0 : 1.3, dash: [5, 3]))
                 }
             }
-            let r: CGFloat = isHovered ? 6 : 5
+            let r: CGFloat = isEmph ? 6 : 5
             let rect = CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2)
-            context.fill(Path(rect), with: .color(tv.enabled || isHovered ? tvGold2D : tvGold2D.opacity(0.28)))
-            context.stroke(Path(rect), with: .color(.black), lineWidth: 0.9)
-            badges.append(MapBadge(anchor: pt, text: "TVT\(index + 1)", color: tvGold2D, highlighted: isHovered, above: true))
+            context.fill(Path(rect), with: .color((tv.enabled || isEmph ? tvGold2D : tvGold2D.opacity(0.28)).opacity(op)))
+            context.stroke(Path(rect), with: .color(Color.black.opacity(op)), lineWidth: 0.9)
+            badges.append(MapBadge(anchor: pt, text: "TVT\(index + 1)", color: tvGold2D, highlighted: isEmph, above: true, opacity: op))
         }
         for (index, tvRX) in model.settings.tvReceivers.enumerated() {
             let pt = point2D(xKm: tvRX.positionKm, yKm: tvRX.positionYKm, size: size)
-            let isHovered = tvRX.id == hover.stationID
-            let r: CGFloat = isHovered ? 6 : 5
+            let isEmph = isStationEmphasized(tvRX.id)
+            let op = stationOpacity(for: tvRX.id)
+            let r: CGFloat = isEmph ? 6 : 5
             var diamond = Path()
             diamond.move(to: CGPoint(x: pt.x, y: pt.y - r))
             diamond.addLine(to: CGPoint(x: pt.x + r, y: pt.y))
             diamond.addLine(to: CGPoint(x: pt.x, y: pt.y + r))
             diamond.addLine(to: CGPoint(x: pt.x - r, y: pt.y))
             diamond.closeSubpath()
-            context.fill(diamond, with: .color(tvRX.enabled || isHovered ? tvGold2D : tvGold2D.opacity(0.35)))
-            context.stroke(diamond, with: .color(.black), lineWidth: 1)
-            badges.append(MapBadge(anchor: pt, text: "TVR\(index + 1)", color: tvGold2D, highlighted: isHovered, above: false))
+            context.fill(diamond, with: .color((tvRX.enabled || isEmph ? tvGold2D : tvGold2D.opacity(0.35)).opacity(op)))
+            context.stroke(diamond, with: .color(Color.black.opacity(op)), lineWidth: 1)
+            badges.append(MapBadge(anchor: pt, text: "TVR\(index + 1)", color: tvGold2D, highlighted: isEmph, above: false, opacity: op))
         }
 
         for (index, rx) in model.settings.receivers.enumerated() {
             let pt = point2D(xKm: rx.positionKm, yKm: rx.positionYKm, size: size)
             let isSelected = !model.environmentFreeMode && rx.id == activeRX?.id
-            let isHovered = rx.id == hover.stationID
+            let isEmph = isStationEmphasized(rx.id)
+            let op = stationOpacity(for: rx.id)
             var diamond = Path()
-            let r: CGFloat = isSelected || isHovered ? 6 : 5
+            let r: CGFloat = isSelected || isEmph ? 6 : 5
             diamond.move(to: CGPoint(x: pt.x, y: pt.y - r))
             diamond.addLine(to: CGPoint(x: pt.x + r, y: pt.y))
             diamond.addLine(to: CGPoint(x: pt.x, y: pt.y + r))
             diamond.addLine(to: CGPoint(x: pt.x - r, y: pt.y))
             diamond.closeSubpath()
-            context.fill(diamond, with: .color(isSelected ? accent : TVPropagationPalette.ink.opacity(0.65)))
-            context.stroke(diamond, with: .color(.black), lineWidth: 1)
-            badges.append(MapBadge(anchor: pt, text: "R\(index + 1)", color: isSelected ? accent : TVPropagationPalette.ink, highlighted: isHovered || isSelected, above: false))
+            context.fill(diamond, with: .color((isSelected ? accent : TVPropagationPalette.ink.opacity(0.65)).opacity(op)))
+            context.stroke(diamond, with: .color(Color.black.opacity(op)), lineWidth: 1)
+            badges.append(MapBadge(anchor: pt, text: "R\(index + 1)", color: isSelected ? accent : TVPropagationPalette.ink, highlighted: isEmph || isSelected, above: false, opacity: op))
         }
 
         if model.settings.panoramaProbe.enabled {
             let p = model.settings.panoramaProbe
             let pt = point2D(xKm: p.positionKm, yKm: p.positionYKm, size: size)
+            let op = focusedID == nil ? 1.0 : 0.25
             let ring = CGRect(x: pt.x - 5, y: pt.y - 5, width: 10, height: 10)
-            context.stroke(Path(ellipseIn: ring), with: .color(.cyan), lineWidth: 1.4)
+            context.stroke(Path(ellipseIn: ring), with: .color(Color.cyan.opacity(op)), lineWidth: 1.4)
             var cross = Path()
             cross.move(to: CGPoint(x: pt.x - 8, y: pt.y)); cross.addLine(to: CGPoint(x: pt.x + 8, y: pt.y))
             cross.move(to: CGPoint(x: pt.x, y: pt.y - 8)); cross.addLine(to: CGPoint(x: pt.x, y: pt.y + 8))
-            context.stroke(cross, with: .color(.cyan.opacity(0.85)), lineWidth: 0.9)
-            badges.append(MapBadge(anchor: pt, text: "P", color: .cyan, highlighted: true, above: false))
+            context.stroke(cross, with: .color(Color.cyan.opacity(0.85 * op)), lineWidth: 0.9)
+            badges.append(MapBadge(anchor: pt, text: "P", color: .cyan, highlighted: focusedID == nil, above: false, opacity: op))
         }
 
         drawBadges(badges, into: &context, size: size, minY: originY)
+        drawAngleEditor(into: &context, size: size)
+    }
+
+    // MARK: - Interactive Antenna Angle Editor
+
+    private func antennaInfo(for target: DragTarget) -> (name: String, color: Color, antenna: RadioAntennaSettings)? {
+        let tvGold = Color(red: 0.96, green: 0.72, blue: 0.24)
+        switch target {
+        case .tx(let id):
+            guard let idx = model.settings.transmitters.firstIndex(where: { $0.id == id }) else { return nil }
+            return ("T\(idx + 1)", stationColor(idx), model.settings.transmitters[idx].antenna)
+        case .rx(let id):
+            guard let idx = model.settings.receivers.firstIndex(where: { $0.id == id }) else { return nil }
+            return ("R\(idx + 1)", accent, model.settings.receivers[idx].antenna)
+        case .interferer(let id):
+            guard let idx = model.settings.interferers.firstIndex(where: { $0.id == id }) else { return nil }
+            return ("J\(idx + 1)", interfererColor(idx), model.settings.interferers[idx].antenna)
+        case .tvTX(let id):
+            guard let idx = model.settings.tvTransmitters.firstIndex(where: { $0.id == id }) else { return nil }
+            return ("TVT\(idx + 1)", tvGold, model.settings.tvTransmitters[idx].antenna)
+        case .tvRX(let id):
+            guard let idx = model.settings.tvReceivers.firstIndex(where: { $0.id == id }) else { return nil }
+            return ("TVR\(idx + 1)", tvGold, model.settings.tvReceivers[idx].antenna)
+        case .probe, .ridge:
+            return nil
+        }
+    }
+
+    private func stationPoint(for target: DragTarget, size: CGSize) -> CGPoint? {
+        switch target {
+        case .tx(let id):
+            guard let s = model.settings.transmitters.first(where: { $0.id == id }) else { return nil }
+            return prop.dimension == .twoD ? point2D(xKm: s.positionKm, yKm: s.positionYKm, size: size) : point1D(xKm: s.positionKm, heightM: s.heightM, size: size)
+        case .rx(let id):
+            guard let s = model.settings.receivers.first(where: { $0.id == id }) else { return nil }
+            return prop.dimension == .twoD ? point2D(xKm: s.positionKm, yKm: s.positionYKm, size: size) : point1D(xKm: s.positionKm, heightM: s.heightM, size: size)
+        case .interferer(let id):
+            guard let s = model.settings.interferers.first(where: { $0.id == id }) else { return nil }
+            return prop.dimension == .twoD ? point2D(xKm: s.positionKm, yKm: s.positionYKm, size: size) : point1D(xKm: s.positionKm, heightM: s.heightM, size: size)
+        case .tvTX(let id):
+            guard let s = model.settings.tvTransmitters.first(where: { $0.id == id }) else { return nil }
+            return prop.dimension == .twoD ? point2D(xKm: s.positionKm, yKm: s.positionYKm, size: size) : point1D(xKm: s.positionKm, heightM: s.heightM, size: size)
+        case .tvRX(let id):
+            guard let s = model.settings.tvReceivers.first(where: { $0.id == id }) else { return nil }
+            return prop.dimension == .twoD ? point2D(xKm: s.positionKm, yKm: s.positionYKm, size: size) : point1D(xKm: s.positionKm, heightM: s.heightM, size: size)
+        case .probe, .ridge:
+            return nil
+        }
+    }
+
+    private func editAntenna(for target: DragTarget, _ update: (inout RadioAntennaSettings) -> Void) {
+        switch target {
+        case .tx(let id): model.editTX(id) { update(&$0.antenna) }
+        case .rx(let id): model.editRX(id) { update(&$0.antenna) }
+        case .interferer(let id): model.editInterferer(id) { update(&$0.antenna) }
+        case .tvTX(let id): model.editTVTX(id) { update(&$0.antenna) }
+        case .tvRX(let id): model.editTVRX(id) { update(&$0.antenna) }
+        case .probe, .ridge: break
+        }
+    }
+
+    private func drawAngleEditor(into context: inout GraphicsContext, size: CGSize) {
+        guard let target = angleEditTarget,
+              let info = antennaInfo(for: target),
+              let center = stationPoint(for: target, size: size) else { return }
+        let ringRadius: CGFloat = 36
+        let beamRadius: CGFloat = 56
+        let col = info.color
+
+        // Screen angle of the antenna boresight
+        let screenAngle: Double
+        let halfBeamRad: Double
+        if prop.dimension == .twoD {
+            // 0° = +X (right), 90° = +Y (up = -screenY)
+            screenAngle = -info.antenna.azimuthDegrees * .pi / 180.0
+            halfBeamRad = max(8.0, min(160.0, info.antenna.horizontalBeamwidthDegrees)) * 0.5 * .pi / 180.0
+        } else {
+            let facingRight = cos(info.antenna.azimuthDegrees * .pi / 180.0) >= 0
+            let elevRad = info.antenna.elevationDegrees * .pi / 180.0
+            screenAngle = facingRight ? -elevRad : (.pi + elevRad)
+            halfBeamRad = max(8.0, min(160.0, info.antenna.verticalBeamwidthDegrees)) * 0.5 * .pi / 180.0
+        }
+
+        // Translucent directional radiation cone (or full omni halo when uniform)
+        if info.antenna.pattern == .uniform {
+            let halo = Path(ellipseIn: CGRect(x: center.x - beamRadius * 0.72, y: center.y - beamRadius * 0.72,
+                                              width: beamRadius * 1.44, height: beamRadius * 1.44))
+            context.fill(halo, with: .color(col.opacity(0.10)))
+            context.stroke(halo, with: .color(col.opacity(0.32)), style: StrokeStyle(lineWidth: 0.8, dash: [3, 3]))
+        } else {
+            var cone = Path()
+            cone.move(to: center)
+            cone.addArc(center: center, radius: beamRadius,
+                        startAngle: .radians(screenAngle - halfBeamRad),
+                        endAngle: .radians(screenAngle + halfBeamRad),
+                        clockwise: false)
+            cone.closeSubpath()
+            context.fill(cone, with: .color(col.opacity(0.18)))
+            context.stroke(cone, with: .color(col.opacity(0.55)), lineWidth: 0.9)
+            if info.antenna.pattern == .bidirectional {
+                var back = Path()
+                back.move(to: center)
+                back.addArc(center: center, radius: beamRadius * 0.85,
+                            startAngle: .radians(screenAngle + .pi - halfBeamRad),
+                            endAngle: .radians(screenAngle + .pi + halfBeamRad),
+                            clockwise: false)
+                back.closeSubpath()
+                context.fill(back, with: .color(col.opacity(0.12)))
+                context.stroke(back, with: .color(col.opacity(0.4)), lineWidth: 0.75)
+            }
+        }
+
+        // Compass / elevation aim ring
+        let ringRect = CGRect(x: center.x - ringRadius, y: center.y - ringRadius, width: ringRadius * 2, height: ringRadius * 2)
+        context.stroke(Path(ellipseIn: ringRect), with: .color(col.opacity(0.65)),
+                       style: StrokeStyle(lineWidth: 1.0, dash: [3, 2]))
+
+        // Cardinal tick marks on the ring
+        for tickDeg in stride(from: 0.0, to: 360.0, by: 45.0) {
+            let rad = tickDeg * .pi / 180.0
+            let inner = tickDeg.truncatingRemainder(dividingBy: 90.0) == 0 ? ringRadius - 4 : ringRadius - 2
+            var t = Path()
+            t.move(to: CGPoint(x: center.x + CGFloat(cos(rad)) * inner, y: center.y + CGFloat(sin(rad)) * inner))
+            t.addLine(to: CGPoint(x: center.x + CGFloat(cos(rad)) * ringRadius, y: center.y + CGFloat(sin(rad)) * ringRadius))
+            context.stroke(t, with: .color(col.opacity(0.45)), lineWidth: 0.7)
+        }
+
+        // Boresight aim vector + draggable glowing handle
+        let handle = CGPoint(x: center.x + CGFloat(cos(screenAngle)) * ringRadius,
+                             y: center.y + CGFloat(sin(screenAngle)) * ringRadius)
+        var arrow = Path()
+        arrow.move(to: center)
+        arrow.addLine(to: handle)
+        context.stroke(arrow, with: .color(col), lineWidth: 1.8)
+
+        let knob = CGRect(x: handle.x - 4.5, y: handle.y - 4.5, width: 9, height: 9)
+        context.fill(Path(ellipseIn: knob), with: .color(.white))
+        context.stroke(Path(ellipseIn: knob), with: .color(col), lineWidth: 1.8)
     }
 
     // MARK: - Hit Testing & Dragging
 
     private func handleDrag(location: CGPoint, translation: CGSize, size: CGSize) {
+        if let aimTarget = angleEditTarget {
+            guard hypot(translation.width, translation.height) >= 2.0,
+                  let center = stationPoint(for: aimTarget, size: size) else { return }
+            if frozenHalfSpanKm == nil {
+                frozenHalfSpanKm = halfSpanKm
+                frozenHeightScale = heightScale1D
+            }
+            let dx = Double(location.x - center.x)
+            let dy = Double(-(location.y - center.y)) // +Y is up
+            if prop.dimension == .twoD {
+                var deg = atan2(dy, dx) * 180.0 / .pi
+                if deg < 0 { deg += 360.0 }
+                let snapped = deg.rounded()
+                editAntenna(for: aimTarget) { $0.azimuthDegrees = snapped == 360 ? 0 : snapped }
+            } else {
+                let facingRight = dx >= 0
+                let elev = atan2(dy, max(1.0, abs(dx))) * 180.0 / .pi
+                let clampedElev = min(90.0, max(-90.0, elev.rounded()))
+                editAntenna(for: aimTarget) {
+                    $0.azimuthDegrees = facingRight ? 0.0 : 180.0
+                    $0.elevationDegrees = clampedElev
+                }
+            }
+            return
+        }
         if dragging == nil {
             dragging = hitTest(location: location, size: size)
-            if dragging != nil {
+            if let target = dragging {
+                if target.stationID != nil { selectedTarget = target }
                 frozenHalfSpanKm = halfSpanKm
                 frozenHeightScale = heightScale1D
             }
