@@ -243,7 +243,7 @@ public struct LoRaTransmitter: Sendable {
     private var loopCursor = 0
     private var cursor: Int64 = 0
 
-    public init(settings: LoRaSettings = LoRaSettings()) throws {
+    public init(settings: LoRaSettings = LoRaSettings(), elapsedAudioSamples: Int64 = 0) throws {
         try settings.validate()
         self.settings = settings
         let sf = settings.spreadingFactor.rawValue
@@ -278,6 +278,8 @@ public struct LoRaTransmitter: Sendable {
         self.frameQ = qBuf
         let desiredLoop = Int((settings.repeatIntervalSeconds * settings.iqSampleRate).rounded())
         self.loopLength = max(iBuf.count + symLen * 4, desiredLoop)
+        let offset = Int((elapsedAudioSamples % Int64(loopLength)) * Int64(settings.oversampling) % Int64(loopLength))
+        self.loopCursor = (offset + loopLength) % loopLength
     }
 
     public mutating func transmit(_ pcm: [Float]) throws -> FMIQ {

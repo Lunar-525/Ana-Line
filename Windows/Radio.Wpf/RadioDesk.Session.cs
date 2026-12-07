@@ -50,6 +50,8 @@ internal sealed partial class RadioDesk
     private void Refresh()
     {
         if (audio == null) return;
+        if (status.Text.StartsWith("Online ·", StringComparison.Ordinal) && status.Text.IndexOf("   |   ", StringComparison.Ordinal) is var divider && divider >= 0)
+            status.Text = status.Text[(divider + 7)..];
         var packet = Interlocked.Exchange(ref audio.Latest, null);
         RefreshAudioControls();
         if (packet != null)
@@ -62,6 +64,7 @@ internal sealed partial class RadioDesk
         if (audio.Failure != null) status.Text = audio.Failure.Message;
         else if (!audio.IsPlaying)
             status.Text = $"{RendererStatus}   |   {message ?? "Local scene · WaveOut"}";
+        if (room != null) status.Text = RoomStatus() + "   |   " + status.Text;
     }
 
     private string RendererStatus
@@ -124,7 +127,7 @@ internal sealed partial class RadioDesk
 
     private void Changed()
     {
-        CaptureEdit();
+        if (room == null) CaptureEdit();
         UpdateTitle();
         map.InvalidateVisual();
         UpdateMixerIndicators();
@@ -142,7 +145,7 @@ internal sealed partial class RadioDesk
     private void ChangeGain()
     {
         audio!.SetGain(session!.Volume, session.Muted);
-        CaptureEdit();
+        if (room == null) CaptureEdit();
         UpdateTitle();
     }
 
@@ -174,7 +177,8 @@ internal sealed partial class RadioDesk
         => worker!.SendAsync(new
         {
             operation = "configure", settings = current.Settings.DeepClone(), monitor = current.Monitor.DeepClone(),
-            sources = sources.ToArray(), environmentRX = current.Environment, soloedTX = current.Soloed, reset,
+            sources = RoomSources(sources).ToArray(), environmentRX = current.Environment,
+            soloedTX = room == null ? current.Soloed : [], reset,
             preserveReceiverCount = true, zoomedRX = rxZoom, freePanorama
         });
 
@@ -195,6 +199,7 @@ internal sealed partial class RadioDesk
         }
         else
         {
+            if (room is { } active) await worker!.SendAsync(new { operation = "syncClock", serverSample = active.Sample });
             await ConfigureAsync(session, prepared.Values, false);
             editPending = false;
             audio.Start();
@@ -221,6 +226,7 @@ internal sealed partial class RadioDesk
 
     private async Task SaveCurrentAsync()
     {
+        if (room != null) { message = "Disconnect to save the local session."; return; }
         if (session?.FilePath is not { } path) { await SaveAsync(); return; }
         await session.SaveAsync(path, references.Values);
         dirty = false;
@@ -231,6 +237,7 @@ internal sealed partial class RadioDesk
 
     private async Task ResetTimeAsync()
     {
+        if (room != null) { message = "The room clock is managed by the server."; return; }
         if (session == null || audio == null) return;
         bool playing = audio.IsPlaying;
         if (playing) await TogglePlaybackAsync();
@@ -339,6 +346,7 @@ internal sealed partial class RadioDesk
 
     private async Task OpenAsync()
     {
+        if (room != null) { message = "Disconnect to open a local session."; return; }
         if (session == null || dirty && !ConfirmDiscard()) return;
         var picker = new OpenFileDialog { Filter = "AnaLine Radio session (*.analine)|*.analine" };
         if (picker.ShowDialog(DialogOwner) == true) await LoadAsync(picker.FileName);
@@ -390,6 +398,7 @@ internal sealed partial class RadioDesk
 
     private async Task SaveAsync()
     {
+        if (room != null) { message = "Disconnect to save the local session."; return; }
         if (session == null) return;
         var picker = new SaveFileDialog
         {
@@ -409,11 +418,16 @@ internal sealed partial class RadioDesk
         bool sstv = station["mode"]?.GetValue<string>() == "SSTV";
         var picker = new OpenFileDialog
         {
-            Filter = sstv ? "Images|*.png;*.jpg;*.jpeg;*.bmp;*.webp" : "Audio|*.wav;*.mp3;*.flac;*.m4a;*.aac;*.wma;*.aiff"
+            Filter = sstv ? "Images|*.png;*.jpg;*.jpeg;*.bmp;*.webp" : "Audio|*.wav;*.mp3;*.ogg;*.flac;*.m4a;*.aac;*.wma;*.aiff"
         };
         if (picker.ShowDialog(DialogOwner) != true) return;
-        var reference = new MediaReference(id, sstv ? "sstvImage" : "audio", picker.FileName, "", Path.GetFileName(picker.FileName));
-        var source = await mediaCache.PrepareAsync(reference, picker.FileName);
+        await ImportFileAsync(id, sstv, picker.FileName);
+    }
+
+    private async Task ImportFileAsync(string id, bool sstv, string path)
+    {
+        var reference = new MediaReference(id, sstv ? "sstvImage" : "audio", path, "", Path.GetFileName(path));
+        var source = await mediaCache.PrepareAsync(reference, path);
         try { await ConfigureAsync(session!, prepared.Values.Where(item => !Same(item.Id, id)).Append(source), false); }
         catch { mediaCache.Release(source); throw; }
         if (prepared.Remove(id, out var old)) mediaCache.Release(old);
@@ -471,10 +485,15 @@ internal sealed partial class RadioDesk
     {
         if (closeReady) return;
         if (closing || busy || dirty && !ConfirmDiscard()) { args.Cancel = true; return; }
-        if (audio?.IsPlaying != true && audio?.IsRecording != true) return;
+        if (audio?.IsPlaying != true && audio?.IsRecording != true && room == null) return;
         args.Cancel = true;
         closing = true;
-        try { await audio!.StopAsync(); await audio.StopRecordingAsync(); }
+        try
+        {
+            if (room != null) await LeaveRoomAsync(null);
+            await audio!.StopAsync();
+            await audio.StopRecordingAsync();
+        }
         catch (Exception failure) { MessageBox.Show(this, failure.Message, "Radio recording"); }
         finally { closeReady = true; Close(); }
     }
@@ -484,6 +503,8 @@ internal sealed partial class RadioDesk
         closing = true;
         refresh.Stop();
         editTimer.Stop();
+        roomTimer.Stop();
+        StopRoomServer();
         foreach (var plot in rxPlots) plot?.Dispose();
         wideband?.Dispose();
         worker?.Dispose();

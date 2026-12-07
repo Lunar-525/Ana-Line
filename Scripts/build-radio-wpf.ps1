@@ -26,6 +26,14 @@ try {
     & cl.exe @compile
     if ($LASTEXITCODE -ne 0) { throw "Direct2D waterfall build failed (exit $LASTEXITCODE)" }
 
+    $server = Join-Path $output 'AnaLineRadioServer.exe'
+    & cl.exe /nologo /std:c++20 /EHsc /O2 /MT /utf-8 /DNOMINMAX /DWIN32_LEAN_AND_MEAN `
+        /D_CRT_SECURE_NO_WARNINGS Server/RadioServer/src/main.cpp Server/RadioServer/src/server.cpp `
+        "/Fo$native/" "/Fe$server" /link ws2_32.lib
+    if ($LASTEXITCODE -ne 0) { throw "Radio multiplayer server build failed (exit $LASTEXITCODE)" }
+    Copy-Item -LiteralPath ThirdParty/Concentus/LICENSE -Destination (Join-Path $output 'Concentus-LICENSE.txt')
+    Copy-Item -LiteralPath ThirdParty/NVorbis/LICENSE -Destination (Join-Path $output 'NVorbis-LICENSE.txt')
+
     $engine = Join-Path $output 'Engine'
     New-Item -ItemType Directory -Force -Path $engine | Out-Null
     Copy-Item -LiteralPath '.build/x86_64-unknown-windows-msvc/release/RadioWorker.exe' -Destination $engine

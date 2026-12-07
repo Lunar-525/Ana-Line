@@ -17,6 +17,8 @@ Film-Luts 上游声明 MIT，同时明确否认拥有全部 LUT；hald-clut 汇�
 
 ## 开发与运行工具
 
+Windows Radio 多人模式通过 [Concentus](https://github.com/lostromb/concentus) 2.2.3 编解码 Opus，通过 [NVorbis](https://github.com/NVorbis/NVorbis) 0.10.5 解码 Ogg Vorbis。[Concentus 许可](ThirdParty/Concentus/LICENSE)和 [NVorbis 许可](ThirdParty/NVorbis/LICENSE)随 Windows WPF 构建一并提供。
+
 [PySSTV](https://github.com/dnet/pySSTV) 采用 MIT，用于独立生成自制色条图的频率测试夹具。Python 和 PySSTV 均不作为 App 运行依赖，上游程序代码未随 App 分发。测试夹具的生成方式见 [Tests/Fixtures/README.md](Tests/Fixtures/README.md)。
 
 [FFmpeg 与 ffprobe](https://ffmpeg.org/legal.html) 由用户在本机安装，AnaLine 通过子进程调用。项目未打包它们的二进制或源码；若另行捆绑，需要按具体构建的许可保留通知并履行相应分发要求。

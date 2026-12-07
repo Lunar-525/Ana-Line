@@ -443,7 +443,7 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
 private enum SceneModulator: Sendable {
     case am(AMTransmitter), dsbsc(DSBSCTransmitter), vsb(VSBTransmitter), fm(FMTransmitter), nbfm(NBFMTransmitter), wfm(WFMTransmitter), ssb(SSBTransmitter), cw(CWTransmitter), rtty(RTTYTransmitter), psk31(PSK31Transmitter), ft8(FT8Transmitter), aprs(APRSTransmitter), pocsag(POCSAGTransmitter), c4fm(C4FMTransmitter), lora(LoRaTransmitter), sstv(RadioSSTVTransmitter), pm(PMTransmitter), pwm(PWMTransmitter), ppm(PPMTransmitter)
     case amateur(RadioAmateurTransmitter)
-    init(_ tx: RadioSceneTX, startTime: Double) throws {
+    init(_ tx: RadioSceneTX, startTime: Double, elapsedAudioSamples: Int64) throws {
         switch tx.mode {
         case .am: self = .am(try AMTransmitter(settings: tx.parameters.am))
         case .dsbsc: self = .dsbsc(try DSBSCTransmitter(settings: tx.parameters.dsbsc))
@@ -456,18 +456,18 @@ private enum SceneModulator: Sendable {
             self = .ssb(try SSBTransmitter(settings: s))
         case .cw: self = .cw(try CWTransmitter(settings: tx.parameters.cw))
         case .rtty: self = .rtty(try RTTYTransmitter(settings: tx.parameters.rtty))
-        case .psk31, .psk63, .psk125: self = .psk31(try PSK31Transmitter(settings: tx.parameters.pskSettings(tx.mode)))
+        case .psk31, .psk63, .psk125: self = .psk31(try PSK31Transmitter(settings: tx.parameters.pskSettings(tx.mode), elapsedAudioSamples: elapsedAudioSamples))
         case .ft4, .wspr, .jt65, .jt9, .js8, .olivia, .contestia, .mfsk16, .mt63, .hellschreiber, .thor, .dominoex: self = .amateur(try RadioAmateurTransmitter(mode: tx.mode, settings: tx.parameters.amateur, startTime: startTime))
         case .ft8:
             if tx.parameters.usesNativeAmateur(tx.mode) {
                 self = .amateur(try RadioAmateurTransmitter(mode: tx.mode, settings: tx.parameters.amateur, startTime: startTime))
             } else {
-                self = .ft8(try FT8Transmitter(settings: tx.parameters.ft8))
+                self = .ft8(try FT8Transmitter(settings: tx.parameters.ft8, elapsedAudioSamples: elapsedAudioSamples))
             }
         case .aprs: self = .aprs(try APRSTransmitter(settings: tx.parameters.aprs))
         case .pocsag: self = .pocsag(try POCSAGTransmitter(settings: tx.parameters.pocsag))
         case .c4fm: self = .c4fm(try C4FMTransmitter(settings: tx.parameters.c4fm))
-        case .lora: self = .lora(try LoRaTransmitter(settings: tx.parameters.lora))
+        case .lora: self = .lora(try LoRaTransmitter(settings: tx.parameters.lora, elapsedAudioSamples: elapsedAudioSamples))
         case .sstv: self = .sstv(try RadioSSTVTransmitter(settings: tx.parameters.sstv))
         case .pm: self = .pm(try PMTransmitter(settings: tx.parameters.pm))
         case .pwm: self = .pwm(try PWMTransmitter(settings: tx.parameters.pwm))
@@ -1035,11 +1035,14 @@ private struct SceneTXState: Sendable {
     var modulatorRFCursor: Int64 = 0
     var amplitude = 0.0
     private var skippedModulation = false
+    private let sourceStart: Int64?
 
-    init(_ tx: RadioSceneTX, rfStart: Int64) throws {
+    init(_ tx: RadioSceneTX, rfStart: Int64, sourceStart: Int64?) throws {
         configuration = tx
         rfCursor = rfStart
-        modulator = try SceneModulator(tx, startTime: Double(rfStart) / RadioSceneSettings.sampleRate)
+        self.sourceStart = sourceStart
+        let elapsed = sourceStart.map { rfStart / 16 - $0 } ?? 0
+        modulator = try SceneModulator(tx, startTime: Double(rfStart) / RadioSceneSettings.sampleRate, elapsedAudioSamples: elapsed)
         resampler = TVComplexResampler(
             inputRate: tx.parameters.sampleRate(tx.mode),
             outputRate: RadioSceneSettings.sampleRate,
@@ -1050,10 +1053,11 @@ private struct SceneTXState: Sendable {
     /// Produce zero-IF 768 kHz baseband with smooth power ramping.
     /// When the station is powered off and its ramp has settled, returns an
     /// inactive marker without running modulation or resampling.
-    mutating func process(_ pcm: [Float], right: [Float]? = nil, tx: RadioSceneTX, neededByAnyRX: Bool, measure: Bool) throws -> SceneTXBaseband {
-        if configuration.mode != tx.mode || configuration.parameters != tx.parameters {
+    mutating func process(_ pcm: [Float], right: [Float]? = nil, tx: RadioSceneTX, neededByAnyRX: Bool,
+                          measure: Bool, sourceStart: Int64?) throws -> SceneTXBaseband {
+        if configuration.mode != tx.mode || configuration.parameters != tx.parameters || self.sourceStart != sourceStart {
             let oldAmplitude = amplitude
-            self = try Self(tx, rfStart: rfCursor)
+            self = try Self(tx, rfStart: rfCursor, sourceStart: sourceStart)
             amplitude = oldAmplitude
             // `modulator` & `resampler` start fresh at index 0 -> keep `modulatorRFCursor = 0`.
         }
@@ -1078,9 +1082,11 @@ private struct SceneTXState: Sendable {
             return SceneTXBaseband(i: [], q: [], active: false)
         }
 
-        if skippedModulation && tx.parameters.usesNativeAmateur(tx.mode) && tx.mode.amateurSlotSeconds != nil {
+        let slotSynchronized = tx.parameters.usesNativeAmateur(tx.mode) && tx.mode.amateurSlotSeconds != nil
+        let loopSynchronized = sourceStart != nil && (tx.mode.isDifferentialPSK || tx.mode == .lora || tx.mode == .ft8)
+        if skippedModulation && (slotSynchronized || loopSynchronized) {
             let oldAmplitude = amplitude
-            self = try Self(tx, rfStart: rfCursor)
+            self = try Self(tx, rfStart: rfCursor, sourceStart: sourceStart)
             amplitude = oldAmplitude
         }
         skippedModulation = false
@@ -1876,19 +1882,23 @@ private final class SceneTXWork: @unchecked Sendable {
     let rightPCM: [Float]?
     let neededByAnyRX: Bool
     let measure: Bool
+    let sourceStart: Int64?
     var state: SceneTXState
     var baseband = SceneTXBaseband(i: [], q: [], active: false)
     var spectrum: TVSpectrum?
     var failure: Error?
 
-    init(id: UUID, tx: RadioSceneTX, pcm: [Float], rightPCM: [Float]? = nil, neededByAnyRX: Bool, measure: Bool, state: SceneTXState) {
+    init(id: UUID, tx: RadioSceneTX, pcm: [Float], rightPCM: [Float]? = nil, neededByAnyRX: Bool, measure: Bool,
+         state: SceneTXState, sourceStart: Int64?) {
         self.id = id; self.tx = tx; self.pcm = pcm; self.rightPCM = rightPCM
         self.neededByAnyRX = neededByAnyRX; self.measure = measure; self.state = state
+        self.sourceStart = sourceStart
     }
 
     func run(analyzer: TVSpectrumAnalyzer) {
         do {
-            let result = try state.process(pcm, right: rightPCM, tx: tx, neededByAnyRX: neededByAnyRX, measure: measure)
+            let result = try state.process(pcm, right: rightPCM, tx: tx, neededByAnyRX: neededByAnyRX,
+                                           measure: measure, sourceStart: sourceStart)
             baseband = result
             if measure && result.active && !result.i.isEmpty {
                 spectrum = analyzer.analyze(i: result.i, q: result.q, rate: RadioSceneSettings.sampleRate,
@@ -1975,9 +1985,13 @@ public struct RadioSceneEngine: Sendable {
                                  settings: RadioSceneSettings,
                                  externalEnvironmentIQ: RadioExternalIQChunk? = nil,
                                  externalReceiverIQ: [UUID: RadioExternalIQChunk] = [:],
-                                 measure: Bool = true) throws -> RadioSceneFrame {
+                                 measure: Bool = true, timelineOffset: Int64 = 0,
+                                 sourceStarts: [UUID: Int64] = [:]) throws -> RadioSceneFrame {
         try settings.validate()
+        let clockBounds: ClosedRange<Int64> = -1_000_000_000_000_000...1_000_000_000_000_000
         guard (1...8192).contains(count),
+              clockBounds.contains(timelineOffset), clockBounds.contains(audioCursor),
+              sourceStarts.values.allSatisfy(clockBounds.contains),
               inputs.values.allSatisfy({ $0.count == count && $0.allSatisfy(\.isFinite) }),
               rightInputs.values.allSatisfy({ $0.count == count && $0.allSatisfy(\.isFinite) }),
               settings.transmitters.filter({ $0.mode == .cw || $0.mode == .rtty }).allSatisfy({ tx in
@@ -1990,7 +2004,7 @@ public struct RadioSceneEngine: Sendable {
         let probeCenter = settings.panoramaProbe.centerHz
         let silence = [Float](repeating: 0, count: count)
         let rfCount = count * 16
-        let rfStart = audioCursor * 16
+        let rfStart = (audioCursor + timelineOffset) * 16
 
         // Whole-environment external IQ mode (e.g. online WebSDR): bypasses all local
         // transmitters, interferers, propagation, and simulated AWGN so every RX and
@@ -2055,12 +2069,13 @@ public struct RadioSceneEngine: Sendable {
         var works: [SceneTXWork] = []
         works.reserveCapacity(settings.transmitters.count)
         for tx in settings.transmitters {
-            let state = try transmitters[tx.id] ?? SceneTXState(tx, rfStart: rfStart)
+            let sourceStart = sourceStarts[tx.id]
+            let state = try transmitters[tx.id] ?? SceneTXState(tx, rfStart: rfStart, sourceStart: sourceStart)
             let visible = settings.receivers.contains { rx in Self.isVisible(tx: tx, to: rx) }
                 || (probeEnabled && Self.isVisible(carrierHz: tx.carrierHz, bandwidthHz: tx.parameters.bandwidth(tx.mode), toCenterHz: probeCenter))
             works.append(SceneTXWork(
                 id: tx.id, tx: tx, pcm: inputs[tx.id] ?? silence, rightPCM: rightInputs[tx.id],
-                neededByAnyRX: visible, measure: measure, state: state
+                neededByAnyRX: visible, measure: measure, state: state, sourceStart: sourceStart
             ))
         }
 

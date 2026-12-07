@@ -105,6 +105,7 @@ internal sealed class PropagationMap : FrameworkElement
     public event Action? StationMoved;
     public Func<int, Brush>? TxColor { get; set; }
     public Func<int, Brush>? JamColor { get; set; }
+    public Func<JsonObject, bool>? CanDrag { get; set; }
 
     private bool TwoD => Scene?.Settings["propagation"]?["dimension"]?.GetValue<string>() == "2D";
 
@@ -213,6 +214,7 @@ internal sealed class PropagationMap : FrameworkElement
         var nearest = points.OrderBy(pin => (click - Position(pin, scale)).LengthSquared).FirstOrDefault();
         if (nearest == null || (click - Position(nearest, scale)).Length > 13) return;
         frozen = scale;
+        if (CanDrag?.Invoke(nearest.Node) == false) return;
         drag = nearest;
         CaptureMouse();
         args.Handled = true;

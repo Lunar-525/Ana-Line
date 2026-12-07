@@ -3,8 +3,11 @@ import Foundation
 
 private struct Source: Codable, Equatable {
     let id: UUID
-    let path: String
+    let path: String?
     let kind: String
+    let startSample: Int64?
+    let seekOffsetSeconds: Double?
+    let loop: Bool?
 }
 
 private struct Command: Decodable {
@@ -22,6 +25,10 @@ private struct Command: Decodable {
     let sourceID: UUID?
     let positionSeconds: Double?
     let demo: Int?
+    let clockOffsetSamples: Int64?
+    let serverSample: Int64?
+    let channels: Int?
+    let pcm16Base64: Data?
 }
 
 private struct Trace: Encodable {
@@ -94,6 +101,9 @@ private struct Worker {
     private var zoomedRX = Set<UUID>()
     private var freePanorama = false
     private var imageVersions: [UUID: Int] = [:]
+    private var streams: [UUID: RadioSceneStreamBuffer] = [:]
+    private var clockOffset: Int64 = 0
+    private var timelineOrigin: Int64 = 0
 
     private static func complete(_ requested: RadioSceneSettings, fillReceivers: Bool = true) -> RadioSceneSettings {
         var result = requested
@@ -140,8 +150,32 @@ private struct Worker {
             }
             let frame = min(stored.samples.count - 1, Int(max(0, min(requested, stored.durationSeconds)) * 48_000))
             clips[id] = RadioSceneClip(samples: stored.samples, rightSamples: stored.rightSamples,
-                                       startSample: engine.audioCursor - Int64(frame))
+                                       startSample: engine.audioCursor + clockOffset - Int64(frame), loops: stored.loops)
             try send(Response(clipPositions: clipPositions()))
+        case "syncClock":
+            let requested = command.clockOffsetSamples ?? command.serverSample
+            guard let requested, (-100_000_000_000_000...100_000_000_000_000).contains(requested) else { throw WorkerError.invalidCommand }
+            let offset = command.clockOffsetSamples == nil ? requested - engine.audioCursor : requested
+            if abs(offset - clockOffset) > 2_400 || (offset == 0 && clockOffset != 0) {
+                engine = RadioSceneEngine(audioCursor: engine.audioCursor)
+                clockOffset = offset
+                let period: Int64 = 5_760_000
+                timelineOrigin = offset == 0 ? 0 : (offset + engine.audioCursor) / period * period
+            }
+            try send(Response(audioCursor: engine.audioCursor))
+        case "pushStreamAudio":
+            guard let id = command.sourceID, streams[id] != nil, let data = command.pcm16Base64,
+                  let channels = command.channels, (1...2).contains(channels),
+                  data.count <= 65_536, data.count.isMultiple(of: channels * 2) else { throw WorkerError.invalidCommand }
+            let frames = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+                stride(from: 0, to: data.count, by: channels * 2).map { index in
+                    let left = Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index, as: Int16.self))) / 32_768
+                    let right = channels == 1 ? left : Float(Int16(littleEndian: bytes.loadUnaligned(fromByteOffset: index + 2, as: Int16.self))) / 32_768
+                    return SIMD2(left, right)
+                }
+            }
+            streams[id]?.enqueue(frames, reset: command.reset == true)
+            try send(Response())
         default:
             throw WorkerError.invalidCommand
         }
@@ -154,12 +188,24 @@ private struct Worker {
         var nextClips: [UUID: RadioSceneClip] = [:]
         var nextSources: [UUID: Source] = [:]
         var nextModes: [UUID: SSTVMode] = [:]
-        let cursor = command.reset == true ? 0 : engine.audioCursor
+        let cursor = (command.reset == true ? 0 : engine.audioCursor) + clockOffset
+        var nextStreams: [UUID: RadioSceneStreamBuffer] = [:]
         for source in command.sources ?? [] {
             guard let tx = settings.transmitters.first(where: { $0.id == source.id }),
                   nextSources[source.id] == nil else { throw WorkerError.invalidCommand }
             let mode = source.kind == "sstvImage" ? tx.parameters.sstv.sstvMode : nil
-            if command.reset != true, clipSources[source.id] == source, imageModes[source.id] == mode {
+            if let start = source.startSample, !(-100_000_000_000_000...100_000_000_000_000).contains(start) {
+                throw WorkerError.invalidCommand
+            }
+            if source.kind == "liveStream" || source.kind == "silent" {
+                if source.kind == "liveStream", ![.am, .fm, .nbfm, .wfm, .usb, .lsb, .dsbsc, .vsb, .pm, .pwm, .ppm].contains(tx.mode) {
+                    throw WorkerError.invalidCommand
+                }
+                nextStreams[source.id] = command.reset == true || clipSources[source.id] != source
+                    ? RadioSceneStreamBuffer() : streams[source.id] ?? RadioSceneStreamBuffer()
+            } else if source.kind == "text" {
+                // Digital messages are synthesized from the TX descriptor.
+            } else if command.reset != true, clipSources[source.id] == source, imageModes[source.id] == mode {
                 nextClips[source.id] = clips[source.id]
             } else {
                 nextClips[source.id] = try Self.load(source, mode: mode, cursor: cursor)
@@ -173,6 +219,7 @@ private struct Worker {
             imageVersions.removeAll()
         }
         clips = nextClips
+        streams = nextStreams
         clipSources = nextSources
         imageModes = nextModes
         monitor = command.monitor ?? .single(nil)
@@ -190,7 +237,11 @@ private struct Worker {
     }
 
     private static func load(_ source: Source, mode: SSTVMode?, cursor: Int64) throws -> RadioSceneClip {
-        let url = URL(fileURLWithPath: source.path)
+        guard let path = source.path else { throw WorkerError.invalidMedia }
+        let seek = source.seekOffsetSeconds ?? 0
+        guard seek.isFinite, (0...300).contains(seek) else { throw WorkerError.invalidMedia }
+        let start = (source.startSample ?? cursor) - Int64(seek * 48_000)
+        let url = URL(fileURLWithPath: path)
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         let maxBytes = 5 * 60 * 48_000 * 8
         guard size > 0, size <= maxBytes else { throw WorkerError.invalidMedia }
@@ -206,7 +257,7 @@ private struct Worker {
                     return SIMD3(Float(bytes[base + 2]), Float(bytes[base + 1]), Float(bytes[base])) / 255
                 }
             }
-            return RadioSceneClip(samples: RadioSSTVCodec.synthesizeLoopPCM(frame: SSTVFrame(rgb: rgb, mode: mode)), startSample: cursor)
+            return RadioSceneClip(samples: RadioSSTVCodec.synthesizeLoopPCM(frame: SSTVFrame(rgb: rgb, mode: mode)), startSample: start)
         }
         guard source.kind == "audio", data.count.isMultiple(of: 8) else { throw WorkerError.invalidMedia }
         let channels: ([Float], [Float]) = data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
@@ -221,14 +272,20 @@ private struct Worker {
             }
             return (left, right)
         }
-        return RadioSceneClip(samples: channels.0, rightSamples: channels.1, startSample: cursor)
+        return RadioSceneClip(samples: channels.0, rightSamples: channels.1, startSample: start, loops: source.loop ?? true)
     }
 
     private mutating func render(measure: Bool) throws {
         let start = ContinuousClock.now
         let count = Self.frames
-        let source = inputs.block(settings: scene, clips: clips, cursor: engine.audioCursor, count: count)
-        let frame = try engine.process(source.left, rightInputs: source.right, count: count, settings: scene, measure: measure)
+        var live: [UUID: (left: [Float], right: [Float])] = [:]
+        for id in Array(streams.keys) { live[id] = streams[id]?.pop(count: count) }
+        let starts = clipSources.compactMapValues { $0.kind == "text" ? $0.startSample : nil }
+        let source = inputs.block(settings: scene, clips: clips, cursor: engine.audioCursor + clockOffset,
+                                  count: count, sourceStarts: starts, streamed: live)
+        let frame = try engine.process(source.left, rightInputs: source.right, count: count, settings: scene,
+                                       measure: measure, timelineOffset: clockOffset - timelineOrigin,
+                                       sourceStarts: starts.mapValues { $0 - timelineOrigin })
         let channels = monitor.samples(from: frame, receivers: scene.receivers, count: count)
         var pcm = [Int16]()
         pcm.reserveCapacity(count * 2)
@@ -288,7 +345,7 @@ private struct Worker {
     private func clipPositions() -> [ClipPosition] {
         clips.compactMap { id, clip in
             guard clipSources[id]?.kind == "audio" else { return nil }
-            return ClipPosition(id: id, position: clip.positionSeconds(at: engine.audioCursor), duration: clip.durationSeconds)
+            return ClipPosition(id: id, position: clip.positionSeconds(at: engine.audioCursor + clockOffset), duration: clip.durationSeconds)
         }
     }
 

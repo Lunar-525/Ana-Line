@@ -78,6 +78,7 @@ internal sealed partial class RadioDesk : Window
         recordButton.Click += async (_, _) => await RunAsync(ToggleRecordingAsync);
         transport.Children.Add(outputButton);
         outputButton.Click += (_, _) => ShowAudioDevices();
+        transport.Children.Add(Button("Multiplayer", () => { MultiplayerPanel(); return Task.CompletedTask; }));
         titleBar.Children.Add(Docked(transport, Dock.Left));
         titleBar.Children.Add(Docked(Button("Channel & Weather", () => { ShowWeather(); return Task.CompletedTask; }), Dock.Right));
         title.Margin = new Thickness(8, 0, 8, 0);
@@ -129,6 +130,8 @@ internal sealed partial class RadioDesk : Window
         var controls = Horizontal();
         controls.Children.Add(Button("Import…", () => ImportAsync(id, tx)));
         controls.Children.Add(Button("Clear media", () => ClearSourceAsync(id)));
+        if (room != null && AudioMode(Mp.Str(tx, "mode")))
+            controls.Children.Add(Button("Live audio…", () => { ShowLivePanel(id); return Task.CompletedTask; }));
         controls.Children.Add(Button("Parameters…", () => { EditModeParameters(tx, $"CH {selectedTX + 1:00}"); return Task.CompletedTask; }));
         AddField("X km", "positionKm", -10, 10, 1);
         AddField("Y km", "positionYKm", -10, 10, 1);
@@ -147,7 +150,7 @@ internal sealed partial class RadioDesk : Window
                 break;
         }
         bar.Children.Add(Docked(controls, Dock.Right));
-        var heading = Text($"TX {selectedTX + 1:00}   ·   {SourceTitle(id)}", 12, Teal);
+        var heading = Text($"TX {selectedTX + 1:00}   {OwnerLabel(id)}   ·   {SourceTitle(id)}", 12, Teal);
         bar.Children.Add(heading);
         var body = new StackPanel();
         body.Children.Add(bar);

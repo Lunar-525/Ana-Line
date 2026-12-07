@@ -18,8 +18,10 @@ internal sealed partial class RadioDesk
         { autoFit = choice == "Auto"; map.AutoFit = autoFit; map.InvalidateVisual(); });
         options.Children.Add(fit);
         var propagation = current.Settings["propagation"]!.AsObject();
-        options.Children.Add(Choice(["1D", "2D"], propagation["dimension"]!.GetValue<string>(),
-            choice => { propagation["dimension"] = choice; Changed(); }));
+        var dimension = Choice(["1D", "2D"], propagation["dimension"]!.GetValue<string>(),
+            choice => { propagation["dimension"] = choice; Changed(); });
+        dimension.IsEnabled = CanEditEnvironment;
+        options.Children.Add(dimension);
         options.Children.Add(Button("Weather", () => { ShowWeather(); return Task.CompletedTask; }));
         header.Children.Add(Docked(options, Dock.Right));
         header.Children.Add(Text("PROPAGATION", 10));
@@ -29,7 +31,8 @@ internal sealed partial class RadioDesk
         panel.Children.Add(Docked(note, Dock.Bottom));
         map = new PropagationMap
         {
-            Scene = current, AutoFit = autoFit, TxColor = i => ChannelBrush(StationColors[i]), JamColor = i => ChannelBrush(JamColors[i])
+            Scene = current, AutoFit = autoFit, TxColor = i => ChannelBrush(StationColors[i]), JamColor = i => ChannelBrush(JamColors[i]),
+            CanDrag = CanMoveStation
         };
         map.StationMoved += Changed;
         panel.Children.Add(map);
@@ -71,6 +74,7 @@ internal sealed partial class RadioDesk
         Field(atmosphere, weather, "clutter", "Clutter", 0, 1);
         Field(atmosphere, weather, "sunlight", "Sunlight", 0, 1);
         tabs.Items.Add(new TabItem { Header = "Weather", Content = atmosphere });
+        channel.IsEnabled = terrain.IsEnabled = atmosphere.IsEnabled = CanEditEnvironment;
         ShowPanel("Channel & Weather", tabs, 365);
     }
 

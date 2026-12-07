@@ -10,12 +10,12 @@ let radioSources = [
     "RadioAM.swift", "RadioAPRS.swift", "RadioAdvanced.swift", "RadioAmateur.swift", "RadioAntenna.swift",
     "RadioC4FM.swift", "RadioDSBSC.swift", "RadioFM.swift", "RadioFT8.swift", "RadioLoRa.swift",
     "RadioNBFM.swift", "RadioPOCSAG.swift", "RadioPSK31.swift", "RadioPropagation.swift", "RadioPulseMod.swift",
-    "RadioRTTY.swift", "RadioSSTV.swift", "RadioScene.swift", "RadioSceneDemos.swift", "RadioSceneInputs.swift", "RadioVSB.swift", "RadioWFM.swift",
+    "RadioRTTY.swift", "RadioSSTV.swift", "RadioScene.swift", "RadioSceneDemos.swift", "RadioSceneInputs.swift", "RadioMultiplayerProtocol.swift", "RadioVSB.swift", "RadioWFM.swift",
     "SSTV.swift", "SSTVChannel.swift", "SSTVMode.swift", "SSTVStream.swift", "Terrestrial.swift",
     "TVComplexResampler.swift", "TVEngine.swift", "TVLightning.swift", "TVPropagation.swift",
     "TVReceiverFrontEnd.swift", "TVSoundModulator.swift", "TVSpectrum.swift", "TVStandard.swift"
 ]
-let radioTests = ["AMTests.swift", "FMTests.swift", "RadioAdvancedTests.swift", "RadioAmateurTests.swift", "RadioSceneTests.swift"]
+let radioTests = ["AMTests.swift", "FMTests.swift", "RadioAdvancedTests.swift", "RadioAmateurTests.swift", "RadioSceneTests.swift", "RadioMultiplayerInputTests.swift"]
 
 func excludedEntries(in directory: String, keeping sources: [String]) -> [String] {
     let path = packageDirectory.appendingPathComponent(directory).path

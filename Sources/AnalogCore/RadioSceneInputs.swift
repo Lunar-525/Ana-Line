@@ -4,16 +4,19 @@ public struct RadioSceneClip: Sendable {
     public let samples: [Float]
     public let rightSamples: [Float]?
     public let startSample: Int64
-    public init(samples: [Float], rightSamples: [Float]? = nil, startSample: Int64) {
+    public let loops: Bool
+    public init(samples: [Float], rightSamples: [Float]? = nil, startSample: Int64, loops: Bool = true) {
         self.samples = samples
         self.rightSamples = rightSamples
         self.startSample = startSample
+        self.loops = loops
     }
     public var durationSeconds: Double { Double(samples.count) / 48_000 }
     public func positionSeconds(at cursorSample: Int64) -> Double {
         let period = samples.count
         guard period > 0 else { return 0 }
         let delta = Int(cursorSample - startSample)
+        if !loops { return Double(min(period, max(0, delta))) / 48_000 }
         let index = ((delta % period) + period) % period
         return Double(index) / 48_000
     }
@@ -36,6 +39,52 @@ public struct RadioSceneClip: Sendable {
         }
         return output
     }
+
+    func block(_ channel: [Float], cursor: Int64, count: Int) -> [Float] {
+        let start = Int(cursor - startSample)
+        if loops { return Self.block(channel, start: start, count: count) }
+        return (0..<count).map { index in
+            let sample = start + index
+            return channel.indices.contains(sample) ? channel[sample] : 0
+        }
+    }
+}
+
+/// Owned by the render thread. The FIFO uses whole stereo frames so an overrun
+/// never swaps channels. A discontinuity waits for a fresh jitter reserve.
+public struct RadioSceneStreamBuffer: Sendable {
+    private var data = [SIMD2<Float>](repeating: .zero, count: 14_400)
+    private var head = 0
+    private var available = 0
+    private var started = false
+
+    public init() {}
+
+    public mutating func enqueue(_ frames: [SIMD2<Float>], reset: Bool) {
+        if reset { head = 0; available = 0; started = false }
+        for frame in frames {
+            data[(head + available) % data.count] = frame
+            if available == data.count { head = (head + 1) % data.count }
+            else { available += 1 }
+        }
+    }
+
+    public mutating func pop(count: Int) -> (left: [Float], right: [Float]) {
+        if available >= 3_840 { started = true }
+        let take = started ? min(available, count) : 0
+        var left = [Float](repeating: 0, count: count)
+        var right = left
+        for index in 0..<take {
+            let scale = take < count ? min(1, Float(take - 1 - index) / 32) : 1
+            let frame = data[(head + index) % data.count]
+            left[index] = frame.x * scale
+            right[index] = frame.y * scale
+        }
+        head = (head + take) % data.count
+        available -= take
+        if take < count { started = false }
+        return (left, right)
+    }
 }
 
 /// Generates PCM and keyed signals for the local scene at the engine sample cursor.
@@ -50,7 +99,9 @@ public struct RadioSceneInputs: Sendable {
     public init() {}
 
     public mutating func block(settings: RadioSceneSettings, clips: [UUID: RadioSceneClip],
-                               cursor: Int64, count: Int) -> (left: [UUID: [Float]], right: [UUID: [Float]]) {
+                               cursor: Int64, count: Int, sourceStarts: [UUID: Int64] = [:],
+                               streamed: [UUID: (left: [Float], right: [Float])] = [:])
+                               -> (left: [UUID: [Float]], right: [UUID: [Float]]) {
         let ids = Set(settings.transmitters.map(\.id))
         self.morse = self.morse.filter { ids.contains($0.key) }
         self.rtty = self.rtty.filter { ids.contains($0.key) }
@@ -61,12 +112,15 @@ public struct RadioSceneInputs: Sendable {
         var inputs: [UUID:[Float]] = [:]
         var rightInputs: [UUID:[Float]] = [:]
         for tx in settings.transmitters {
-            if tx.mode == .cw {
+            if let stream = streamed[tx.id] {
+                inputs[tx.id] = stream.left
+                if tx.mode == .wfm { rightInputs[tx.id] = stream.right }
+            } else if tx.mode == .cw {
                 if self.morse[tx.id]?.text != tx.morseText || self.morse[tx.id]?.speed != tx.wordsPerMinute {
                     self.morse[tx.id] = (tx.morseText,tx.wordsPerMinute,cursor,(try? CWMorse.encode(tx.morseText,wordsPerMinute: tx.wordsPerMinute)) ?? [])
                 }
                 let key = self.morse[tx.id]!
-                inputs[tx.id] = RadioSceneClip.block(key.samples,start: Int(cursor-key.start),count: count)
+                inputs[tx.id] = RadioSceneClip.block(key.samples,start: Int(cursor-(sourceStarts[tx.id] ?? key.start)),count: count)
             } else if tx.mode == .rtty {
                 let baud = tx.parameters.rtty.baudRate
                 let stop = tx.parameters.rtty.stopBits
@@ -75,7 +129,7 @@ public struct RadioSceneInputs: Sendable {
                     self.rtty[tx.id] = (tx.rttyText, baud, stop, cursor, encoded)
                 }
                 let key = self.rtty[tx.id]!
-                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
             } else if tx.mode == .aprs {
                 let s = tx.parameters.aprs
                 if self.aprs[tx.id]?.settings != s {
@@ -83,7 +137,7 @@ public struct RadioSceneInputs: Sendable {
                     self.aprs[tx.id] = (s, cursor, pcm)
                 }
                 let key = self.aprs[tx.id]!
-                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
             } else if tx.mode == .pocsag {
                 let s = tx.parameters.pocsag
                 if self.pocsag[tx.id]?.settings != s {
@@ -91,7 +145,7 @@ public struct RadioSceneInputs: Sendable {
                     self.pocsag[tx.id] = (s, cursor, nrz)
                 }
                 let key = self.pocsag[tx.id]!
-                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
             } else if tx.mode == .c4fm {
                 let s = tx.parameters.c4fm
                 if self.c4fm[tx.id]?.settings != s {
@@ -99,7 +153,7 @@ public struct RadioSceneInputs: Sendable {
                     self.c4fm[tx.id] = (s, cursor, bb)
                 }
                 let key = self.c4fm[tx.id]!
-                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
             } else if tx.mode == .sstv, clips[tx.id] == nil {
                 let mode = tx.parameters.sstv.sstvMode
                 let pattern = tx.parameters.sstv.pattern
@@ -109,13 +163,13 @@ public struct RadioSceneInputs: Sendable {
                     self.sstv[tx.id] = (mode, pattern, cursor, pcm)
                 }
                 let key = self.sstv[tx.id]!
-                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - key.start), count: count)
+                inputs[tx.id] = RadioSceneClip.block(key.samples, start: Int(cursor - (sourceStarts[tx.id] ?? key.start)), count: count)
             } else if tx.parameters.usesNativeAmateur(tx.mode) {
                 continue
             } else if let clip = clips[tx.id], !clip.samples.isEmpty {
-                inputs[tx.id] = RadioSceneClip.block(clip.samples,start: Int(cursor-clip.startSample),count: count)
+                inputs[tx.id] = clip.block(clip.samples, cursor: cursor, count: count)
                 if tx.mode == .wfm, let right = clip.rightSamples, !right.isEmpty {
-                    rightInputs[tx.id] = RadioSceneClip.block(right, start: Int(cursor - clip.startSample), count: count)
+                    rightInputs[tx.id] = clip.block(right, cursor: cursor, count: count)
                 }
             } else if tx.mode == .wfm {
                 // True stereo test beacon: distinct L/R harmonic tones so STEREO pilot lock & collapse to mono are immediately audible.

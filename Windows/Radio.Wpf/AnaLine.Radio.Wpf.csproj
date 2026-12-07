@@ -8,12 +8,16 @@
     <Platforms>x64</Platforms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>$(DefineConstants);RADIO_OGG</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Using Include="System.IO" />
     <Compile Include="../Radio/RadioWorker.cs" Link="Shared/RadioWorker.cs" />
     <Compile Include="../Radio/RadioAudio.cs" Link="Shared/RadioAudio.cs" />
     <Compile Include="../Radio/RadioSession.cs" Link="Shared/RadioSession.cs" />
+    <Compile Include="../Radio/Multiplayer/*.cs" Link="Shared/Multiplayer/%(Filename)%(Extension)" />
     <PackageReference Include="NAudio" Version="2.2.1" />
+    <PackageReference Include="Concentus" Version="2.2.3" />
+    <PackageReference Include="NVorbis" Version="0.10.5" />
   </ItemGroup>
 </Project>

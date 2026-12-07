@@ -78,7 +78,7 @@ internal sealed partial class RadioDesk
         }
         header.Children.Add(overview);
         var add = ActionMenu("+ JAM", JamKinds.Select(kind => (kind, (Action)(() => AddJam(kind)))));
-        add.IsEnabled = jams.Count < 8;
+        add.IsEnabled = jams.Count < 8 && CanEditEnvironment;
         header.Children.Add(add);
         mixerHeader.Content = Frame(header, new Thickness(5, 1, 5, 1));
 
@@ -108,10 +108,11 @@ internal sealed partial class RadioDesk
             var jam = jams[i]!.AsObject();
             if (rackView == "On Air" && jam["enabled"]?.GetValue<bool>() != true) continue;
             var card = BuildJammer(jam, i);
+            card.IsEnabled = CanEditEnvironment;
             jamCards[Id(jam)] = card;
             rack.Children.Add(card);
         }
-        if (jams.Count < 8)
+        if (jams.Count < 8 && CanEditEnvironment)
         {
             var addCard = ActionMenu("+ Add JAM", JamKinds.Select(kind => (kind, (Action)(() => AddJam(kind)))));
             addCard.Width = 72;
@@ -154,7 +155,7 @@ internal sealed partial class RadioDesk
         var antenna = new Button { Content = "ANT", FontSize = 8, Padding = new Thickness(2, 0, 2, 0) };
         antenna.Click += (_, _) => EditAntenna(tx, $"CH {index + 1:00}");
         header.Children.Add(Docked(antenna, Dock.Right));
-        header.Children.Add(Text($"CH{index + 1:00}", 10, color));
+        header.Children.Add(Text(room == null ? $"CH{index + 1:00}" : OwnerLabel(id), 10, color));
         stack.Children.Add(header);
         var mode = Mode(tx);
         mode.Margin = new Thickness(0, 0, 0, 3);
@@ -197,6 +198,11 @@ internal sealed partial class RadioDesk
         stack.Children.Add(source);
         var card = Frame(stack, new Thickness(4));
         card.Width = 102;
+        bool editable = CanEditTx(id);
+        foreach (var control in new Control[] { power, solo, antenna, mode, frequency, drive, source }) control.IsEnabled = editable;
+        fine.IsEnabled = editable;
+        if (room != null) solo.IsEnabled = false;
+        if (!editable) card.ToolTip = OwnerLabel(id) + " · Remote transmitter";
         card.Height = 254;
         card.Margin = new Thickness(0, 0, 4, 0);
         return card;
@@ -265,10 +271,10 @@ internal sealed partial class RadioDesk
         var jams = Interferers(session);
         for (int i = 0; i < 16; i++)
         {
-            var tx = session.Transmitters[i]!;
+            var tx = i < session.Transmitters.Count ? session.Transmitters[i] : null;
             Brush on = ChannelBrush(StationColors[i]);
-            Brush effective = soloed.Contains(Id(tx)) ? Amber : OnAir(tx, soloed) ? on : Panel;
-            if (leds[i] != null) leds[i]!.Background = effective;
+            Brush effective = tx == null ? Panel : soloed.Contains(Id(tx)) ? Amber : OnAir(tx, soloed) ? on : Panel;
+            if (leds[i] is { } led) { led.Background = effective; led.IsEnabled = tx != null; }
             if (txStripes[i] != null) txStripes[i]!.Background = effective;
         }
         for (int i = 0; i < 8; i++)

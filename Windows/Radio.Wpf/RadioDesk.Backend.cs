@@ -107,6 +107,7 @@ internal sealed partial class RadioDesk
         {
             if (!slider.IsEnabled) return;
             var packet = await worker!.SendAsync(new { operation = "seekSource", sourceID = id, positionSeconds = slider.Value });
+            if (room != null) networkSeeks[id] = slider.Value;
             clipSeekPending = false;
             ApplyTelemetry(packet.Reply);
             if (audio?.IsPlaying != true) await PreviewAsync();
@@ -208,6 +209,7 @@ internal sealed partial class RadioDesk
 
     private async Task LoadDemoAsync(int index)
     {
+        if (room != null) { message = "Disconnect to load a local demo."; return; }
         if (session == null) return;
         var response = (await worker!.SendAsync(new { operation = "demo", demo = index })).Reply;
         var settings = response.Settings ?? throw new InvalidDataException("The demo returned no scene.");
@@ -258,6 +260,7 @@ internal sealed partial class RadioDesk
 
     private async Task StepHistoryAsync(bool forward)
     {
+        if (room != null) { message = "Local scene history is available after disconnecting."; return; }
         if (session == null) return;
         var from = forward ? redo : undo;
         var to = forward ? undo : redo;

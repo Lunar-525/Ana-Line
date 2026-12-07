@@ -137,8 +137,9 @@ internal sealed class MediaCache : IDisposable
 
     private static void DecodeAudio(string path, string output)
     {
-        using var reader = new AudioFileReader(path);
-        ISampleProvider audio = reader;
+        var reader = OpenAudio(path);
+        using var input = reader.Owner;
+        ISampleProvider audio = reader.Samples;
         if (audio.WaveFormat.Channels == 1) audio = new MonoToStereoSampleProvider(audio);
         if (audio.WaveFormat.Channels > 2)
         {
@@ -164,6 +165,28 @@ internal sealed class MediaCache : IDisposable
         if (total == limit && audio.Read(samples, 0, 2) != 0)
             throw new InvalidDataException("The prototype supports audio clips up to five minutes.");
     }
+
+    private static (ISampleProvider Samples, IDisposable Owner) OpenAudio(string path)
+    {
+#if RADIO_OGG
+        if (Path.GetExtension(path).Equals(".ogg", StringComparison.OrdinalIgnoreCase))
+        {
+            var reader = new NVorbis.VorbisReader(path);
+            return (new VorbisSamples(reader), reader);
+        }
+#endif
+        var audio = new AudioFileReader(path);
+        return (audio, audio);
+    }
+
+#if RADIO_OGG
+    private sealed class VorbisSamples(NVorbis.VorbisReader reader) : ISampleProvider
+    {
+        public WaveFormat WaveFormat { get; } = WaveFormat.CreateIeeeFloatWaveFormat(reader.SampleRate, reader.Channels);
+        public int Read(float[] buffer, int offset, int count) =>
+            reader.ReadSamples(buffer, offset, count - count % reader.Channels);
+    }
+#endif
 
     private static async Task DecodeImageAsync(string path, string output)
     {

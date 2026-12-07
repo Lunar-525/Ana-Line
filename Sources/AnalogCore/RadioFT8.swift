@@ -247,7 +247,7 @@ public struct FT8Transmitter: Sendable {
     private var freqSmooth = 0.0
     private var cursor: Int64 = 0
 
-    public init(settings: FT8Settings = FT8Settings()) throws {
+    public init(settings: FT8Settings = FT8Settings(), elapsedAudioSamples: Int64 = 0) throws {
         try settings.validate()
         guard settings.speedMode != .wsjt else { throw FMError.invalidSettings }
         self.settings = settings
@@ -256,6 +256,8 @@ public struct FT8Transmitter: Sendable {
         self.frameSamples = self.tones.count * self.samplesPerSymbol
         let minLoop = self.frameSamples + self.samplesPerSymbol * 6
         self.loopSamples = max(minLoop, Int((settings.repeatIntervalSeconds * settings.iqSampleRate).rounded()))
+        let offset = Int((elapsedAudioSamples % Int64(loopSamples)) * Int64(settings.oversampling) % Int64(loopSamples))
+        self.loopCursor = (offset + loopSamples) % loopSamples
     }
 
     public mutating func transmit(_ pcm: [Float]) throws -> FMIQ {

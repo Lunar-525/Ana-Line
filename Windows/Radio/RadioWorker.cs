@@ -17,7 +17,8 @@ internal sealed record Reply(string? Error, JsonObject? Settings, string[]? Mode
     JsonObject? NewReceiver, JsonObject? NewInterferer, JsonObject[]? Antennas,
     string[]? Messages, SstvPreview[]? Images, ClipPosition[]? ClipPositions, ReceiverTelemetry[]? Telemetry);
 internal sealed record Packet(Reply Reply, byte[] Pcm, float[] Spectrum);
-internal sealed record PreparedSource(string Id, string Path, string Kind);
+internal sealed record PreparedSource(string Id, string Path, string Kind,
+    long? StartSample = null, double? SeekOffsetSeconds = null, bool? Loop = null);
 
 internal sealed class RadioWorker : IDisposable
 {

@@ -195,10 +195,20 @@ public struct PSK31Transmitter: Sendable {
     private var nextSign: Double = 1.0
     private var cursor: Int64 = 0
 
-    public init(settings: PSK31Settings = PSK31Settings()) throws {
+    public init(settings: PSK31Settings = PSK31Settings(), elapsedAudioSamples: Int64 = 0) throws {
         try settings.validate()
         self.settings = settings
         self.bits = PSK31Varicode.encodeBits(settings.text)
+        let samplesPerBit = max(1, Int((settings.iqSampleRate / settings.baudRate.rawValue).rounded()))
+        let period = samplesPerBit * bits.count
+        let offset = Int((elapsedAudioSamples % Int64(period)) * Int64(settings.oversampling) % Int64(period))
+        let position = (offset + period) % period
+        bitCursor = position / samplesPerBit
+        sampleInBit = position % samplesPerBit
+        if sampleInBit > 0 {
+            nextSign = bits[bitCursor] == 0 ? -1 : 1
+            bitCursor = (bitCursor + 1) % bits.count
+        }
     }
 
     public mutating func transmit(_ pcm: [Float]) throws -> FMIQ {
