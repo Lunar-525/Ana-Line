@@ -12,10 +12,16 @@ struct RadioView: View {
 
     var body: some View {
         GeometryReader { viewport in
-            let extra = max(0, viewport.size.height - 748)
-            ScrollView {
+            let minSceneHeight: CGFloat = model.settings.receivers.count == 3 ? 880 : 716
+            let extra = max(0, viewport.size.height - 740)
+            if viewport.size.height >= minSceneHeight {
                 RadioSceneView(model: model, bottomHeight: 368 + extra)
-                    .padding(.bottom, 6)
+                    .frame(width: viewport.size.width, height: viewport.size.height, alignment: .top)
+            } else {
+                ScrollView {
+                    RadioSceneView(model: model, bottomHeight: 368 + extra)
+                        .padding(.bottom, 6)
+                }
             }
         }
         .onAppear {

@@ -1338,4 +1338,152 @@ final class RadioSceneUITests: XCTestCase {
         XCTAssertEqual(decoded.dutyCycle, 0.25, accuracy: 1e-6)
         XCTAssertEqual(decoded.customName, "")
     }
+
+    @MainActor func testSpecialTerrestrialTVTransmitterAndReceiverIntegration() async throws {
+        // 1. Add TV broadcast pair, verify slot limits (max 2 TX / max 2 RX), undo/redo, and session persistence.
+        let model = RadioSceneModel()
+        model.configure { s in
+            for i in s.transmitters.indices { s.transmitters[i].enabled = false }
+            s.noiseDB = -95
+        }
+        let pair = model.addTVPair(system: .palDK)
+        let tvTX = try XCTUnwrap(pair.tx)
+        let tvRX = try XCTUnwrap(pair.rx)
+        XCTAssertEqual(model.settings.tvTransmitters.count, 1)
+        XCTAssertEqual(model.settings.tvReceivers.count, 1)
+        XCTAssertNotNil(model.addTVTX(system: .ntscM))
+        XCTAssertNil(model.addTVTX(system: .palDK), "TV TX must cap at 2 slots")
+        XCTAssertNotNil(model.addTVRX(system: .ntscM))
+        XCTAssertNil(model.addTVRX(system: .palDK), "TV RX must cap at 2 slots")
+        model.undo(); model.undo()
+        XCTAssertEqual(model.settings.tvTransmitters.count, 1)
+        XCTAssertEqual(model.settings.tvReceivers.count, 1)
+
+        // 2. Link evaluator: clean link -> high C/N; adding in-channel jammer degrades C/N; off-channel -> no carrier.
+        let cleanLink = RadioTVLinkEvaluator.evaluate(rx: tvRX, in: model.settings)
+        XCTAssertEqual(cleanLink.matchedTXID, tvTX.id)
+        XCTAssertGreaterThan(cleanLink.carrierToNoiseDB, 30)
+
+        var jammed = model.settings
+        var jam = RadioSceneInterferer()
+        jam.applyKindDefaults(.bandNoise, preservePower: false)
+        jam.carrierHz = tvTX.carrierHz + 1_000_000
+        jam.powerDB = 6
+        jam.positionKm = 0.5
+        jam.positionYKm = 0.0
+        jammed.interferers = [jam]
+        let jammedLink = RadioTVLinkEvaluator.evaluate(rx: tvRX, in: jammed)
+        XCTAssertLessThan(jammedLink.carrierToNoiseDB, cleanLink.carrierToNoiseDB - 15,
+                          "In-channel interferer must degrade TV C/N")
+
+        var offChRX = tvRX
+        offChRX.tuningHz = 620_000_000
+        let snowLink = RadioTVLinkEvaluator.evaluate(rx: offChRX, in: model.settings)
+        XCTAssertNil(snowLink.matchedTXID)
+        XCTAssertEqual(snowLink.carrierToNoiseDB, 0, accuracy: 0.01)
+
+        // 3. Full TVUnifiedChannelEngine decode using link settings produces valid 720x576 raster + locked sync + audio.
+        var tvEngine = TVUnifiedChannelEngine(system: .palDK, seed: cleanLink.settings.seed)
+        var lastRec: TerrestrialReception?
+        for frameIdx in Int64(0)..<3 {
+            let src = RadioTVFrameUtility.animatedTestCard(standard: .pal, frameIndex: frameIdx)
+            let comp = try TVEngine.encode(src, frameIndex: frameIdx, execution: .accelerated, damage: cleanLink.settings.transmitter.encoder)
+            let pcm = RadioTVFrameUtility.testTonePCM(frameIndex: frameIdx, standard: .pal, toneHz: tvTX.toneHz)
+            lastRec = try tvEngine.process(comp, settings: cleanLink.settings, audio: pcm)
+        }
+        let rec = try XCTUnwrap(lastRec)
+        XCTAssertEqual(rec.frame.standard, .pal)
+        let cg = try XCTUnwrap(RadioTVFrameUtility.makeCGImage(from: rec.frame))
+        XCTAssertEqual(cg.width, 720)
+        XCTAssertEqual(cg.height, 576)
+        XCTAssertGreaterThan(rec.recoveredLines, 450)
+        XCTAssertFalse(rec.audio.isEmpty)
+
+        // 3b. Real waveform-level co-channel injection: a CW interferer at f_V + 1.5 MHz
+        //     produces measurable beat ripple on a flat color bar in the decoded TVFrame.
+        var cwJamScene = model.settings
+        var cwJam = RadioSceneInterferer()
+        cwJam.applyKindDefaults(.cwTone, preservePower: false)
+        cwJam.carrierHz = tvTX.carrierHz + 1_500_000
+        cwJam.powerDB = 0
+        cwJam.positionKm = 1.0
+        cwJam.positionYKm = 0.0
+        cwJamScene.interferers = [cwJam]
+        let waveformLink = RadioTVLinkEvaluator.evaluate(rx: tvRX, in: cwJamScene, includeCoChannelAsAWGN: false)
+        let injector = RadioTVCoChannelInjector()
+        var injectedCount = 0
+        var jammedEngine = TVUnifiedChannelEngine(system: .palDK, seed: waveformLink.settings.seed)
+        var beatRec: TerrestrialReception?
+        for frameIdx in Int64(0)..<3 {
+            let src = RadioTVFrameUtility.animatedTestCard(standard: .pal, frameIndex: frameIdx)
+            let comp = try TVEngine.encode(src, frameIndex: frameIdx, execution: .accelerated, damage: waveformLink.settings.transmitter.encoder)
+            let pcm = RadioTVFrameUtility.testTonePCM(frameIndex: frameIdx, standard: .pal, toneHz: tvTX.toneHz)
+            beatRec = try jammedEngine.process(comp, settings: waveformLink.settings, audio: pcm) { ch in
+                injectedCount = injector.inject(
+                    into: &ch,
+                    rx: tvRX,
+                    matchedTXID: tvTX.id,
+                    visionCarrierHz: tvTX.carrierHz,
+                    scene: cwJamScene
+                )
+            }
+        }
+        XCTAssertEqual(injectedCount, 1)
+        let beatFrame = try XCTUnwrap(beatRec?.frame)
+        func barLumaStdDev(_ f: TVFrame) -> Float {
+            // Sample the flat white bar (x = 15..75, row = 180)
+            let rowStart = 180 * f.standard.width
+            let lumas = (15..<75).map { x -> Float in
+                let px = f.rgb[rowStart + x]
+                return 0.299 * px.x + 0.587 * px.y + 0.114 * px.z
+            }
+            let mean = lumas.reduce(0, +) / Float(lumas.count)
+            let variance = lumas.map { ($0 - mean) * ($0 - mean) }.reduce(0, +) / Float(lumas.count)
+            return sqrt(variance)
+        }
+        let cleanRipple = barLumaStdDev(rec.frame)
+        let beatRipple = barLumaStdDev(beatFrame)
+        XCTAssertGreaterThan(beatRipple, cleanRipple * 2.5 + 0.03,
+                             "CW interferer injected into TVChannelIQ must create real beat stripes in decoded luma")
+
+        // 4. Narrowband RX tuned to TV Vision Carrier & FM Sound Carrier both measure real RF energy in RadioSceneProcessor.
+        var rfSettings = model.settings
+        rfSettings.receivers[0].mode = .am
+        rfSettings.receivers[0].tuningHz = tvTX.carrierHz
+        rfSettings.receivers[1].mode = .wfm
+        rfSettings.receivers[1].tuningHz = tvTX.soundCarrierHz
+        let proc = RadioSceneProcessor(startSample: 0)
+        var visionPeak: Float = -140
+        var soundPeak: Float = -140
+        for _ in 0..<4 {
+            let f = try await proc.process(settings: rfSettings, clips: [:]).frame
+            if let v = f.receptions[rfSettings.receivers[0].id]?.environment?.powerDB.max() { visionPeak = max(visionPeak, v) }
+            if let s = f.receptions[rfSettings.receivers[1].id]?.environment?.powerDB.max() { soundPeak = max(soundPeak, s) }
+        }
+        XCTAssertGreaterThan(visionPeak, -50, "Narrowband RX must detect TV vision carrier")
+        XCTAssertGreaterThan(soundPeak, -65, "Narrowband WFM RX must detect TV +6.5 MHz FM sound carrier")
+
+        // 5. Wideband panorama synthesis renders both Vision (495.25 MHz) & Sound (501.75 MHz) peaks.
+        let wb = RadioLocalWidebandSynthesizer.synthesize(
+            settings: model.settings,
+            soloedTX: [],
+            observer: .init(xKm: 0, yKm: 0, heightM: 15, gainDB: 0, antenna: .init()),
+            centerHz: 498_500_000,
+            spanHz: 20_000_000,
+            time: 0.1
+        )
+        let peaks = RadioSpectrumPeakFinder.peaks(in: wb, thresholdAboveFloorDB: 8.0)
+        XCTAssertTrue(peaks.contains { abs($0.frequencyHz - tvTX.carrierHz) < 500_000 }, "Wideband must show TV vision carrier")
+        XCTAssertTrue(peaks.contains { abs($0.frequencyHz - tvTX.soundCarrierHz) < 500_000 }, "Wideband must show TV FM sound carrier")
+
+        // 6. Session persistence round-trip preserves tvTransmitters & tvReceivers.
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("analine-tv-scene-\(UUID().uuidString).analine")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try model.writeSession(to: url)
+        let restored = RadioSceneModel()
+        let doc = try RadioSessionDocument.read(from: url)
+        try restored.restoreSession(doc, from: url)
+        XCTAssertEqual(restored.settings.tvTransmitters, model.settings.tvTransmitters)
+        XCTAssertEqual(restored.settings.tvReceivers, model.settings.tvReceivers)
+    }
 }

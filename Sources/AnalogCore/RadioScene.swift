@@ -624,10 +624,15 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
     public static let receiverSlots = 4
     /// Up to 8 independent RF interferers / jammers on top of the 16 transmitters.
     public static let interfererSlots = 8
+    /// Up to 2 dedicated wideband terrestrial analog TV transmitters & receivers.
+    public static let tvTransmitterSlots = 2
+    public static let tvReceiverSlots = 2
 
     public var transmitters: [RadioSceneTX] = []
     public var receivers: [RadioSceneRX] = []
     public var interferers: [RadioSceneInterferer] = []
+    public var tvTransmitters: [RadioSceneTVTX] = []
+    public var tvReceivers: [RadioSceneTVRX] = []
     public var panoramaProbe = RadioScenePanoramaProbe()
     /// External AWGN floor in dB (relative to unit carrier at 100 MHz reference).
     public var noiseDB: Float = -80
@@ -646,6 +651,8 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
         transmitters = try c.decodeIfPresent([RadioSceneTX].self, forKey: .transmitters) ?? []
         receivers = try c.decodeIfPresent([RadioSceneRX].self, forKey: .receivers) ?? []
         interferers = try c.decodeIfPresent([RadioSceneInterferer].self, forKey: .interferers) ?? []
+        tvTransmitters = try c.decodeIfPresent([RadioSceneTVTX].self, forKey: .tvTransmitters) ?? []
+        tvReceivers = try c.decodeIfPresent([RadioSceneTVRX].self, forKey: .tvReceivers) ?? []
         panoramaProbe = try c.decodeIfPresent(RadioScenePanoramaProbe.self, forKey: .panoramaProbe) ?? .init()
         noiseDB = try c.decodeIfPresent(Float.self, forKey: .noiseDB) ?? -80
         echoGain = try c.decodeIfPresent(Float.self, forKey: .echoGain) ?? 0
@@ -657,11 +664,15 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
     public func validate() throws {
         try propagation.validate()
         guard transmitters.count <= Self.transmitterSlots,
-              receivers.count <= Self.receiverSlots,
+              receivers.count <= Self.receiverSlots + Self.tvReceiverSlots,
               interferers.count <= Self.interfererSlots,
+              tvTransmitters.count <= Self.tvTransmitterSlots,
+              tvReceivers.count <= Self.tvReceiverSlots,
               Set(transmitters.map(\.id)).count == transmitters.count,
               Set(receivers.map(\.id)).count == receivers.count,
               Set(interferers.map(\.id)).count == interferers.count,
+              Set(tvTransmitters.map(\.id)).count == tvTransmitters.count,
+              Set(tvReceivers.map(\.id)).count == tvReceivers.count,
               noiseDB.isFinite, (-120...(-20)).contains(noiseDB),
               echoGain.isFinite, (0...0.8).contains(echoGain),
               echoDelayMicroseconds.isFinite, (0...1000).contains(echoDelayMicroseconds),
@@ -722,6 +733,8 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
                 throw FMError.invalidSettings
             }
         }
+        for tv in tvTransmitters { try tv.validate() }
+        for tvRX in tvReceivers { try tvRX.validate() }
     }
 
     /// Default 16-channel mixer scene: all 16 slots present, first 4 powered on
@@ -968,6 +981,28 @@ private struct SceneRFSource: Sendable {
         heightM = jam.heightM
         antennaConfiguration = jam.antennaConfiguration
     }
+
+    init(tvVision tv: RadioSceneTVTX) {
+        id = tv.id
+        carrierHz = tv.carrierHz
+        bandwidthHz = 600_000
+        positionKm = tv.positionKm
+        positionYKm = tv.positionYKm
+        heightM = tv.heightM
+        antennaConfiguration = tv.antenna == .init() ? nil : tv.antenna
+    }
+
+    init(tvSound tv: RadioSceneTVTX) {
+        var bytes = tv.id.uuid
+        bytes.15 ^= 0x53 // Derive a distinct deterministic ID for the sound carrier path
+        id = UUID(uuid: bytes)
+        carrierHz = tv.soundCarrierHz
+        bandwidthHz = 180_000
+        positionKm = tv.positionKm
+        positionYKm = tv.positionYKm
+        heightM = tv.heightM
+        antennaConfiguration = tv.antenna == .init() ? nil : tv.antenna
+    }
 }
 
 private struct SceneRFTarget: Sendable {
@@ -995,7 +1030,7 @@ private struct SceneRFTarget: Sendable {
 }
 
 /// Zero-IF 768 kHz complex baseband generator for one RF interferer / jammer.
-private struct SceneInterfererState: Sendable {
+struct SceneInterfererState: Sendable {
     var rfCursor: Int64 = 0
     var amplitude = 0.0
     var phase = 0.0
@@ -2048,7 +2083,7 @@ private struct SceneProbeState: Sendable {
 /// Zero-IF baseband output of one transmitter on the 768 kHz RF grid.
 /// Decoupling modulation from carrier frequency shifting allows the same
 /// baseband signal to be projected into multiple independent RX windows.
-private struct SceneTXBaseband: Sendable {
+struct SceneTXBaseband: Sendable {
     let i: [Float]
     let q: [Float]
     let active: Bool
@@ -2966,6 +3001,7 @@ private final class SceneRXWork: @unchecked Sendable {
 public struct RadioSceneEngine: Sendable {
     private var transmitters: [UUID: SceneTXState] = [:]
     private var interfererStates: [UUID: SceneInterfererState] = [:]
+    private var tvSoundPhases: [UUID: Double] = [:]
     private var receivers: [UUID: SceneRXState] = [:]
     private var probeState: SceneProbeState?
     private let analyzer = TVSpectrumAnalyzer(log2Size: 11)
@@ -3116,6 +3152,117 @@ public struct RadioSceneEngine: Sendable {
                 let baseband = jamState.process(jam, count: rfCount, neededByAnyWindow: visible)
                 nextInterfererStates[jam.id] = jamState
                 rfSources.append((SceneRFSource(jam), baseband))
+            }
+        }
+
+        // 1c. Inject narrowband RF footprints (Vision sync-carrier + FM Sound carrier) for
+        // any enabled terrestrial TV transmitters overlapping an RX or probe 768 kHz window.
+        if !settings.tvTransmitters.isEmpty {
+            let rate = RadioSceneSettings.sampleRate
+            let invRate = 1.0 / rate
+            let twoPi = 2.0 * Double.pi
+            for tv in settings.tvTransmitters where tv.enabled {
+                let amp = Float(pow(10.0, Double(tv.powerDB) / 20.0))
+                let visionVisible = settings.receivers.contains {
+                    Self.isVisible(carrierHz: tv.carrierHz, bandwidthHz: 600_000, toCenterHz: $0.tuningHz)
+                } || (probeEnabled && Self.isVisible(carrierHz: tv.carrierHz, bandwidthHz: 600_000, toCenterHz: probeCenter))
+                if visionVisible {
+                    var vi = [Float](repeating: 0, count: rfCount)
+                    let vq = [Float](repeating: 0, count: rfCount)
+                    let lineHz = 1.0 / tv.system.video.lineDuration
+                    let fieldHz = tv.system.video.frameRate * 2.0
+                    let t0 = Double(rfStart) * invRate
+                    let wLine = twoPi * lineHz * invRate
+                    let wField = twoPi * fieldHz * invRate
+                    var lx = cos(twoPi * (lineHz * t0).truncatingRemainder(dividingBy: 1.0))
+                    var ly = sin(twoPi * (lineHz * t0).truncatingRemainder(dividingBy: 1.0))
+                    let cl = cos(wLine), sl = sin(wLine)
+                    var fx = cos(twoPi * (fieldHz * t0).truncatingRemainder(dividingBy: 1.0))
+                    var fy = sin(twoPi * (fieldHz * t0).truncatingRemainder(dividingBy: 1.0))
+                    let cf = cos(wField), sf = sin(wField)
+                    vi.withUnsafeMutableBufferPointer { ip in
+                        let ri = ip.baseAddress!
+                        for n in 0..<rfCount {
+                            // Negative-modulated TV vision carrier: strong sync tips at line & field rates.
+                            let hSync: Double = lx > 0.86 ? 0.35 : 0.0
+                            let vSync: Double = fx > 0.94 ? 0.25 : 0.0
+                            let luma = 0.58 + 0.14 * lx + hSync + vSync
+                            ri[n] = Float(min(1.0, luma)) * amp
+                            let nlx = lx * cl - ly * sl; ly = lx * sl + ly * cl; lx = nlx
+                            let nfx = fx * cf - fy * sf; fy = fx * sf + fy * cf; fx = nfx
+                            if n & 1023 == 0 {
+                                let nl = hypot(lx, ly); lx /= nl; ly /= nl
+                                let nf = hypot(fx, fy); fx /= nf; fy /= nf
+                            }
+                        }
+                    }
+                    rfSources.append((SceneRFSource(tvVision: tv), SceneTXBaseband(i: vi, q: vq, active: true)))
+                }
+
+                let soundVisible = settings.receivers.contains {
+                    Self.isVisible(carrierHz: tv.soundCarrierHz, bandwidthHz: 180_000, toCenterHz: $0.tuningHz)
+                } || (probeEnabled && Self.isVisible(carrierHz: tv.soundCarrierHz, bandwidthHz: 180_000, toCenterHz: probeCenter))
+                if soundVisible {
+                    // Broadcast FM sound carrier at -10 dB relative to vision carrier peak.
+                    let soundAmp = amp * 0.316
+                    var si = [Float](repeating: 0, count: rfCount)
+                    var sq = [Float](repeating: 0, count: rfCount)
+                    let devHz = tv.system.soundDeviationHz
+                    if let pcm = inputs[tv.id], pcm.count == count {
+                        // Real video audio track (48 kHz -> 768 kHz linear interp -> continuous FM phase integration).
+                        let dphScale = twoPi * devHz * invRate
+                        var ph = tvSoundPhases[tv.id] ?? 0.0
+                        si.withUnsafeMutableBufferPointer { ip in
+                            sq.withUnsafeMutableBufferPointer { qp in
+                                pcm.withUnsafeBufferPointer { pp in
+                                    let ri = ip.baseAddress!, rq = qp.baseAddress!, rp = pp.baseAddress!
+                                    let last = count - 1
+                                    for aIdx in 0..<count {
+                                        let s0 = Double(rp[aIdx])
+                                        let s1 = Double(rp[aIdx < last ? aIdx + 1 : last])
+                                        let ds = (s1 - s0) * (1.0 / 16.0)
+                                        let base = aIdx * 16
+                                        var sVal = s0
+                                        for k in 0..<16 {
+                                            let clamped = max(-1.2, min(1.2, sVal))
+                                            ph += dphScale * clamped
+                                            ri[base + k] = Float(cos(ph)) * soundAmp
+                                            rq[base + k] = Float(sin(ph)) * soundAmp
+                                            sVal += ds
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        tvSoundPhases[tv.id] = atan2(sin(ph), cos(ph))
+                    } else {
+                        let toneHz = max(100.0, tv.toneHz)
+                        let beta = devHz / toneHz
+                        let wTone = twoPi * toneHz * invRate
+                        let t0 = Double(rfStart) * invRate
+                        let p0 = twoPi * (toneHz * t0).truncatingRemainder(dividingBy: 1.0)
+                        var tx = cos(p0), ty = sin(p0)
+                        let ct = cos(wTone), st = sin(wTone)
+                        si.withUnsafeMutableBufferPointer { ip in
+                            sq.withUnsafeMutableBufferPointer { qp in
+                                let ri = ip.baseAddress!, rq = qp.baseAddress!
+                                for n in 0..<rfCount {
+                                    // Instantaneous FM phase = beta * sin(2*pi*toneHz*t) = beta * ty
+                                    let ph = beta * ty
+                                    ri[n] = Float(cos(ph)) * soundAmp
+                                    rq[n] = Float(sin(ph)) * soundAmp
+                                    let ntx = tx * ct - ty * st
+                                    ty = tx * st + ty * ct
+                                    tx = ntx
+                                    if n & 1023 == 0 {
+                                        let norm = hypot(tx, ty); tx /= norm; ty /= norm
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    rfSources.append((SceneRFSource(tvSound: tv), SceneTXBaseband(i: si, q: sq, active: true)))
+                }
             }
         }
         let sourceIDs = Set(rfSources.map(\.source.id))

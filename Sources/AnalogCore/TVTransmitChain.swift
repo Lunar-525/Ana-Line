@@ -30,7 +30,7 @@ public struct TVTransmitChain: Sendable {
     /// One transmit pass. `channel` is the record the receive half consumes; the
     /// rest is the transmitter telemetry that belongs to this pass.
     public struct Output: Sendable {
-        public let channel: TVChannelIQ
+        public var channel: TVChannelIQ
         public let forwardPower: Float
         public let overmodulated: Bool
         public let saturated: Bool

@@ -2494,6 +2494,13 @@ private struct RadioLocalWidebandWaterfall: View {
             let d = abs(jX - x)
             if d <= 9, best == nil || d < best!.2 { best = (jam.id, jam.carrierHz, d) }
         }
+        for tv in model.settings.tvTransmitters where tv.enabled {
+            for freq in [tv.carrierHz, tv.soundCarrierHz] where freq >= lowerAbs && freq <= upperAbs {
+                let tvX = CGFloat((freq - lowerAbs) / span) * width
+                let d = abs(tvX - x)
+                if d <= 9, best == nil || d < best!.2 { best = (tv.id, freq, d) }
+            }
+        }
         return best.map { ($0.0, $0.1) }
     }
 }

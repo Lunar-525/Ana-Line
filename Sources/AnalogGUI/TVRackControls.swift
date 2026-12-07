@@ -87,7 +87,12 @@ struct TVNativeKnob: NSViewRepresentable {
         }
         override func scrollWheel(with event: NSEvent) {
             guard isEnabled else { super.scrollWheel(with: event); return }
-            guard event.momentumPhase.isEmpty else { return }
+            // Never swallow momentum tails or horizontal swipes: forward straight to enclosing ScrollViews.
+            if !event.momentumPhase.isEmpty ||
+                (abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) && !event.modifierFlags.contains(.shift)) {
+                super.scrollWheel(with: event)
+                return
+            }
             if event.phase.contains(.began) { wheelRemainder = 0 }
             // macOS may translate Shift + a physical vertical wheel into X.
             let axis = event.scrollingDeltaY != 0 ? event.scrollingDeltaY :
@@ -149,7 +154,10 @@ struct TVNativeKnob: NSViewRepresentable {
     }
     func makeCoordinator() -> Coordinator { Coordinator($value) }
     func makeNSView(context: Context) -> Dial {
-        let d = Dial(); d.target = context.coordinator; d.action = #selector(Coordinator.change(_:))
+        let d = Dial()
+        d.wantsLayer = true
+        d.layerContentsRedrawPolicy = .onSetNeedsDisplay
+        d.target = context.coordinator; d.action = #selector(Coordinator.change(_:))
         d.setAccessibilityRole(.slider)
         return d
     }

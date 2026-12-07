@@ -147,15 +147,28 @@ enum RadioSceneMarkerOverlay {
 
     static func draw(_ context: inout GraphicsContext, geometry: Geometry,
                      transmitters: [RadioSceneTX], interferers: [RadioSceneInterferer] = [],
+                     tvTransmitters: [RadioSceneTVTX] = [], tvReceivers: [RadioSceneTVRX] = [],
                      receivers: [RadioSceneRX], owner: UUID?,
                      shadeOwnerBand: Bool = false, soloedTX: Set<UUID> = [], hoveredID: UUID? = nil) {
         guard geometry.span > 0, geometry.size.width > 0 else { return }
+        let tvGold = Color(red: 0.96, green: 0.72, blue: 0.24)
         if shadeOwnerBand, let owner, let rx = receivers.first(where: { $0.id == owner }) {
             let band = band(rx)
             let left = max(0, geometry.x(band.lowerBound)), right = min(geometry.size.width, geometry.x(band.upperBound))
             if right > left {
                 context.fill(Path(CGRect(x: left, y: 0, width: right - left, height: geometry.size.height)),
                              with: .color(TVInstrumentPalette.ink.opacity(0.06)))
+            }
+        }
+        // Terrestrial TV channel shading (6 / 8 MHz VSB vision + sound passband).
+        for tv in tvTransmitters where tv.enabled {
+            let left = max(0, geometry.x(tv.channelLowerHz))
+            let right = min(geometry.size.width, geometry.x(tv.channelUpperHz))
+            if right > left, right > 0, left < geometry.size.width {
+                let hovered = tv.id == hoveredID
+                context.fill(Path(CGRect(x: left, y: geometry.traceHeight, width: right - left,
+                                         height: max(0, geometry.size.height - geometry.traceHeight))),
+                             with: .color(tvGold.opacity(hovered ? 0.16 : 0.08)))
             }
         }
         // Interferer occupied bandwidth shading (behind lines & flags).
@@ -258,6 +271,57 @@ enum RadioSceneMarkerOverlay {
             labels.append((position, "J\(index + 1)", col.opacity(onAir || hovered ? 1 : 0.42), hovered))
         }
 
+        // Terrestrial TV Broadcast Transmitters (TVT1–TVT2): vision carrier + sound carrier markers.
+        for (index, tv) in tvTransmitters.enumerated() {
+            let hovered = tv.id == hoveredID
+            let onAir = tv.enabled
+            if geometry.isVisible(tv.carrierHz, margin: 8) {
+                let pos = geometry.x(tv.carrierHz)
+                var line = Path()
+                line.move(to: CGPoint(x: pos, y: geometry.traceHeight))
+                line.addLine(to: CGPoint(x: pos, y: geometry.size.height))
+                context.stroke(line, with: .color(tvGold.opacity(hovered ? 0.98 : (onAir ? 0.72 : 0.22))),
+                               style: StrokeStyle(lineWidth: hovered ? 1.8 : 1.2, dash: onAir ? [] : [2, 3]))
+                labels.append((pos, "TVT\(index + 1)", tvGold.opacity(onAir || hovered ? 1 : 0.4), hovered))
+            }
+            if onAir && geometry.isVisible(tv.soundCarrierHz, margin: 8) {
+                let pos = geometry.x(tv.soundCarrierHz)
+                var line = Path()
+                line.move(to: CGPoint(x: pos, y: geometry.traceHeight))
+                line.addLine(to: CGPoint(x: pos, y: geometry.size.height))
+                context.stroke(line, with: .color(tvGold.opacity(hovered ? 0.85 : 0.45)),
+                               style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                labels.append((pos, "TV\(index + 1)·S", tvGold.opacity(0.85), hovered))
+            }
+        }
+
+        // Terrestrial TV Receivers (TVR1–TVR2): 6/8 MHz channel passband bracket + tuning line.
+        for (index, tvRX) in tvReceivers.enumerated() {
+            let hovered = tvRX.id == hoveredID
+            let col = hovered ? Color.white : tvGold.opacity(tvRX.enabled ? 0.88 : 0.35)
+            let row = 5 + CGFloat(receivers.count + index) * 8
+            let left = geometry.x(tvRX.channelLowerHz), right = geometry.x(tvRX.channelUpperHz)
+            if right > left, right > 0, left < geometry.size.width {
+                let visL = max(0, left), visR = min(geometry.size.width, right)
+                var bracket = Path()
+                bracket.move(to: CGPoint(x: visL, y: row))
+                bracket.addLine(to: CGPoint(x: visR, y: row))
+                for edge in [left, right] where edge >= 0 && edge <= geometry.size.width {
+                    bracket.move(to: CGPoint(x: edge, y: row))
+                    bracket.addLine(to: CGPoint(x: edge, y: row + 5))
+                }
+                context.stroke(bracket, with: .color(col), lineWidth: hovered ? 2.0 : 1.2)
+            }
+            if geometry.isVisible(tvRX.tuningHz, margin: 8) {
+                let pos = geometry.x(tvRX.tuningHz)
+                var line = Path()
+                line.move(to: CGPoint(x: pos, y: row + 5))
+                line.addLine(to: CGPoint(x: pos, y: geometry.size.height))
+                context.stroke(line, with: .color(col), style: StrokeStyle(lineWidth: hovered ? 1.5 : 0.9, dash: [4, 3]))
+                labels.append((pos, "TVR\(index + 1)", col, hovered))
+            }
+        }
+
         drawLabels(labels, into: &context, geometry: geometry)
     }
 
@@ -326,6 +390,8 @@ struct RadioWaterfallMarkerView: View {
                                 traceHeight: traceHeight, rightSafeInset: rightSafeInset),
                 transmitters: isLocal ? model.settings.transmitters : [],
                 interferers: isLocal ? model.settings.interferers : [],
+                tvTransmitters: isLocal ? model.settings.tvTransmitters : [],
+                tvReceivers: isLocal ? model.settings.tvReceivers : [],
                 receivers: model.settings.receivers,
                 owner: owner,
                 shadeOwnerBand: shadeOwnerBand,

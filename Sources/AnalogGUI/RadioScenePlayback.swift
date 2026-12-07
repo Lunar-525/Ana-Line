@@ -162,6 +162,12 @@ final class RadioSceneProcessor: @unchecked Sendable {
                             inputs[tx.id] = (0..<count).map { Float(0.18*sin(2 * Double.pi*tx.toneHz*Double(cursor+Int64($0))/48_000)) }
                         }
                     }
+                    // Feed imported TV video soundtracks into TV1·S / TV2·S FM sound carriers!
+                    for tv in settings.tvTransmitters where tv.enabled {
+                        if let clip = clips[tv.id] {
+                            inputs[tv.id] = RadioSceneClip.block(clip.samples, start: Int(cursor - clip.startSample), count: count)
+                        }
+                    }
                     let frame = try self.engine.process(inputs, rightInputs: rightInputs, count: count, settings: settings, externalReceiverIQ: externalReceiverIQ, measure: cursor/1024 % 2 == 0)
                     let d = start.duration(to: .now).components
                     completion(.success((frame,Double(d.seconds)+Double(d.attoseconds)/1e18)))
@@ -618,6 +624,7 @@ final class RadioSceneStateBox: @unchecked Sendable {
     private var _settings: RadioSceneSettings
     private var _monitor: RadioSceneMonitor
     private var _clips: [UUID:RadioSceneClip]
+    private var _tvAudioRXID: UUID?
     private var _recorder: RadioSceneWAVRecorder?
     private var _txDisplays: [UUID:RadioSceneTXDisplay] = [:]
     private var _rxDisplays: [UUID:RadioSceneRXDisplay] = [:]
@@ -625,9 +632,11 @@ final class RadioSceneStateBox: @unchecked Sendable {
     let freePanoramaDisplay: RadioSceneFreePanoramaDisplay
     let firstSample: Int64
     init(settings: RadioSceneSettings, monitor: RadioSceneMonitor, clips: [UUID:RadioSceneClip],
+         tvAudioRXID: UUID? = nil,
          recorder: RadioSceneWAVRecorder? = nil, firstSample: Int64,
          waterfallRowsPerSecond: Double = RadioWaterfallSpeedState.defaultRowsPerSecond) {
         _settings = settings; _monitor = monitor; _clips = clips
+        _tvAudioRXID = tvAudioRXID
         _recorder = recorder; self.firstSample = firstSample
         _waterfallRowsPerSecond = waterfallRowsPerSecond
         self.freePanoramaDisplay = RadioSceneFreePanoramaDisplay(rowsPerSecond: waterfallRowsPerSecond)
@@ -640,16 +649,17 @@ final class RadioSceneStateBox: @unchecked Sendable {
         for rx in rxs { rx.setWaterfallRowsPerSecond(rate) }
         freePanoramaDisplay.setWaterfallRowsPerSecond(rate)
     }
-    func snapshot() -> (RadioSceneSettings, RadioSceneMonitor, [UUID:RadioSceneClip], RadioSceneWAVRecorder?) {
+    func snapshot() -> (RadioSceneSettings, RadioSceneMonitor, [UUID:RadioSceneClip], RadioSceneWAVRecorder?, UUID?) {
         lock.lock(); defer { lock.unlock() }
-        return (_settings, _monitor, _clips, _recorder)
+        return (_settings, _monitor, _clips, _recorder, _tvAudioRXID)
     }
-    func update(settings: RadioSceneSettings? = nil, monitor: RadioSceneMonitor? = nil, clips: [UUID:RadioSceneClip]? = nil) {
+    func update(settings: RadioSceneSettings? = nil, monitor: RadioSceneMonitor? = nil, clips: [UUID:RadioSceneClip]? = nil, tvAudioRXID: UUID?? = nil) {
         let began = ContinuousClock.now
         lock.lock()
         if let settings { _settings = settings }
         if let monitor { _monitor = monitor }
         if let clips { _clips = clips }
+        if let tvAudioRXID { _tvAudioRXID = tvAudioRXID }
         lock.unlock()
         let d = began.duration(to: .now).components
         RadioSceneTelemetry.knobDragPushNanos += Int(Double(d.seconds)*1e9+Double(d.attoseconds)/1e9)
@@ -726,7 +736,7 @@ final class RadioSceneProducer: @unchecked Sendable {
             return
         }
         let started = ContinuousClock.now
-        let (settings, monitor, clips, recorder) = state.snapshot()
+        let (settings, monitor, clips, recorder, tvAudioRXID) = state.snapshot()
         let fallbackCenterHz = settings.receivers.first?.tuningHz ?? settings.panoramaProbe.centerHz
         let envIQ = webSDR?.pullEnvironmentIQ(rfCount: 1024 * 16, fallbackCenterHz: fallbackCenterHz)
         processor.process(settings: settings, clips: clips, externalEnvironmentIQ: envIQ) { [weak self] outcome in
@@ -739,14 +749,22 @@ final class RadioSceneProducer: @unchecked Sendable {
             }
             do {
                 let frame = result.frame
-                let (left, right) = monitor.samples(from: frame, receivers: settings.receivers, count: 1024)
+                let normalReceivers = tvAudioRXID == nil ? settings.receivers : settings.receivers.filter { $0.id != tvAudioRXID }
+                var (left, right) = monitor.samples(from: frame, receivers: normalReceivers, count: 1024)
+                if let tvID = tvAudioRXID, let tvRec = frame.receptions[tvID], tvRec.samples.count == 1024 {
+                    for i in 0..<1024 {
+                        let s = tvRec.samples[i]
+                        left[i] = max(-1, min(1, left[i] + s))
+                        right[i] = max(-1, min(1, right[i] + s))
+                    }
+                }
                 try audio.append(left: left,right: right,at: frame.firstAudioSample-firstSample)
                 recorder?.append(left: left, right: right)
                 let time = Double(frame.firstAudioSample)/48_000
                 for (station,spectrum) in frame.transmitSpectra where settings.transmitters.contains(where: { $0.id == station }) {
                     state.txDisplay(station).apply(spectrum)
                 }
-                for (receiver,reception) in frame.receptions where settings.receivers.contains(where: { $0.id == receiver }) {
+                for (receiver,reception) in frame.receptions where normalReceivers.contains(where: { $0.id == receiver }) {
                     state.rxDisplay(receiver).apply(reception,time: time)
                 }
                 if let freeSpec = frame.freePanorama {
@@ -779,6 +797,24 @@ final class RadioSceneStationSignal: ObservableObject {
 @MainActor
 final class RadioHoverState: ObservableObject {
     @Published var stationID: UUID?
+    private var pendingTask: Task<Void, Never>?
+
+    /// Coalesced hover update so rapid horizontal scrolling across 16 mixer strips
+    /// does not broadcast 25+ border/map/waterfall redraws per second.
+    func setHover(_ id: UUID?) {
+        pendingTask?.cancel()
+        pendingTask = nil
+        if id == stationID { return }
+        if id == nil {
+            stationID = nil
+            return
+        }
+        pendingTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 45_000_000)
+            guard !Task.isCancelled, let self else { return }
+            if self.stationID != id { self.stationID = id }
+        }
+    }
 }
 
 @MainActor
@@ -787,6 +823,8 @@ final class RadioSceneClock: ObservableObject {
     @Published var seconds = 0.0
     @Published var processingMS = 0.0
     @Published var scheduleMS = 0.0
+    @Published var tvDSPMS = 0.0
+    @Published var tvBudgetMS = 0.0
     @Published var fifoMinimum = Int.max
     @Published var underruns: Int64 = 0
     @Published var recording = false
@@ -917,6 +955,7 @@ final class RadioSceneModel: ObservableObject {
     let undoState = RadioSceneUndoState()
     let waterfallSpeed = RadioWaterfallSpeedState()
     let webSDR = RadioWebSDRManager()
+    let tvRuntime = RadioSceneTVRuntime()
     lazy var localWidebandHistory = TVSpectrumHistory(
         width: 1024,
         height: RadioWaterfallSpeedState.waterfallHeight,
@@ -1066,10 +1105,14 @@ final class RadioSceneModel: ObservableObject {
     private func applySnapshot(_ snapshot: RadioSceneSnapshot) {
         let oldRXIDs = settings.receivers.map(\.id)
         let oldJamIDs = settings.interferers.map(\.id)
+        let oldTVTXIDs = settings.tvTransmitters.map(\.id)
+        let oldTVRXIDs = settings.tvReceivers.map(\.id)
         let oldPrimaryFreq = settings.receivers.first?.tuningHz
         let oldTX = settings.transmitters
         let oldRX = settings.receivers
         let oldJam = settings.interferers
+        let oldTVTX = settings.tvTransmitters
+        let oldTVRX = settings.tvReceivers
 
         undoBatchDepth += 1
         settings = snapshot.settings
@@ -1098,9 +1141,13 @@ final class RadioSceneModel: ObservableObject {
         markSessionDirty()
         pushParameters()
 
-        let structureChanged = oldRXIDs != newRXIDs || oldJamIDs != settings.interferers.map(\.id)
+        let structureChanged = oldRXIDs != newRXIDs
+            || oldJamIDs != settings.interferers.map(\.id)
+            || oldTVTXIDs != settings.tvTransmitters.map(\.id)
+            || oldTVRXIDs != settings.tvReceivers.map(\.id)
         if structureChanged {
             bumpStructure()
+            tvRuntime.syncStructure(model: self)
         } else {
             for (idx, tx) in settings.transmitters.enumerated() {
                 if idx >= oldTX.count || oldTX[idx] != tx {
@@ -1117,8 +1164,19 @@ final class RadioSceneModel: ObservableObject {
                     stationSignal(jam.id).notify()
                 }
             }
+            for (idx, tv) in settings.tvTransmitters.enumerated() {
+                if idx >= oldTVTX.count || oldTVTX[idx] != tv {
+                    stationSignal(tv.id).notify()
+                }
+            }
+            for (idx, tvRX) in settings.tvReceivers.enumerated() {
+                if idx >= oldTVRX.count || oldTVRX[idx] != tvRX {
+                    stationSignal(tvRX.id).notify()
+                }
+            }
             mapSignal.notify()
             markerSignal.notify()
+            tvRuntime.schedulePausedRefresh(model: self)
         }
         // Notify all TX cards when solo state changed
         for tx in settings.transmitters {
@@ -1145,10 +1203,31 @@ final class RadioSceneModel: ObservableObject {
     }
 
     var effectiveSettings: RadioSceneSettings {
-        guard !soloedTX.isEmpty else { return settings }
+        let activeTVSoundRX = tvAudioReceiverID.flatMap { id in settings.tvReceivers.first(where: { $0.id == id }) }
+        guard !soloedTX.isEmpty || activeTVSoundRX != nil else { return settings }
         var copy = settings
-        for i in copy.transmitters.indices {
-            copy.transmitters[i].enabled = soloedTX.contains(copy.transmitters[i].id)
+        if !soloedTX.isEmpty {
+            for i in copy.transmitters.indices {
+                copy.transmitters[i].enabled = soloedTX.contains(copy.transmitters[i].id)
+            }
+        }
+        if let tvRX = activeTVSoundRX, !copy.receivers.contains(where: { $0.id == tvRX.id }) {
+            // Reuse the exact RadioScene FM receiver engine for TVR sound at tvRX.soundCarrierHz:
+            // bit-identical RF demodulation, sample-exact 48 kHz lock with normal FM RX, zero audio stutter!
+            var soundRX = RadioSceneRX(id: tvRX.id)
+            soundRX.enabled = true
+            soundRX.mode = .fm
+            soundRX.tuningHz = min(RadioSceneSettings.maxFrequencyHz, max(RadioSceneSettings.minFrequencyHz, tvRX.tuningHz + tvRX.system.soundCarrierHz))
+            soundRX.gainDB = tvRX.gainDB
+            soundRX.positionKm = tvRX.positionKm
+            soundRX.positionYKm = tvRX.positionYKm
+            soundRX.heightM = tvRX.heightM
+            soundRX.antenna = tvRX.antenna
+            soundRX.parameters.fm.oversampling = 8
+            soundRX.parameters.fm.deviationHz = tvRX.system.soundDeviationHz
+            soundRX.parameters.fm.audioBandwidthHz = 15_000
+            soundRX.parameters.fm.emphasisSeconds = tvRX.system.video == .ntsc ? 75e-6 : 50e-6
+            copy.receivers.append(soundRX)
         }
         return copy
     }
@@ -1195,6 +1274,7 @@ final class RadioSceneModel: ObservableObject {
                before.parameters.bandwidth(before.mode) != after.parameters.bandwidth(after.mode) {
                 markerSignal.notify()
             }
+            if !settings.tvReceivers.isEmpty { tvRuntime.schedulePausedRefresh(model: self) }
         }
     }
 
@@ -1386,15 +1466,17 @@ final class RadioSceneModel: ObservableObject {
     func edit(_ body: (inout RadioSceneSettings) -> Void) {
         withUndoRecord(L("RF Environment"), coalesceKey: "env") {
             body(&settings); markSessionDirty(); bumpStructure()
+            tvRuntime.schedulePausedRefresh(model: self)
         }
     }
 
     func configure(_ body: (inout RadioSceneSettings) -> Void) {
         body(&settings); bumpStructure()
+        tvRuntime.syncStructure(model: self)
     }
 
     @Published var monitor: RadioSceneMonitor = .single(nil) { didSet { pushParameters() } }
-    @Published var muted = false { didSet { audio.muted = muted } }
+    @Published var muted = false { didSet { audio.muted = muted; tvRuntime.updateAudioMute(muted) } }
     @Published var volume: Float = 0.4 { didSet { audio.volume = volume } }
     @Published var sourceNames: [UUID:String] = [:]
     @Published var loading: UUID?
@@ -1406,6 +1488,15 @@ final class RadioSceneModel: ObservableObject {
     private let audio = RadioSceneAudioOutput()
     private var activeRecorder: RadioSceneWAVRecorder?
     private(set) var clips: [UUID:RadioSceneClip] = [:] { didSet { sourcesRevision += 1 } }
+    private var tvVideoStartSeconds: [UUID: Double] = [:]
+    private var tvVideoDurations: [UUID: Double] = [:]
+    private(set) var tvAudioReceiverID: UUID? = nil
+
+    func setTVAudioReceiver(_ rxID: UUID?) {
+        guard tvAudioReceiverID != rxID else { return }
+        tvAudioReceiverID = rxID
+        pushParameters()
+    }
     private var sourcesRevision = 0
     private var task: Task<Void,Never>?
     private var generation = 0
@@ -1425,7 +1516,7 @@ final class RadioSceneModel: ObservableObject {
     var audioOverruns: Int { audio.overruns }
 
     private func pushParameters() {
-        state?.update(settings: effectiveSettings, monitor: monitor, clips: clips)
+        state?.update(settings: effectiveSettings, monitor: monitor, clips: clips, tvAudioRXID: .some(tvAudioReceiverID))
     }
 
     func txDisplay(_ id: UUID) -> RadioSceneTXDisplay { state?.txDisplay(id) ?? cachedBox.txDisplay(id) }
@@ -1559,6 +1650,7 @@ final class RadioSceneModel: ObservableObject {
                before.customName != after.customName {
                 markerSignal.notify()
             }
+            if !settings.tvReceivers.isEmpty { tvRuntime.schedulePausedRefresh(model: self) }
         }
     }
 
@@ -1577,6 +1669,179 @@ final class RadioSceneModel: ObservableObject {
             settings.interferers.removeAll()
             markSessionDirty()
             bumpStructure()
+            tvRuntime.schedulePausedRefresh(model: self)
+        }
+    }
+
+    // MARK: - Dedicated Terrestrial Analog TV Broadcast TX / RX Slots
+
+    @discardableResult
+    func addTVTX(system: TerrestrialSystem = .palDK, carrierHz: Double? = nil) -> RadioSceneTVTX? {
+        guard settings.tvTransmitters.count < RadioSceneSettings.tvTransmitterSlots else { return nil }
+        return withUndoRecord(L("Add TV Transmitter")) {
+            let slot = settings.tvTransmitters.count
+            var tv = RadioSceneTVTX()
+            tv.system = system
+            if let carrierHz {
+                tv.carrierHz = RadioFrequencyFormat.clamped(carrierHz)
+            } else {
+                let defaults: [Double] = system == .palDK ? [495_250_000, 168_250_000] : [83_250_000, 471_250_000]
+                tv.carrierHz = defaults[slot % defaults.count]
+            }
+            tv.positionKm = slot == 0 ? 2.0 : -2.4
+            tv.positionYKm = slot == 0 ? 0.5 : -0.8
+            tv.heightM = 120
+            settings.tvTransmitters.append(tv)
+            markSessionDirty()
+            bumpStructure()
+            tvRuntime.syncStructure(model: self)
+            return tv
+        }
+    }
+
+    func editTVTX(_ id: UUID, _ body: (inout RadioSceneTVTX) -> Void) {
+        guard let n = settings.tvTransmitters.firstIndex(where: { $0.id == id }) else { return }
+        withUndoRecord("TV TX \(n + 1)", coalesceKey: "tvtx:\(id.uuidString)") {
+            let before = settings.tvTransmitters[n]
+            body(&settings.tvTransmitters[n])
+            let after = settings.tvTransmitters[n]
+            if before != after { markSessionDirty() }
+            stationSignal(id).notify()
+            mapSignal.notify()
+            if before.carrierHz != after.carrierHz || before.enabled != after.enabled || before.system != after.system {
+                markerSignal.notify()
+            }
+            tvRuntime.schedulePausedRefresh(model: self)
+        }
+    }
+
+    func removeTVTX(_ id: UUID) {
+        guard settings.tvTransmitters.contains(where: { $0.id == id }) else { return }
+        withUndoRecord(L("Remove TV Transmitter")) {
+            settings.tvTransmitters.removeAll { $0.id == id }
+            clips.removeValue(forKey: id)
+            tvVideoStartSeconds.removeValue(forKey: id)
+            tvVideoDurations.removeValue(forKey: id)
+            markSessionDirty()
+            bumpStructure()
+            tvRuntime.syncStructure(model: self)
+        }
+    }
+
+    func setTVVideoTimeline(_ id: UUID, duration: Double, audioSamples: [Float]?) {
+        let nowSec = clock.seconds
+        tvVideoStartSeconds[id] = nowSec
+        tvVideoDurations[id] = max(0, duration)
+        if let audioSamples, !audioSamples.isEmpty {
+            let startSample = Int64((nowSec * 48_000.0).rounded())
+            clips[id] = RadioSceneClip(samples: audioSamples, startSample: startSample)
+        } else {
+            clips.removeValue(forKey: id)
+        }
+        pushParameters()
+    }
+
+    func tvClipStartSeconds(for id: UUID) -> Double {
+        if let start = tvVideoStartSeconds[id] { return start }
+        if let clip = clips[id] { return Double(clip.startSample) / 48_000.0 }
+        return 0
+    }
+
+    func tvVideoDuration(for id: UUID) -> Double {
+        tvVideoDurations[id] ?? 0
+    }
+
+    func tvVideoPositionSeconds(for id: UUID, at sceneSeconds: Double) -> Double {
+        guard let dur = tvVideoDurations[id], dur > 0.05 else { return 0 }
+        let elapsed = sceneSeconds - tvClipStartSeconds(for: id)
+        let mod = elapsed.truncatingRemainder(dividingBy: dur)
+        return mod >= 0 ? mod : (mod + dur)
+    }
+
+    func seekTVTX(_ id: UUID, toSeconds seconds: Double) {
+        guard let dur = tvVideoDurations[id], dur > 0.05 else { return }
+        let clamped = min(max(0, seconds), max(0, dur - 0.001))
+        let nowSec = clock.seconds
+        tvVideoStartSeconds[id] = nowSec - clamped
+        if let existing = clips[id], !existing.samples.isEmpty {
+            let currentSample = Int64((nowSec * 48_000.0).rounded())
+            let targetOffset = Int64((clamped * 48_000.0).rounded())
+            clips[id] = RadioSceneClip(samples: existing.samples, rightSamples: existing.rightSamples, startSample: currentSample - targetOffset)
+        }
+        pushParameters()
+        tvRuntime.notifySeek(txID: id, model: self)
+    }
+
+    func clearTVVideoTimeline(_ id: UUID) {
+        tvVideoStartSeconds.removeValue(forKey: id)
+        tvVideoDurations.removeValue(forKey: id)
+        if clips.removeValue(forKey: id) != nil {
+            pushParameters()
+        }
+    }
+
+    @discardableResult
+    func addTVRX(system: TerrestrialSystem? = nil, tuningHz: Double? = nil) -> RadioSceneTVRX? {
+        guard settings.tvReceivers.count < RadioSceneSettings.tvReceiverSlots else { return nil }
+        return withUndoRecord(L("Add TV Receiver")) {
+            let slot = settings.tvReceivers.count
+            var rx = RadioSceneTVRX()
+            let matchingTX = settings.tvTransmitters.indices.contains(slot)
+                ? settings.tvTransmitters[slot]
+                : settings.tvTransmitters.first
+            rx.system = system ?? matchingTX?.system ?? .palDK
+            rx.rfBandwidthMHz = rx.system.channelMHz
+            if let tuningHz {
+                rx.tuningHz = RadioFrequencyFormat.clamped(tuningHz)
+            } else if let matchingTX {
+                rx.tuningHz = matchingTX.carrierHz
+            } else {
+                rx.tuningHz = rx.system == .palDK ? 495_250_000 : 83_250_000
+            }
+            rx.positionKm = slot == 0 ? 0.0 : 0.6
+            rx.positionYKm = slot == 0 ? 0.0 : -0.5
+            rx.heightM = 15
+            settings.tvReceivers.append(rx)
+            markSessionDirty()
+            bumpStructure()
+            tvRuntime.syncStructure(model: self)
+            return rx
+        }
+    }
+
+    func editTVRX(_ id: UUID, _ body: (inout RadioSceneTVRX) -> Void) {
+        guard let n = settings.tvReceivers.firstIndex(where: { $0.id == id }) else { return }
+        withUndoRecord("TV RX \(n + 1)", coalesceKey: "tvrx:\(id.uuidString)") {
+            let before = settings.tvReceivers[n]
+            body(&settings.tvReceivers[n])
+            let after = settings.tvReceivers[n]
+            if before != after { markSessionDirty() }
+            stationSignal(id).notify()
+            mapSignal.notify()
+            if before.tuningHz != after.tuningHz || before.enabled != after.enabled || before.system != after.system {
+                markerSignal.notify()
+            }
+            tvRuntime.schedulePausedRefresh(model: self)
+        }
+    }
+
+    func removeTVRX(_ id: UUID) {
+        guard settings.tvReceivers.contains(where: { $0.id == id }) else { return }
+        withUndoRecord(L("Remove TV Receiver")) {
+            settings.tvReceivers.removeAll { $0.id == id }
+            if tvAudioReceiverID == id { tvAudioReceiverID = nil }
+            markSessionDirty()
+            bumpStructure()
+            tvRuntime.syncStructure(model: self)
+        }
+    }
+
+    @discardableResult
+    func addTVPair(system: TerrestrialSystem = .palDK) -> (tx: RadioSceneTVTX?, rx: RadioSceneTVRX?) {
+        withUndoRecord(L("Add TV Broadcast Pair")) {
+            let tx = addTVTX(system: system)
+            let rx = addTVRX(system: system, tuningHz: tx?.carrierHz)
+            return (tx, rx)
         }
     }
 
@@ -1786,11 +2051,36 @@ final class RadioSceneModel: ObservableObject {
             next.receivers[0].mode = .c4fm; next.receivers[0].tuningHz = 439_500_000
             next.receivers[0].parameters.c4fm.symbolRate = .baud4800
             next.receivers[1].mode = .fm; next.receivers[1].tuningHz = 439_500_000
+        } else if kind == 14 {
+            // Analog Terrestrial TV (PAL-D/K UHF Ch 24 495.25 MHz + 501.75 MHz FM Sound)
+            for i in next.transmitters.indices { next.transmitters[i].enabled = false }
+            var tvTX = RadioSceneTVTX()
+            tvTX.system = .palDK
+            tvTX.carrierHz = 495_250_000
+            tvTX.powerDB = 0
+            tvTX.positionKm = 2.0
+            tvTX.positionYKm = 0.4
+            tvTX.heightM = 120
+            tvTX.sourceKind = .colorBars
+            tvTX.toneHz = 1_000
+            var tvRX = RadioSceneTVRX()
+            tvRX.system = .palDK
+            tvRX.tuningHz = 495_250_000
+            tvRX.rfBandwidthMHz = 8.0
+            tvRX.positionKm = 0.0
+            tvRX.positionYKm = 0.0
+            tvRX.heightM = 15
+            next.tvTransmitters = [tvTX]
+            next.tvReceivers = [tvRX]
+            // Tune narrowband RX1 to the +6.5 MHz TV FM sound carrier & RX2 to the vision carrier!
+            next.receivers[0].mode = .wfm; next.receivers[0].tuningHz = tvTX.soundCarrierHz
+            next.receivers[1].mode = .am; next.receivers[1].tuningHz = tvTX.carrierHz
         }
         settings = next
         clips = [:]; sourceNames = [:]; sourceFiles = [:]; environmentRX = nil; environmentFreeMode = false; sessionURL = nil
         sessionState.dirty = false
         state?.clearDisplays(); cachedBox.clearDisplays(); bumpStructure()
+        tvRuntime.syncStructure(model: self)
         }
         clock.status = switch kind {
         case 1: L("Adjacent-channel demo (100.000 / 100.012 MHz): narrow RX IF BW to reject adjacent station.")
@@ -1806,6 +2096,7 @@ final class RadioSceneModel: ObservableObject {
         case 11: L("SSTV Robot36 (145.800 MHz): click RX1 SSTV strip to watch live line-by-line RF image decoding.")
         case 12: L("FT8 8-FSK (50.313 MHz): 3×7 Costas sync + Hamming(7,4) FEC weak-signal decoding.")
         case 13: L("4-FSK / C4FM (439.500 MHz): click RX1 C4FM strip to watch the live 4-level symbol eye scatter plot.")
+        case 14: L("Terrestrial TV (PAL-D/K 495.25 MHz): watch TVR1 decode live VSB vision & tune RX1 to 501.75 MHz for FM TV sound.")
         default: L("Co-channel crosstalk (100.000 / 100.0015 MHz): toggle CH 02 or press S to compare summed RF.")
         }
         if resume { play() }
@@ -2026,6 +2317,7 @@ final class RadioSceneModel: ObservableObject {
         state?.clearDisplays()
         cachedBox.clearDisplays()
         bumpStructure()
+        tvRuntime.syncStructure(model: self)
 
         // Reload external audio clips & SSTV images referenced by this session.
         var missingNames: [String] = []
@@ -2155,17 +2447,25 @@ final class RadioSceneModel: ObservableObject {
         if activeRecorder != nil { stopRecording() }
         if clock.playing { clock.seconds = playbackStart+audio.mediaSeconds }
         generation += 1; task?.cancel(); task = nil; clock.playing = false; audio.stop(); state = nil; producer?.stop(); producer = nil
+        tvRuntime.stopPlayback()
     }
 
     func resetTime() {
         let resume = clock.playing; pause(); clock.seconds = 0
+        for tv in settings.tvTransmitters {
+            if tvVideoStartSeconds[tv.id] != nil { tvVideoStartSeconds[tv.id] = 0 }
+            if let existing = clips[tv.id] {
+                clips[tv.id] = RadioSceneClip(samples: existing.samples, rightSamples: existing.rightSamples, startSample: 0)
+            }
+        }
         for display in (state ?? cachedBox).rxDisplayValues { display.clear() }
         (state ?? cachedBox).freePanoramaDisplay.clear()
+        tvRuntime.resetAll(model: self)
         if resume { play() }
     }
 
     func play() {
-        guard !settings.receivers.isEmpty || settings.panoramaProbe.enabled else { clock.status = L("Add an RX receiver first."); return }
+        guard !settings.receivers.isEmpty || !settings.tvReceivers.isEmpty || settings.panoramaProbe.enabled else { clock.status = L("Add an RX receiver first."); return }
         let existingRecorder = activeRecorder
         activeRecorder = nil
         pause()
@@ -2175,6 +2475,7 @@ final class RadioSceneModel: ObservableObject {
         let id = generation, firstSample = Int64(clock.seconds*48_000)
         playbackStart = Double(firstSample)/48_000; clock.playing = true; clock.underruns = 0
         let box = RadioSceneStateBox(settings: effectiveSettings, monitor: monitor, clips: clips,
+                                     tvAudioRXID: tvAudioReceiverID,
                                      recorder: activeRecorder, firstSample: firstSample,
                                      waterfallRowsPerSecond: waterfallSpeed.rowsPerSecond)
         objectWillChange.send()
@@ -2183,6 +2484,7 @@ final class RadioSceneModel: ObservableObject {
         let producer = RadioSceneProducer(state: box,
             processor: RadioSceneProcessor(startSample: firstSample), audio: audio, webSDR: webSDR)
         self.producer = producer
+        tvRuntime.startPlayback(model: self)
         task = Task { [weak self] in
             guard let self else { return }
             producer.start()
@@ -2202,6 +2504,8 @@ final class RadioSceneModel: ObservableObject {
                     self.clock.underruns = self.audio.missing
                     self.clock.processingMS = producer.processingMS
                     self.clock.scheduleMS = producer.scheduleMS
+                    self.clock.tvDSPMS = self.tvRuntime.totalTVDSPMS
+                    self.clock.tvBudgetMS = self.settings.tvReceivers.first.map { $0.system.video.frameDuration * 1000.0 } ?? 0
                     self.clock.fifoMinimum = producer.fifoMinimum
                     if let rec = self.activeRecorder {
                         self.clock.recordingSeconds = rec.recordedSeconds

@@ -85,7 +85,7 @@ public actor TVRenderer {
     private struct PreparedFrame {
         let frameIndex: Int64
         let frame: TVFrame
-        let original: CGImage
+        let original: CGImage?
         let audio: [Float]?
         /// Encode time measured on the transmit thread, read once the frame has
         /// been received (the hand-off semaphore orders the two).
@@ -273,18 +273,23 @@ public actor TVRenderer {
 
     public func render(time: Double, channel settings: TerrestrialSettings? = nil,
                        settleAfterSeek: Bool = true, cable: TVCableSettings = .off,
-                       useGPUCable: Bool = false, schedule: Schedule = .paced) throws -> Preview {
+                       useGPUCable: Bool = false, schedule: Schedule = .paced,
+                       includeAudio: Bool = true, buildOriginalImage: Bool = true,
+                       injectChannelIQ: (@Sendable (inout TVChannelIQ) -> Void)? = nil) throws -> Preview {
         try Task.checkCancellation()
         let result = try frameQueue.sync { try renderFrame(time: time,channel: settings,
             settleAfterSeek: settleAfterSeek, cable: cable, useGPUCable: useGPUCable,
-            schedule: schedule) }
+            schedule: schedule, includeAudio: includeAudio, buildOriginalImage: buildOriginalImage,
+            injectChannelIQ: injectChannelIQ) }
         try Task.checkCancellation()
         return result
     }
 
     private func renderFrame(time: Double, channel settings: TerrestrialSettings?,
                              settleAfterSeek: Bool, cable: TVCableSettings,
-                             useGPUCable: Bool, schedule: Schedule) throws -> Preview {
+                             useGPUCable: Bool, schedule: Schedule,
+                             includeAudio: Bool, buildOriginalImage: Bool,
+                             injectChannelIQ: (@Sendable (inout TVChannelIQ) -> Void)? = nil) throws -> Preview {
         let started = ContinuousClock.now
         try Task.checkCancellation()
         let settings = settings ?? TerrestrialSettings(system: TerrestrialSystem(video: standard))
@@ -309,7 +314,7 @@ public actor TVRenderer {
         }
         guard let pipeline else { throw TVVideoError.noVideo }
         let frame: TVFrame
-        let original: CGImage
+        let original: CGImage?
         let audio: [Float]?
         let timing: EncodeTiming
         var reusedPrepared = false
@@ -321,8 +326,8 @@ public actor TVRenderer {
             let bytes = try readSourceFrame(frameIndex,ffmpeg: ffmpeg,normalizedURL: normalizedURL,
                                             expectedBytes: standard.width*standard.height*3)
             frame = try makeFrame(bytes)
-            original = try Self.image(bytes,width: standard.width,height: standard.height)
-            audio = sourceAudio(frame: frameIndex)
+            original = buildOriginalImage ? (try Self.image(bytes,width: standard.width,height: standard.height)) : nil
+            audio = includeAudio ? sourceAudio(frame: frameIndex) : nil
             timing = EncodeTiming()
         }
         let sourceDone = ContinuousClock.now
@@ -333,7 +338,7 @@ public actor TVRenderer {
                 // inventing RF lock.
                 for prior in settleAfterSeek ? [max(0, frameIndex-2), max(0, frameIndex-1)] : [] {
                     try Task.checkCancellation()
-                    let priorAudio = sourceAudio(frame: prior)
+                    let priorAudio = includeAudio ? sourceAudio(frame: prior) : nil
                     try pipeline.submit(TVFrameRequest(frameIndex: prior,settings: settings) { _ in
                         (try TVEngine.encode(frame,frameIndex: prior,execution: settings.execution,damage: settings.transmitter.encoder),priorAudio)
                     })
@@ -341,7 +346,7 @@ public actor TVRenderer {
                 }
             }
             try Task.checkCancellation()
-            try pipeline.submit(TVFrameRequest(frameIndex: frameIndex,settings: settings) { index in
+            try pipeline.submit(TVFrameRequest(frameIndex: frameIndex,settings: settings,injectChannelIQ: injectChannelIQ) { index in
                 let encodeStart = ContinuousClock.now
                 let composite = try TVEngine.encode(frame,frameIndex: index,execution: settings.execution,damage: settings.transmitter.encoder)
                 timing.duration = encodeStart.duration(to: .now)
@@ -353,9 +358,9 @@ public actor TVRenderer {
         // detection. A frame after a discontinuity is not prepared either way: the
         // stream is dropping or jumping, so it would very likely be discarded and
         // its read, conversion and transmit wasted on an already-behind producer.
-        if schedule == .throughput, !discontinuity {
+        if schedule == .throughput, !discontinuity, injectChannelIQ == nil {
             prepared = prepareLookahead(after: frameIndex,ffmpeg: ffmpeg,normalizedURL: normalizedURL,
-                                        settings: settings)
+                                        settings: settings, includeAudio: includeAudio, buildOriginalImage: buildOriginalImage)
         }
         let acquiredAt = ContinuousClock.now
         let decoded = try pipeline.receive()
@@ -380,12 +385,12 @@ public actor TVRenderer {
         // construction, transmit and front end run during the gap before the next
         // call and that call is left with detection and this image conversion only.
         // A call that just went through a discontinuity does not prepare anything.
-        if schedule == .paced {
+        if schedule == .paced, injectChannelIQ == nil {
             prepared = discontinuity ? nil
                 : prepareLookahead(after: frameIndex,ffmpeg: ffmpeg,normalizedURL: normalizedURL,
-                                   settings: settings)
+                                   settings: settings, includeAudio: includeAudio, buildOriginalImage: buildOriginalImage)
         }
-        return Preview(original: original, image: image, duration: duration,
+        return Preview(original: original ?? image, image: image, duration: duration,
             frameIndex: frameIndex, encodeSeconds: Self.seconds(timing.duration),
             decodeSeconds: Self.seconds(acquiredAt.duration(to: decodedAt)),
             sourceSeconds: Self.seconds(started.duration(to: sourceDone)),
@@ -454,7 +459,7 @@ public actor TVRenderer {
     /// its frame the ordinary way. The pipeline is asked first: a stage set that
     /// cannot accept another frame would only waste the source read.
     private func prepareLookahead(after frameIndex: Int64, ffmpeg: URL, normalizedURL: URL,
-                                  settings: TerrestrialSettings) -> PreparedFrame? {
+                                  settings: TerrestrialSettings, includeAudio: Bool, buildOriginalImage: Bool) -> PreparedFrame? {
         guard let pipeline, pipeline.allowsLookahead else { return nil }
         let next = frameIndex+1
         // The container's duration rounds up to a whole frame, so "next is within
@@ -465,8 +470,8 @@ public actor TVRenderer {
             let bytes = try readSourceFrame(next,ffmpeg: ffmpeg,normalizedURL: normalizedURL,
                                             expectedBytes: standard.width*standard.height*3)
             let frame = try makeFrame(bytes)
-            let original = try Self.image(bytes,width: standard.width,height: standard.height)
-            let audio = sourceAudio(frame: next)
+            let original = buildOriginalImage ? (try Self.image(bytes,width: standard.width,height: standard.height)) : nil
+            let audio = includeAudio ? sourceAudio(frame: next) : nil
             let timing = EncodeTiming()
             try pipeline.submit(TVFrameRequest(frameIndex: next,settings: settings) { index in
                 let encodeStart = ContinuousClock.now

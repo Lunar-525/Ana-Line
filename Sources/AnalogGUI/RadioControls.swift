@@ -372,7 +372,7 @@ struct RadioVFODisplay: NSViewRepresentable {
     final class Surface: NSControl {
         var frequencyHz: Double = 100_000_000 { didSet { if oldValue != frequencyHz { needsDisplay = true } } }
         var decimals: Int = 3 { didSet { if oldValue != decimals { needsDisplay = true } } }
-        var accentColor: NSColor = .systemPurple { didSet { needsDisplay = true } }
+        var accentColor: NSColor = .systemPurple { didSet { if !oldValue.isEqual(accentColor) { needsDisplay = true } } }
         var activeEnabled: Bool = true { didSet { if oldValue != activeEnabled { needsDisplay = true } } }
         var fontSize: CGFloat = 10.5 { didSet { if oldValue != fontSize { needsDisplay = true } } }
         var onChange: ((Double) -> Void)?
@@ -541,9 +541,9 @@ struct RadioVFODisplay: NSViewRepresentable {
         }
 
         override func scrollWheel(with event: NSEvent) {
-            // Pass horizontal trackpad swipes & momentum tails straight through to
+            // Pass horizontal/diagonal trackpad swipes & momentum tails straight through to
             // the enclosing mixer / page scroll views so scrolling never snags.
-            if !event.momentumPhase.isEmpty || abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
+            if !event.momentumPhase.isEmpty || abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) * 0.6 {
                 super.scrollWheel(with: event)
                 return
             }
@@ -640,6 +640,8 @@ struct RadioVFODisplay: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Surface {
         let v = Surface()
+        v.wantsLayer = true
+        v.layerContentsRedrawPolicy = .onSetNeedsDisplay
         v.clipsToBounds = true
         v.setAccessibilityRole(.incrementor)
         v.setAccessibilityLabel(L("SDR frequency VFO (MHz)"))
@@ -767,7 +769,7 @@ struct RadioVernierDial: NSViewRepresentable {
         var frequencyHz: Double = 100_000_000 { didSet { if oldValue != frequencyHz { needsDisplay = true } } }
         var stepHz: Double = 500
         var activeEnabled: Bool = true { didSet { if oldValue != activeEnabled { needsDisplay = true } } }
-        var accentColor: NSColor = .systemPurple { didSet { needsDisplay = true } }
+        var accentColor: NSColor = .systemPurple { didSet { if !oldValue.isEqual(accentColor) { needsDisplay = true } } }
         var onChange: ((Double) -> Void)?
 
         private var dragY: CGFloat = 0
@@ -812,7 +814,7 @@ struct RadioVernierDial: NSViewRepresentable {
         }
 
         override func scrollWheel(with event: NSEvent) {
-            if !activeEnabled || !event.momentumPhase.isEmpty || abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) {
+            if !activeEnabled || !event.momentumPhase.isEmpty || abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY) * 0.6 {
                 super.scrollWheel(with: event)
                 return
             }
@@ -874,6 +876,8 @@ struct RadioVernierDial: NSViewRepresentable {
 
     func makeNSView(context: Context) -> EncoderView {
         let v = EncoderView()
+        v.wantsLayer = true
+        v.layerContentsRedrawPolicy = .onSetNeedsDisplay
         v.setAccessibilityRole(.slider)
         v.setAccessibilityLabel(L("Fine VFO Vernier"))
         return v

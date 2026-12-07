@@ -94,14 +94,31 @@ struct RadioSceneView: View {
                 let rxWidth = isWebSDR ? max(0, available - sideWidth) : max(0, available - 2 * sideWidth)
                 HStack(alignment: .top, spacing: 8) {
                     if !isWebSDR {
-                        RadioScenePropagationView(
-                            model: model,
-                            signal: model.mapSignal,
-                            onOpenWeatherInspector: {
-                                environmentTab = .weather
-                                environmentPresented = true
+                        let tvRX0 = model.settings.tvReceivers.first
+                        VStack(spacing: 6) {
+                            RadioScenePropagationView(
+                                model: model,
+                                signal: model.mapSignal,
+                                onOpenWeatherInspector: {
+                                    environmentTab = .weather
+                                    environmentPresented = true
+                                }
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                            if let tvRX0 {
+                                RadioSceneTVRXCard(
+                                    model: model,
+                                    signal: model.stationSignal(tvRX0.id),
+                                    display: model.tvRuntime.display(for: tvRX0.id),
+                                    rx: tvRXBinding(tvRX0.id),
+                                    index: 0
+                                )
+                                .id(tvRX0.id)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: max(172, geometry.size.height * 0.46))
                             }
-                        )
+                        }
                         .frame(width: sideWidth)
                         .frame(maxHeight: .infinity)
                     }
@@ -110,6 +127,11 @@ struct RadioSceneView: View {
                         HStack(spacing: 6) {
                             Text("RX \(model.settings.receivers.count) / \(RadioSceneSettings.receiverSlots)")
                                 .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            if !model.settings.tvReceivers.isEmpty {
+                                Text("TVR \(model.settings.tvReceivers.count) / \(RadioSceneSettings.tvReceiverSlots)")
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(Color(red: 0.96, green: 0.72, blue: 0.24))
+                            }
                             Spacer(minLength: 4)
                             if let lastRX = model.settings.receivers.last, model.settings.receivers.count > 1 {
                                 Button {
@@ -143,6 +165,36 @@ struct RadioSceneView: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(model.settings.receivers.count >= RadioSceneSettings.receiverSlots)
+
+                            if !isWebSDR {
+                                let tvGold = Color(red: 0.96, green: 0.72, blue: 0.24)
+                                let canAddTVRX = model.settings.tvReceivers.count < RadioSceneSettings.tvReceiverSlots
+                                Menu {
+                                    Button(L("Add TV RX (PAL-D/K 8 MHz)")) { model.addTVRX(system: .palDK) }
+                                    Button(L("Add TV RX (NTSC-M 6 MHz)")) { model.addTVRX(system: .ntscM) }
+                                    if model.settings.tvTransmitters.isEmpty {
+                                        Divider()
+                                        Button(L("Add TV TX + TV RX Pair (PAL-D/K)")) { model.addTVPair(system: .palDK) }
+                                        Button(L("Add TV TX + TV RX Pair (NTSC-M)")) { model.addTVPair(system: .ntscM) }
+                                    }
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "tv")
+                                        Text(L("+ TV RX"))
+                                    }
+                                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(canAddTVRX ? tvGold : TVPropagationPalette.muted.opacity(0.45))
+                                    .padding(.horizontal, 6).padding(.vertical, 2.5)
+                                    .background(tvGold.opacity(canAddTVRX ? 0.14 : 0.04))
+                                    .overlay(Rectangle().stroke(tvGold.opacity(canAddTVRX ? 0.65 : 0.16), lineWidth: 0.5))
+                                } primaryAction: {
+                                    model.addTVRX()
+                                }
+                                .menuStyle(.borderlessButton)
+                                .fixedSize()
+                                .disabled(!canAddTVRX)
+                                .help(L("Add a dedicated wideband terrestrial analog TV receiver (PAL-D/K or NTSC-M)"))
+                            }
                         }
                         .frame(height: 19)
 
@@ -175,9 +227,26 @@ struct RadioSceneView: View {
                     .frame(width: rxWidth)
                     .frame(maxHeight: .infinity)
 
-                    RadioSceneEnvironmentPanel(model: model)
-                        .frame(width: sideWidth)
-                        .frame(maxHeight: .infinity)
+                    VStack(spacing: 6) {
+                        RadioSceneEnvironmentPanel(model: model)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if !isWebSDR, model.settings.tvReceivers.count >= 2 {
+                            let tvRX1 = model.settings.tvReceivers[1]
+                            RadioSceneTVRXCard(
+                                model: model,
+                                signal: model.stationSignal(tvRX1.id),
+                                display: model.tvRuntime.display(for: tvRX1.id),
+                                rx: tvRXBinding(tvRX1.id),
+                                index: 1
+                            )
+                            .id(tvRX1.id)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: max(172, geometry.size.height * 0.46))
+                        }
+                    }
+                    .frame(width: sideWidth)
+                    .frame(maxHeight: .infinity)
                 }
             }
             .frame(height: max(bottomHeight, model.settings.receivers.count == 3 ? 542 : 368))
@@ -194,6 +263,11 @@ struct RadioSceneView: View {
     private func rxBinding(_ id: UUID) -> Binding<RadioSceneRX> {
         Binding(get: { model.settings.receivers.first { $0.id == id } ?? RadioSceneRX(id: id) },
                 set: { value in model.editRX(id) { $0 = value } })
+    }
+
+    private func tvRXBinding(_ id: UUID) -> Binding<RadioSceneTVRX> {
+        Binding(get: { model.settings.tvReceivers.first { $0.id == id } ?? RadioSceneTVRX(id: id) },
+                set: { value in model.editTVRX(id) { $0 = value } })
     }
 }
 
@@ -247,6 +321,8 @@ private struct RadioSceneTransport: View {
                     Button(L("SSTV Robot36 ISS (145.800 MHz)")) { model.demo(11) }
                     Button(L("FT8 Lab 4× (50.313 MHz)")) { model.demo(12) }
                     Button(L("4-FSK / C4FM 9600 bps (439.500 MHz)")) { model.demo(13) }
+                    Divider()
+                    Button(L("Analog Terrestrial TV (PAL-D/K 495.25 MHz)")) { model.demo(14) }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles.tv")
@@ -490,8 +566,8 @@ private struct RadioSceneMixerHeader: View {
                     }
                     .buttonStyle(.plain)
                     .onHover { inside in
-                        if inside { model.hover.stationID = tx.id }
-                        else if model.hover.stationID == tx.id { model.hover.stationID = nil }
+                        if inside { model.hover.setHover(tx.id) }
+                        else if model.hover.stationID == tx.id { model.hover.setHover(nil) }
                     }
                     .help(String(format: "CH%02d · %@ · %@ · %@ — %@",
                                  idx + 1,
@@ -522,8 +598,8 @@ private struct RadioSceneMixerHeader: View {
                         }
                         .buttonStyle(.plain)
                         .onHover { inside in
-                            if inside { model.hover.stationID = jam.id }
-                            else if model.hover.stationID == jam.id { model.hover.stationID = nil }
+                            if inside { model.hover.setHover(jam.id) }
+                            else if model.hover.stationID == jam.id { model.hover.setHover(nil) }
                         }
                         .help(String(format: "J%d · %@ · %@ · %@ — %@",
                                      slot + 1,
@@ -603,6 +679,43 @@ private struct RadioSceneMixerHeader: View {
             .disabled(interferers.count >= RadioSceneSettings.interfererSlots && interferers.isEmpty)
             .help(L("Add an independent RF interferer strip next to TX channels (up to 8)"))
 
+            let tvGold = Color(red: 0.96, green: 0.72, blue: 0.24)
+            let canAddTVTX = model.settings.tvTransmitters.count < RadioSceneSettings.tvTransmitterSlots
+            Menu {
+                Button(L("Add TV TX (PAL-D/K 8 MHz)")) {
+                    _ = model.addTVTX(system: .palDK)
+                }
+                .disabled(!canAddTVTX)
+                Button(L("Add TV TX (NTSC-M 6 MHz)")) {
+                    _ = model.addTVTX(system: .ntscM)
+                }
+                .disabled(!canAddTVTX)
+                Divider()
+                Button(L("Add TV TX + TV RX Pair (PAL-D/K)")) {
+                    _ = model.addTVPair(system: .palDK)
+                }
+                Button(L("Add TV TX + TV RX Pair (NTSC-M)")) {
+                    _ = model.addTVPair(system: .ntscM)
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "tv")
+                        .font(.system(size: 7.5, weight: .bold))
+                    Text(model.settings.tvTransmitters.isEmpty ? L("TV TX") : "TV \(model.settings.tvTransmitters.count)/\(RadioSceneSettings.tvTransmitterSlots)")
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                }
+                .foregroundStyle(canAddTVTX ? tvGold : TVPropagationPalette.muted.opacity(0.45))
+                .padding(.horizontal, 6)
+                .frame(height: 18)
+                .background(tvGold.opacity(canAddTVTX ? 0.14 : 0.04))
+                .overlay(Rectangle().stroke(tvGold.opacity(canAddTVTX ? 0.65 : 0.18), lineWidth: 0.6))
+            } primaryAction: {
+                if canAddTVTX { _ = model.addTVPair(system: .palDK) }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help(L("Add a dedicated wideband terrestrial analog TV broadcast transmitter (PAL-D/K or NTSC-M)"))
+
             if !model.soloedTX.isEmpty {
                 Button {
                     model.clearSolo()
@@ -666,48 +779,108 @@ private struct RadioSceneMixerRack: View {
     var body: some View {
         let txItems = visibleTX
         let jamItems = visibleInterferers
+        let tvItems = Array(model.settings.tvTransmitters.enumerated())
         let canAddJam = model.settings.interferers.count < RadioSceneSettings.interfererSlots
-        let totalCards = txItems.count + jamItems.count + (canAddJam ? 1 : 0)
+        // Fixed 2-slot dock width for JAM (2 × 102pt strips + 4pt spacing + 6pt padding).
+        let jamDockWidth: CGFloat = 214
 
-        ZStack(alignment: .trailing) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: true) {
-                    HStack(spacing: 4) {
-                        if filter != .jamOnly && txItems.isEmpty && jamItems.isEmpty {
-                            HStack(spacing: 10) {
-                                Text(L("All 16 transmitters are currently powered off."))
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(TVPropagationPalette.muted)
-                                if let first = model.settings.transmitters.first {
-                                    Button(L("Power On CH 01")) {
-                                        model.editTX(first.id) { $0.enabled = true }
+        HStack(spacing: 0) {
+            // 1. Pinned Left Zone: Terrestrial TV TX strips (occupies exact current size; 0 when empty)
+            if !tvItems.isEmpty {
+                HStack(spacing: 4) {
+                    ForEach(tvItems, id: \.element.id) { index, tv in
+                        RadioSceneTVTXCard(
+                            model: model,
+                            signal: model.stationSignal(tv.id),
+                            preview: model.tvRuntime.txPreview(for: tv.id),
+                            tv: tvTXBinding(tv.id),
+                            index: index
+                        )
+                        .id(tv.id)
+                        .frame(width: 118, height: 254)
+                    }
+                }
+                .padding(.vertical, 3)
+                .padding(.leading, 3)
+                .padding(.trailing, 4)
+
+                Rectangle()
+                    .fill(Color(red: 0.96, green: 0.72, blue: 0.24).opacity(0.45))
+                    .frame(width: 1.5, height: 244)
+                    .padding(.horizontal, 2)
+            }
+
+            // 2. Scrollable Center Zone: Normal TX mixer strips (CH 01–CH 16)
+            if filter != .jamOnly {
+                ZStack(alignment: .trailing) {
+                    ScrollViewReader { proxy in
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            HStack(spacing: 4) {
+                                if txItems.isEmpty {
+                                    HStack(spacing: 10) {
+                                        Text(L("All 16 transmitters are currently powered off."))
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(TVPropagationPalette.muted)
+                                        if let first = model.settings.transmitters.first {
+                                            Button(L("Power On CH 01")) {
+                                                model.editTX(first.id) { $0.enabled = true }
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .font(.system(size: 9.5))
+                                        }
                                     }
-                                    .buttonStyle(.bordered)
-                                    .font(.system(size: 9.5))
+                                    .padding(.horizontal, 16)
+                                    .frame(height: 254)
+                                } else {
+                                    ForEach(txItems, id: \.element.id) { index, station in
+                                        RadioSceneTXCard(
+                                            model: model,
+                                            signal: model.stationSignal(station.id),
+                                            station: txBinding(station.id),
+                                            index: index
+                                        )
+                                        .id(station.id)
+                                        .frame(width: 102, height: 254)
+                                    }
                                 }
                             }
-                            .padding(.horizontal, 16)
-                            .frame(height: 254)
-                        } else {
-                            ForEach(txItems, id: \.element.id) { index, station in
-                                RadioSceneTXCard(
-                                    model: model,
-                                    signal: model.stationSignal(station.id),
-                                    station: txBinding(station.id),
-                                    index: index
-                                )
-                                .id(station.id)
-                                .frame(width: 102, height: 254)
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 3)
+                        }
+                        .onChange(of: scrollToStation) { target in
+                            guard let target,
+                                  model.settings.transmitters.contains(where: { $0.id == target }) else { return }
+                            DispatchQueue.main.async {
+                                withAnimation(.easeOut(duration: 0.2)) {
+                                    proxy.scrollTo(target, anchor: .center)
+                                }
+                                scrollToStation = nil
                             }
                         }
+                    }
 
-                        if !txItems.isEmpty && (!jamItems.isEmpty || canAddJam) {
-                            Rectangle()
-                                .fill(interfererColor(0).opacity(0.35))
-                                .frame(width: 1.5, height: 244)
-                                .padding(.horizontal, 2)
-                        }
+                    if txItems.count > 6 {
+                        LinearGradient(
+                            colors: [.clear, Color.black.opacity(0.55)],
+                            startPoint: .leading,
+                            endPoint: .trailing
+                        )
+                        .frame(width: 14)
+                        .allowsHitTesting(false)
+                    }
+                }
+                .frame(maxWidth: .infinity)
 
+                Rectangle()
+                    .fill(interfererColor(0).opacity(0.35))
+                    .frame(width: 1.5, height: 244)
+                    .padding(.horizontal, 2)
+            }
+
+            // 3. Pinned Right Zone: JAM dock (fixed 2-slot width; expands when JAM-only filter is active)
+            ScrollViewReader { jamProxy in
+                ScrollView(.horizontal, showsIndicators: jamItems.count >= 2) {
+                    HStack(spacing: 4) {
                         ForEach(jamItems, id: \.element.id) { index, jam in
                             RadioSceneInterfererCard(
                                 model: model,
@@ -733,32 +906,25 @@ private struct RadioSceneMixerRack: View {
                                     }
                                 }
                             )
-                            .frame(width: 72, height: 254)
+                            .frame(width: jamItems.isEmpty ? 204 : 102, height: 254)
                         }
                     }
                     .padding(.vertical, 3)
                     .padding(.horizontal, 3)
                 }
                 .onChange(of: scrollToStation) { target in
-                    guard let target else { return }
+                    guard let target,
+                          model.settings.interferers.contains(where: { $0.id == target }) else { return }
                     DispatchQueue.main.async {
-                        withAnimation(.easeOut(duration: 0.22)) {
-                            proxy.scrollTo(target, anchor: .center)
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            jamProxy.scrollTo(target, anchor: .trailing)
                         }
                         scrollToStation = nil
                     }
                 }
             }
-
-            if totalCards > 9 {
-                LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.55)],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
-                .frame(width: 16)
-                .allowsHitTesting(false)
-            }
+            .frame(width: filter == .jamOnly ? nil : jamDockWidth)
+            .frame(maxWidth: filter == .jamOnly ? .infinity : jamDockWidth)
         }
         .background(Color.black.opacity(0.32))
         .overlay(Rectangle().stroke(.white.opacity(0.09), lineWidth: 0.5))
@@ -773,6 +939,11 @@ private struct RadioSceneMixerRack: View {
         Binding(get: { model.settings.interferers.first { $0.id == id } ?? RadioSceneInterferer(id: id) },
                 set: { value in model.editInterferer(id) { $0 = value } })
     }
+
+    private func tvTXBinding(_ id: UUID) -> Binding<RadioSceneTVTX> {
+        Binding(get: { model.settings.tvTransmitters.first { $0.id == id } ?? RadioSceneTVTX(id: id) },
+                set: { value in model.editTVTX(id) { $0 = value } })
+    }
 }
 
 @MainActor
@@ -784,7 +955,8 @@ private struct RadioSceneStatus: View {
             Spacer()
             Text(String(format: L("DSP %.2f · Sched %.2f / 21.33 ms · FIFO %lld · Underrun %lld"),
                         clock.processingMS, clock.scheduleMS,
-                        clock.fifoMinimum == Int.max ? -1 : Int64(clock.fifoMinimum), clock.underruns))
+                        clock.fifoMinimum == Int.max ? -1 : Int64(clock.fifoMinimum), clock.underruns)
+                 + (clock.tvBudgetMS > 0 ? String(format: " · TV %.1f / %.0f ms", clock.tvDSPMS, clock.tvBudgetMS) : ""))
                 .font(.system(size: 8.5, design: .monospaced)).monospacedDigit()
         }
         .foregroundStyle(TVPropagationPalette.muted)
@@ -1071,8 +1243,8 @@ private struct RadioSceneInterfererCard: View {
         )
         .overlay { RadioCardHoverBorder(hover: model.hover, id: interferer.id, color: color) }
         .onHover { hovering in
-            if hovering { model.hover.stationID = interferer.id }
-            else if model.hover.stationID == interferer.id { model.hover.stationID = nil }
+            if hovering { model.hover.setHover(interferer.id) }
+            else if model.hover.stationID == interferer.id { model.hover.setHover(nil) }
         }
         .contextMenu {
             Button(active ? L("Power Off") : L("Power On")) { interferer.enabled.toggle() }
@@ -2225,7 +2397,7 @@ private struct RadioModePickerPopover: View {
 
 /// Isolated hover border overlay so pointer movement never rebuilds `RadioSceneTXCard`.
 @MainActor
-private struct RadioCardHoverBorder: View {
+struct RadioCardHoverBorder: View {
     @ObservedObject var hover: RadioHoverState
     let id: UUID
     let color: Color
@@ -2403,9 +2575,9 @@ private struct RadioSceneTXCard: View {
         .overlay { RadioCardHoverBorder(hover: model.hover, id: station.id, color: color) }
         .onHover { hovering in
             if hovering {
-                model.hover.stationID = station.id
+                model.hover.setHover(station.id)
             } else if model.hover.stationID == station.id {
-                model.hover.stationID = nil
+                model.hover.setHover(nil)
             }
         }
         .onDrop(of: [UTType.fileURL, UTType.audio], isTargeted: $dropTargeted) { providers in
@@ -2678,7 +2850,7 @@ private struct RadioSceneTXCard: View {
 
 /// DAW-style vertical power fader (-60 to +12 dB) with 0 dB unity detent mark.
 @MainActor
-private struct RadioMixerFader: View {
+struct RadioMixerFader: View {
     @Binding var value: Float
     let range: ClosedRange<Float>
     let color: Color
@@ -3182,9 +3354,9 @@ private struct RadioSceneRXCard: View {
         .overlay { RadioCardHoverBorder(hover: model.hover, id: station.id, color: accent) }
         .onHover { hovering in
             if hovering {
-                model.hover.stationID = station.id
+                model.hover.setHover(station.id)
             } else if model.hover.stationID == station.id {
-                model.hover.stationID = nil
+                model.hover.setHover(nil)
             }
         }
         .popover(isPresented: $details) {

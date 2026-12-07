@@ -8,10 +8,13 @@ public struct TVFrameRequest: Sendable {
     public let frameIndex: Int64
     public let settings: TerrestrialSettings
     public let build: @Sendable (Int64) throws -> (CompositeVideo, [Float]?)
+    public let injectChannelIQ: (@Sendable (inout TVChannelIQ) -> Void)?
     public init(frameIndex: Int64, settings: TerrestrialSettings,
+                injectChannelIQ: (@Sendable (inout TVChannelIQ) -> Void)? = nil,
                 build: @escaping @Sendable (Int64) throws -> (CompositeVideo, [Float]?)) {
         self.frameIndex = frameIndex
         self.settings = settings
+        self.injectChannelIQ = injectChannelIQ
         self.build = build
     }
 }
@@ -257,18 +260,19 @@ public final class TVFramePipeline: @unchecked Sendable {
                 ? 20*log10(max(0.1,min(10000,gate.gain))) : prepared.manualGainDB
         }
         try prepared.validate(rate: system.video.sampleRate)
-        try enqueue(prepared: prepared, index: request.frameIndex, input: nil, audio: nil, build: request.build)
+        try enqueue(prepared: prepared, index: request.frameIndex, input: nil, audio: nil, build: request.build, injectChannelIQ: request.injectChannelIQ)
     }
 
     /// Queue one frame whose composite already exists, e.g. reused across runs.
     public func submit(_ input: CompositeVideo, settings: TerrestrialSettings, audio: [Float]? = nil) throws {
         let prepared = try prepare(input, settings: settings, audio: audio)
-        try enqueue(prepared: prepared, index: input.frameIndex, input: input, audio: audio, build: nil)
+        try enqueue(prepared: prepared, index: input.frameIndex, input: input, audio: audio, build: nil, injectChannelIQ: nil)
     }
 
     private func enqueue(prepared: TerrestrialSettings, index: Int64,
                          input: CompositeVideo?, audio: [Float]?,
-                         build: (@Sendable (Int64) throws -> (CompositeVideo, [Float]?))?) throws {
+                         build: (@Sendable (Int64) throws -> (CompositeVideo, [Float]?))?,
+                         injectChannelIQ: (@Sendable (inout TVChannelIQ) -> Void)?) throws {
         let slot = Slot()
         lock.lock()
         inFlight += 1
@@ -308,8 +312,9 @@ public final class TVFramePipeline: @unchecked Sendable {
                 let identity = TVFrameIdentity(frameIndex: index,
                                                sampleStart: frame.standard.sampleOffset(frame: index),
                                                sampleCount: frame.samples.count)
-                let output = try candidate.transmit(frame, settings: prepared, audio: frameAudio,
+                var output = try candidate.transmit(frame, settings: prepared, audio: frameAudio,
                                                     measuringFrom: ContinuousClock.now)
+                injectChannelIQ?(&output.channel)
                 box.chain = candidate
                 payload = Slot.Payload(identity: identity,frameIndex: index,sampleCount: frame.samples.count,
                                        output: output,settings: prepared,audio: frameAudio)

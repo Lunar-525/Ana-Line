@@ -51,9 +51,10 @@ public struct TVUnifiedChannelEngine: Sendable {
     /// engine; only a frame that runs to completion replaces the live state, so a
     /// failure cannot leave a recursive stage advanced past its own output.
     public mutating func process(_ input: CompositeVideo, settings: TerrestrialSettings,
-                                 audio: [Float]? = nil) throws -> TerrestrialReception {
+                                 audio: [Float]? = nil,
+                                 injectChannelIQ: ((inout TVChannelIQ) -> Void)? = nil) throws -> TerrestrialReception {
         var candidate = self
-        let result = try candidate.processFrame(input, settings: settings, audio: audio)
+        let result = try candidate.processFrame(input, settings: settings, audio: audio, injectChannelIQ: injectChannelIQ)
         self = candidate
         return result
     }
@@ -92,12 +93,16 @@ public struct TVUnifiedChannelEngine: Sendable {
     }
 
     private mutating func processFrame(_ input: CompositeVideo, settings originalSettings: TerrestrialSettings,
-                                       audio: [Float]? = nil) throws -> TerrestrialReception {
+                                       audio: [Float]? = nil,
+                                       injectChannelIQ: ((inout TVChannelIQ) -> Void)? = nil) throws -> TerrestrialReception {
         let identity = Self.identity(of: input)
         let start = ContinuousClock.now
         let settings = try prepare(input, settings: originalSettings, audio: audio)
 
-        let transmission = try transmit.transmit(input, settings: settings, audio: audio, measuringFrom: start)
+        var transmission = try transmit.transmit(input, settings: settings, audio: audio, measuringFrom: start)
+        if let injectChannelIQ {
+            injectChannelIQ(&transmission.channel)
+        }
         let continuity = try commit(.modulation, identity)
         try commit(.combination, identity)
         try TVProcessDiagnostics.check(.afterModulation)

@@ -432,6 +432,50 @@ enum RadioLocalWidebandSynthesizer {
             }
         }
 
+        // 3b. All active terrestrial analog TV broadcast transmitters (TVT1–TVT2):
+        // authentic 6 MHz (NTSC-M) / 8 MHz (PAL-D/K) VSB-AM vision + chroma + FM sound silhouette.
+        for (idx, tv) in settings.tvTransmitters.enumerated() where tv.enabled {
+            let chLo = tv.channelLowerHz - binHz * 2
+            let chHi = tv.channelUpperHz + binHz * 2
+            guard chHi >= startHz && chLo <= endHz else { continue }
+
+            let report = RadioPropagationModel.evaluate(
+                txXKm: tv.positionKm, txYKm: tv.positionYKm, txHeightM: tv.heightM,
+                rxXKm: observer.xKm, rxYKm: observer.yKm, rxHeightM: observer.heightM,
+                frequencyHz: tv.carrierHz, settings: settings.propagation
+            )
+            let antGain = RadioPropagationModel.antennaGainDB(
+                txAntenna: tv.antenna, txHeightM: tv.heightM,
+                rxAntenna: observer.antenna, rxHeightM: observer.heightM,
+                frequencyHz: tv.carrierHz, path: report
+            )
+            let rxPowerDB = Double(tv.powerDB) + report.relativeGainDB + antGain + observer.gainDB
+            let fieldPulse = 0.90 + 0.10 * sin(2.0 * .pi * (tv.system.video.frameRate * 2.0) * time + Double(idx))
+            let peakLin = pow(10.0, rxPowerDB / 10.0) * fieldPulse
+
+            // 1) Vision carrier spike
+            depositSignal(into: &linearPower, startHz: startHz, binHz: binHz,
+                          centerHz: tv.carrierHz, halfWidthHz: max(120_000, binHz * 1.3),
+                          peakLinear: peakLin, flatTop: false)
+            // 2) Lower vestigial sideband (-0.75 MHz ... 0)
+            depositSignal(into: &linearPower, startHz: startHz, binHz: binHz,
+                          centerHz: tv.carrierHz - 375_000, halfWidthHz: max(375_000, binHz * 1.2),
+                          peakLinear: peakLin * 0.22, flatTop: true, tiltDB: 6.0)
+            // 3) Upper luminance VSB video sideband (0 ... +4.2 / +6.0 MHz)
+            let videoBW = tv.system.videoMHz * 1_000_000.0
+            depositSignal(into: &linearPower, startHz: startHz, binHz: binHz,
+                          centerHz: tv.carrierHz + videoBW * 0.5, halfWidthHz: max(videoBW * 0.5, binHz * 1.4),
+                          peakLinear: peakLin * 0.16, flatTop: true, tiltDB: -8.0)
+            // 4) Chroma subcarrier (+3.58 / +4.43 MHz)
+            depositSignal(into: &linearPower, startHz: startHz, binHz: binHz,
+                          centerHz: tv.chromaSubcarrierHz, halfWidthHz: max(220_000, binHz * 1.2),
+                          peakLinear: peakLin * 0.24, flatTop: false)
+            // 5) FM sound carrier (+4.5 / +6.5 MHz, -10 dB relative to vision peak)
+            depositSignal(into: &linearPower, startHz: startHz, binHz: binHz,
+                          centerHz: tv.soundCarrierHz, halfWidthHz: max(100_000, binHz * 1.25),
+                          peakLinear: peakLin * 0.35, flatTop: false)
+        }
+
         // 4. Convert summed linear power back to dB (-100 ... 0 dB).
         var powerDB = [Float](repeating: -100, count: n)
         for k in 0..<n {
