@@ -1020,7 +1020,7 @@ struct TVCRTControls: View {
         .onChange(of: maxLines) { _ in clampLines() }
         .popover(isPresented: $showingPanel) {
             ScrollView {
-            TVServicePanel(title: "CRT display") {
+            TVServicePanel(title: "CRT display", width: 400) {
                 HStack(spacing: 24) {
                     displaySwitch($enabled, title: "CRT display")
                     displaySwitch($hdr, title: "HDR phosphor brightness").disabled(!enabled)

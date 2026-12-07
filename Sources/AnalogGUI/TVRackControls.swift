@@ -266,12 +266,16 @@ struct TVRackHeader: View {
 
 struct TVServicePanel<Content: View>: View {
     let title: String
+    var width: CGFloat = 360
     @ViewBuilder var content: Content
     var body: some View {
         VStack(alignment: .leading,spacing: 12) {
-            Text(L(title)).font(.system(size: 12,weight: .semibold))
+            Text(L(title))
+                .font(.system(size: 12,weight: .semibold))
+                .lineLimit(2)
+                .fixedSize(horizontal: false,vertical: true)
             content
-        }.padding(18).frame(width: 340).foregroundStyle(.white)
+        }.padding(18).frame(width: width,alignment: .leading).foregroundStyle(.white)
             .background(Color(white: 0.1)).environment(\.colorScheme,.dark)
     }
 }

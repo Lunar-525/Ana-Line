@@ -878,7 +878,7 @@ private struct RadioFreePanoramaSubheader: View {
                 .buttonStyle(.plain)
                 .help(L("Free spectrum probe location & gain (also draggable on the propagation map)"))
                 .popover(isPresented: $probePopover) {
-                    TVServicePanel(title: L("Free Panorama Probe")) {
+                    TVServicePanel(title: L("Free Panorama Probe"), width: 450) {
                         VStack(spacing: 10) {
                             HStack {
                                 RadioRotaryParameter(
@@ -1234,8 +1234,24 @@ private struct RadioFreePanoramaWaterfall: View {
                             }
                         }
                         if model.settings.interferers.count < RadioSceneSettings.interfererSlots {
-                            Button(String(format: L("Add Interferer at %@"), RadioFrequencyFormat.mhz(viewCenterAbs, digits: 3))) {
-                                model.addInterferer(kind: .bandNoise, nearHz: viewCenterAbs)
+                            Menu(String(format: L("Add Interferer at %@"), RadioFrequencyFormat.mhz(viewCenterAbs, digits: 3))) {
+                                ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                                    Menu(L(category.rawValue)) {
+                                        ForEach(RadioInterfererKind.kinds(in: category), id: \.self) { kind in
+                                            Button(L(kind.rawValue)) {
+                                                model.addInterferer(kind: kind, nearHz: viewCenterAbs)
+                                            }
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Menu(L("Real-World Presets")) {
+                                    ForEach(RadioInterfererPreset.catalog) { preset in
+                                        Button(L(preset.title)) {
+                                            model.addInterferer(preset: preset, nearHz: viewCenterAbs, useSuggestedFrequency: false)
+                                        }
+                                    }
+                                }
                             }
                         }
                         Divider()
@@ -2391,6 +2407,28 @@ private struct RadioLocalWidebandWaterfall: View {
                         }
                         Button(L("Full Simulated Band (1.8–3000 MHz)")) {
                             onSpanChange(RadioLocalWidebandViewport.fullBandSpanHz, bandMid)
+                        }
+                        if model.settings.interferers.count < RadioSceneSettings.interfererSlots {
+                            Divider()
+                            Menu(String(format: L("Add Interferer at %@"), RadioFrequencyFormat.mhz(activeCenter, digits: 3))) {
+                                ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                                    Menu(L(category.rawValue)) {
+                                        ForEach(RadioInterfererKind.kinds(in: category), id: \.self) { kind in
+                                            Button(L(kind.rawValue)) {
+                                                model.addInterferer(kind: kind, nearHz: activeCenter)
+                                            }
+                                        }
+                                    }
+                                }
+                                Divider()
+                                Menu(L("Real-World Presets")) {
+                                    ForEach(RadioInterfererPreset.catalog) { preset in
+                                        Button(L(preset.title)) {
+                                            model.addInterferer(preset: preset, nearHz: activeCenter, useSuggestedFrequency: false)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -1252,4 +1252,90 @@ final class RadioSceneUITests: XCTestCase {
         XCTAssertEqual(jumped, 2_412_000_000, accuracy: 5_000_000)
         XCTAssertEqual(model.settings.receivers[0].tuningHz, jumped, accuracy: 1)
     }
+
+    @MainActor func testExpandedInterfererCatalogCustomizationDSPAndLegacyDecode() async throws {
+        // 1. Every one of the 17 interferer waveforms validates, synthesizes finite RF energy in DSP,
+        //    and synthesizes cleanly in the local wideband panorama.
+        XCTAssertEqual(RadioInterfererKind.allCases.count, 17)
+        for kind in RadioInterfererKind.allCases {
+            var settings = RadioSceneSettings()
+            var rx = RadioSceneRX()
+            rx.tuningHz = 100_000_000
+            settings.receivers = [rx]
+            settings.noiseDB = -110
+
+            var jam = RadioSceneInterferer()
+            jam.applyKindDefaults(kind, preservePower: false)
+            jam.carrierHz = 100_000_000
+            jam.powerDB = 6
+            jam.dutyCycle = max(0.35, jam.dutyCycle)
+            jam.spectralTiltDB = -6
+            jam.driftHz = max(jam.driftHz, 1_500)
+            jam.amDepth = max(jam.amDepth, 0.35)
+            jam.customName = "Test \(kind.shortCode)"
+            settings.interferers = [jam]
+            try settings.validate()
+
+            let processor = RadioSceneProcessor(startSample: 0)
+            var peakDB: Float = -140
+            for _ in 0..<8 {
+                let f = try await processor.process(settings: settings, clips: [:]).frame
+                if let env = f.receptions[rx.id]?.environment {
+                    XCTAssertFalse(env.powerDB.contains { !$0.isFinite }, "\(kind.rawValue) produced non-finite spectrum bins")
+                    peakDB = max(peakDB, env.powerDB.max() ?? -140)
+                }
+            }
+            XCTAssertGreaterThan(peakDB, -55, "\(kind.rawValue) must inject measurable RF energy into RX window")
+
+            var wbPeakDB: Float = -120
+            for step in 0..<10 {
+                let t = 0.004 + Double(step) * 0.011
+                let wb = RadioLocalWidebandSynthesizer.synthesize(
+                    settings: settings,
+                    soloedTX: [],
+                    observer: .init(xKm: 0, yKm: 0, heightM: 20, gainDB: 0, antenna: .init()),
+                    centerHz: 100_000_000,
+                    spanHz: 2_000_000,
+                    time: t
+                )
+                XCTAssertFalse(wb.powerDB.contains { !$0.isFinite }, "\(kind.rawValue) wideband bins must be finite")
+                wbPeakDB = max(wbPeakDB, wb.powerDB.max() ?? -120)
+            }
+            XCTAssertGreaterThan(wbPeakDB, -60, "\(kind.rawValue) must appear in local wideband panorama")
+        }
+
+        // 2. Presets, duplication, custom fields, and undo/redo
+        let model = RadioSceneModel()
+        let preset = try XCTUnwrap(RadioInterfererPreset.catalog.first { $0.id == "microwave-245" })
+        let created = try XCTUnwrap(model.addInterferer(preset: preset, useSuggestedFrequency: true))
+        XCTAssertEqual(created.kind, .microwaveOven)
+        XCTAssertEqual(created.carrierHz, 2_450_000_000, accuracy: 1)
+        let dup = try XCTUnwrap(model.duplicateInterferer(created.id))
+        XCTAssertEqual(model.settings.interferers.count, 2)
+        XCTAssertNotEqual(dup.id, created.id)
+        XCTAssertEqual(dup.kind, .microwaveOven)
+        model.undo()
+        XCTAssertEqual(model.settings.interferers.count, 1)
+
+        // 3. Backward-compatible decoding of legacy interferer JSON (without new customization keys)
+        let legacyJSON = """
+        {
+          "id": "11111111-2222-3333-4444-555555555555",
+          "enabled": true,
+          "kind": "Comb Spurs",
+          "carrierHz": 145000000,
+          "powerDB": -3,
+          "bandwidthHz": 120000,
+          "rateHz": 2.0,
+          "positionKm": 1.0,
+          "positionYKm": -0.5,
+          "heightM": 30.0
+        }
+        """.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(RadioSceneInterferer.self, from: legacyJSON)
+        XCTAssertEqual(decoded.kind, .combSpurs)
+        XCTAssertEqual(decoded.lineCount, 7)
+        XCTAssertEqual(decoded.dutyCycle, 0.25, accuracy: 1e-6)
+        XCTAssertEqual(decoded.customName, "")
+    }
 }

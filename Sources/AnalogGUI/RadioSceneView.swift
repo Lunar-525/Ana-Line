@@ -551,9 +551,30 @@ private struct RadioSceneMixerHeader: View {
             .overlay(Rectangle().stroke(.white.opacity(0.1), lineWidth: 0.5))
 
             Menu {
-                ForEach(RadioInterfererKind.allCases, id: \.self) { kind in
-                    Button(L(kind.rawValue)) {
-                        onAddInterferer(kind)
+                ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                    Menu(L(category.rawValue)) {
+                        ForEach(RadioInterfererKind.kinds(in: category), id: \.self) { kind in
+                            Button(L(kind.rawValue)) {
+                                onAddInterferer(kind)
+                            }
+                        }
+                    }
+                }
+                Divider()
+                Menu(L("Real-World Presets")) {
+                    ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                        let items = RadioInterfererPreset.catalog.filter { $0.category == category }
+                        if !items.isEmpty {
+                            Section(L(category.rawValue)) {
+                                ForEach(items) { preset in
+                                    Button(L(preset.title)) {
+                                        if let created = model.addInterferer(preset: preset, useSuggestedFrequency: false) {
+                                            _ = created
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if !interferers.isEmpty {
@@ -705,6 +726,11 @@ private struct RadioSceneMixerRack: View {
                                     if let created = model.addInterferer(kind: kind) {
                                         scrollToStation = created.id
                                     }
+                                },
+                                onAddPreset: { preset in
+                                    if let created = model.addInterferer(preset: preset, useSuggestedFrequency: false) {
+                                        scrollToStation = created.id
+                                    }
                                 }
                             )
                             .frame(width: 72, height: 254)
@@ -776,38 +802,94 @@ private struct RadioSceneInterfererCard: View {
     @State private var details = false
     private var color: Color { interfererColor(index) }
 
-    private var showsBandwidth: Bool { interferer.kind != .cwTone && interferer.kind != .broadbandImpulse }
-    private var showsRate: Bool {
-        interferer.kind == .sweepChirp || interferer.kind == .pulseRadar || interferer.kind == .broadbandImpulse
+    private var kindShortLabel: String { interferer.kind.shortCode }
+
+    private var lineCountDoubleBinding: Binding<Double> {
+        Binding(
+            get: { Double(interferer.lineCount) },
+            set: { interferer.lineCount = min(RadioSceneInterferer.lineCountRange.upperBound,
+                                              max(RadioSceneInterferer.lineCountRange.lowerBound, Int($0.rounded()))) }
+        )
     }
 
-    private var kindShortLabel: String {
-        switch interferer.kind {
-        case .cwTone: "CW"
-        case .bandNoise: "NOISE"
-        case .sweepChirp: "CHIRP"
-        case .pulseRadar: "PULSE"
-        case .combSpurs: "SPURS"
-        case .broadbandImpulse: "ARC"
-        }
+    private var customNameBinding: Binding<String> {
+        Binding(
+            get: { interferer.customName },
+            set: { interferer.customName = String($0.prefix(40)) }
+        )
     }
 
     private var metaLine: String {
         switch interferer.kind {
-        case .cwTone: return "CW 2k"
-        case .broadbandImpulse: return String(format: "%.0f Hz", interferer.rateHz)
-        case .sweepChirp, .pulseRadar:
+        case .cwTone:
+            if interferer.fmDeviationHz > 50 {
+                return String(format: "FM ±%.1fk", interferer.fmDeviationHz / 1_000)
+            }
+            return "CW 2k"
+        case .broadbandImpulse, .ignitionSpark:
+            return String(format: "%.0fHz·%.0f%%", interferer.rateHz, interferer.dutyCycle * 100)
+        case .powerLineArc, .microwaveOven:
+            return String(format: "%.0fk·%.0fHz", interferer.bandwidthHz / 1_000, interferer.modRateHz)
+        case .sweepChirp, .pulseRadar, .othrWoodpecker, .ionosonde, .bubbleJammer:
             return String(format: "%.0fk·%.1fHz", interferer.bandwidthHz / 1_000, interferer.rateHz)
-        case .bandNoise, .combSpurs:
+        case .freqHopper:
+            return String(format: "%dch·%.0fHz", interferer.lineCount, interferer.rateHz)
+        case .combSpurs, .combNoise, .multiToneJam, .smpsHum:
+            return String(format: "%d×·%.0fk", interferer.lineCount, interferer.bandwidthHz / 1_000)
+        case .plcBroadband:
+            let notches = max(1, min(4, interferer.lineCount / 3))
+            return String(format: "%.0fk·%dN", interferer.bandwidthHz / 1_000, notches)
+        case .bandNoise:
             return String(format: "BW %.0fk", interferer.bandwidthHz / 1_000)
         }
     }
 
     private var footerLabel: String {
+        if !interferer.customName.trimmingCharacters(in: .whitespaces).isEmpty {
+            return interferer.customName
+        }
         if model.settings.propagation.dimension == .twoD {
             return String(format: "(%.1f,%.1f)k", interferer.positionKm, interferer.positionYKm)
         }
         return String(format: "%.1fkm·%.0fm", interferer.positionKm, interferer.heightM)
+    }
+
+    private var rateLabel: String {
+        switch interferer.kind {
+        case .pulseRadar, .othrWoodpecker: "PRF"
+        case .freqHopper: "Hop Rate"
+        case .sweepChirp, .ionosonde: "Sweep Rate"
+        case .ignitionSpark: "Spark Rate"
+        case .broadbandImpulse: "Arc Density"
+        case .plcBroadband: "MAC Burst"
+        case .bubbleJammer: "Bubble Rate"
+        default: "Rate"
+        }
+    }
+
+    private var lineCountLabel: String {
+        switch interferer.kind {
+        case .freqHopper: "Channels"
+        case .multiToneJam: "Tones"
+        case .plcBroadband: "Notches"
+        case .smpsHum: "Harmonics"
+        default: "Lines"
+        }
+    }
+
+    private var modRateLabel: String {
+        switch interferer.kind {
+        case .smpsHum, .powerLineArc, .microwaveOven: "Mains / Hum"
+        case .pulseRadar: "Scan Rate"
+        default: "AM Rate"
+        }
+    }
+
+    private var popoverTitle: String {
+        let namePart = interferer.customName.trimmingCharacters(in: .whitespaces).isEmpty
+            ? L(interferer.kind.rawValue)
+            : "\(interferer.customName) (\(L(interferer.kind.rawValue)))"
+        return "J\(index + 1) · \(namePart) · \(RadioFrequencyFormat.mhz(interferer.carrierHz, digits: 3))"
     }
 
     var body: some View {
@@ -854,16 +936,22 @@ private struct RadioSceneInterfererCard: View {
                     .help(L("Remove interferer"))
                 }
 
-                // Row 2: Waveform kind hardware selector (19pt, matches TX mode picker)
+                // Row 2: Categorized waveform kind hardware selector (19pt, matches TX mode picker)
                 Menu {
-                    ForEach(RadioInterfererKind.allCases, id: \.self) { kind in
-                        Button {
-                            interferer.kind = kind
-                        } label: {
-                            if interferer.kind == kind {
-                                Label(L(kind.rawValue), systemImage: "checkmark")
-                            } else {
-                                Text(L(kind.rawValue))
+                    ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                        Section(L(category.rawValue)) {
+                            ForEach(RadioInterfererKind.kinds(in: category), id: \.self) { kind in
+                                Button {
+                                    var updated = interferer
+                                    updated.applyKindDefaults(kind, preservePower: true)
+                                    interferer = updated
+                                } label: {
+                                    if interferer.kind == kind {
+                                        Label(L(kind.rawValue), systemImage: "checkmark")
+                                    } else {
+                                        Text(L(kind.rawValue))
+                                    }
+                                }
                             }
                         }
                     }
@@ -953,7 +1041,7 @@ private struct RadioSceneInterfererCard: View {
                         .opacity(active ? 1 : 0.28)
                 }
 
-                // Row 6: Details & Position Button (19pt, aligned with TX source button)
+                // Row 6: Details & Customization Button (19pt, aligned with TX source button)
                 Button {
                     details = true
                 } label: {
@@ -972,7 +1060,7 @@ private struct RadioSceneInterfererCard: View {
                     .overlay(Rectangle().stroke(active ? color.opacity(0.45) : .white.opacity(0.12), lineWidth: 0.5))
                 }
                 .buttonStyle(.plain)
-                .help(L("Click to configure interferer bandwidth, rate, position & height"))
+                .help(L("Click to customize interferer waveform, modulation, duty cycle, drift, presets & position"))
             }
             .padding(.horizontal, 5)
             .padding(.vertical, 4)
@@ -989,8 +1077,26 @@ private struct RadioSceneInterfererCard: View {
         .contextMenu {
             Button(active ? L("Power Off") : L("Power On")) { interferer.enabled.toggle() }
             Menu(L("Interferer Type")) {
-                ForEach(RadioInterfererKind.allCases, id: \.self) { kind in
-                    Button(L(kind.rawValue)) { interferer.kind = kind }
+                ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                    Menu(L(category.rawValue)) {
+                        ForEach(RadioInterfererKind.kinds(in: category), id: \.self) { kind in
+                            Button(L(kind.rawValue)) {
+                                var updated = interferer
+                                updated.applyKindDefaults(kind, preservePower: true)
+                                interferer = updated
+                            }
+                        }
+                    }
+                }
+            }
+            Menu(L("Load Preset")) {
+                ForEach(RadioInterfererPreset.catalog) { preset in
+                    Button(L(preset.title)) {
+                        var updated = interferer
+                        updated.applyPreset(preset, applySuggestedFrequency: false)
+                        updated.customName = String(L(preset.title).prefix(40))
+                        interferer = updated
+                    }
                 }
             }
             if !model.settings.receivers.isEmpty {
@@ -1004,6 +1110,11 @@ private struct RadioSceneInterfererCard: View {
             }
             Divider()
             Button(L("Configure Channel…")) { details = true }
+            if model.settings.interferers.count < RadioSceneSettings.interfererSlots {
+                Button(L("Duplicate Interferer")) {
+                    model.duplicateInterferer(interferer.id)
+                }
+            }
             Button(L("Reset Power to 0 dB")) { interferer.powerDB = 0 }
             Divider()
             Button(L("Remove interferer"), role: .destructive) {
@@ -1011,9 +1122,98 @@ private struct RadioSceneInterfererCard: View {
             }
         }
         .popover(isPresented: $details) {
-            TVServicePanel(title: "J\(index + 1) · \(L(interferer.kind.rawValue)) · \(RadioFrequencyFormat.mhz(interferer.carrierHz, digits: 3))") {
-                VStack(spacing: 10) {
-                    HStack(spacing: 10) {
+            TVServicePanel(title: popoverTitle, width: 516) {
+                VStack(alignment: .leading, spacing: 10) {
+                    // Top Bar: Custom Label + Type Picker + Scenario Presets
+                    HStack(spacing: 8) {
+                        TextField(L("Custom Label (optional)"), text: customNameBinding)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 10, design: .monospaced))
+                            .frame(width: 140)
+
+                        Menu {
+                            ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                                Section(L(category.rawValue)) {
+                                    ForEach(RadioInterfererKind.kinds(in: category), id: \.self) { kind in
+                                        Button {
+                                            var updated = interferer
+                                            updated.applyKindDefaults(kind, preservePower: true)
+                                            interferer = updated
+                                        } label: {
+                                            if interferer.kind == kind {
+                                                Label(L(kind.rawValue), systemImage: "checkmark")
+                                            } else {
+                                                Text(L(kind.rawValue))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "waveform.path")
+                                    .font(.system(size: 9))
+                                Text(L(interferer.kind.rawValue))
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(color.opacity(0.16), in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(color.opacity(0.45), lineWidth: 0.6))
+                        }
+                        .menuStyle(.borderlessButton)
+
+                        Menu {
+                            ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                                let items = RadioInterfererPreset.catalog.filter { $0.category == category }
+                                if !items.isEmpty {
+                                    Section(L(category.rawValue)) {
+                                        ForEach(items) { preset in
+                                            Button(L(preset.title)) {
+                                                var updated = interferer
+                                                updated.applyPreset(preset, applySuggestedFrequency: false)
+                                                updated.customName = String(L(preset.title).prefix(40))
+                                                interferer = updated
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Divider()
+                            Menu(L("Apply Preset & Tune to Typical Band")) {
+                                ForEach(RadioInterfererPreset.catalog.filter { $0.suggestedFrequencyHz != nil }) { preset in
+                                    Button("\(L(preset.title)) (\(RadioFrequencyFormat.mhz(preset.suggestedFrequencyHz ?? 0, digits: 2)))") {
+                                        var updated = interferer
+                                        updated.applyPreset(preset, applySuggestedFrequency: true)
+                                        updated.customName = String(L(preset.title).prefix(40))
+                                        interferer = updated
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "sparkles")
+                                    .font(.system(size: 9))
+                                Text(L("Presets"))
+                                    .font(.system(size: 10, weight: .medium))
+                            }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.white.opacity(0.18), lineWidth: 0.6))
+                        }
+                        .menuStyle(.borderlessButton)
+
+                        Spacer(minLength: 0)
+                    }
+
+                    Divider().opacity(0.2)
+
+                    // Section 1: RF Carrier, Power, Bandwidth, Spectral Tilt
+                    HStack(alignment: .bottom, spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(L("Carrier Frequency")).font(.system(size: 9)).foregroundStyle(TVPropagationPalette.muted)
                             RadioVFOControl(
@@ -1031,26 +1231,128 @@ private struct RadioSceneInterfererCard: View {
                             .frame(width: 148)
                         }
                         TVRotaryParameter(name: "Power", value: $interferer.powerDB, range: RadioSceneInterferer.powerRange, initial: -6, step: 0.5, unit: "dB", digits: 1)
+                        RadioRotaryParameter(name: "WIDTH", value: $interferer.bandwidthHz, range: RadioSceneInterferer.bandwidthRange, initial: 36_000, scale: 1000, step: 1, unit: "kHz", digits: 1)
+                        TVRotaryParameter(name: "Tilt", value: $interferer.spectralTiltDB, range: RadioSceneInterferer.spectralTiltRange, initial: 0, step: 0.5, unit: "dB", digits: 1)
                     }
-                    if showsBandwidth || showsRate {
-                        HStack {
-                            if showsBandwidth {
-                                RadioRotaryParameter(name: "WIDTH", value: $interferer.bandwidthHz, range: RadioSceneInterferer.bandwidthRange, initial: 30_000, scale: 1000, step: 1, unit: "kHz", digits: 0)
+
+                    Divider().opacity(0.2)
+
+                    // Section 2: Waveform Timing, Lines/Channels & Pattern
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 10) {
+                            RadioRotaryParameter(name: rateLabel, value: $interferer.rateHz, range: RadioSceneInterferer.rateRange, initial: 2.5, step: 0.2, unit: "Hz", digits: 2)
+                            RadioRotaryParameter(name: "Duty", value: $interferer.dutyCycle, range: RadioSceneInterferer.dutyCycleRange, initial: 0.25, step: 0.02, digits: 0, percent: true)
+                            if interferer.kind.usesLineCount {
+                                RadioRotaryParameter(name: lineCountLabel, value: lineCountDoubleBinding, range: 2...32, initial: 7, step: 1, unit: "", digits: 0)
                             }
-                            if showsRate {
-                                RadioRotaryParameter(name: "RATE", value: $interferer.rateHz, range: RadioSceneInterferer.rateRange, initial: 2.5, step: 0.2, unit: "Hz", digits: 1)
+                            RadioRotaryParameter(name: "Jitter", value: $interferer.jitter, range: RadioSceneInterferer.jitterRange, initial: 0.15, step: 0.02, digits: 0, percent: true)
+                        }
+
+                        if interferer.kind.usesSweepMode || interferer.kind == .cwTone {
+                            HStack(spacing: 6) {
+                                Text(L("Pattern"))
+                                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(TVPropagationPalette.muted)
+                                ForEach(RadioInterfererSweepMode.allCases, id: \.self) { mode in
+                                    let selected = interferer.sweepMode == mode
+                                    Button {
+                                        interferer.sweepMode = mode
+                                    } label: {
+                                        Text(L(mode.rawValue))
+                                            .font(.system(size: 9, weight: selected ? .bold : .medium, design: .monospaced))
+                                            .padding(.horizontal, 7)
+                                            .padding(.vertical, 3)
+                                            .background(selected ? color.opacity(0.28) : Color.white.opacity(0.06),
+                                                        in: RoundedRectangle(cornerRadius: 3))
+                                            .overlay(RoundedRectangle(cornerRadius: 3)
+                                                .stroke(selected ? color.opacity(0.8) : .white.opacity(0.14), lineWidth: 0.6))
+                                            .foregroundStyle(selected ? color : TVPropagationPalette.ink.opacity(0.85))
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                                Spacer(minLength: 0)
                             }
                         }
                     }
-                    HStack {
+
+                    Divider().opacity(0.2)
+
+                    // Section 3: Modulation, Drift & Mains Hum Shaping
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            RadioRotaryParameter(name: "FM Dev", value: $interferer.fmDeviationHz, range: RadioSceneInterferer.fmDeviationRange, initial: 0, scale: 1000, step: 0.5, unit: "kHz", digits: 1)
+                            RadioRotaryParameter(name: "Drift", value: $interferer.driftHz, range: RadioSceneInterferer.driftRange, initial: 0, scale: 1000, step: 0.2, unit: "kHz", digits: 1)
+                            RadioRotaryParameter(name: "AM Depth", value: $interferer.amDepth, range: RadioSceneInterferer.amDepthRange, initial: 0, step: 0.02, digits: 0, percent: true)
+                            RadioRotaryParameter(name: modRateLabel, value: $interferer.modRateHz, range: RadioSceneInterferer.modRateRange, initial: 50, step: 1, unit: "Hz", digits: 1)
+                        }
+
+                        // Quick AC mains & rectifier hum frequency buttons (50/60/100/120 Hz)
+                        HStack(spacing: 5) {
+                            Text(L("Quick Hum / Mains:"))
+                                .font(.system(size: 8.5, design: .monospaced))
+                                .foregroundStyle(TVPropagationPalette.muted)
+                            ForEach([50.0, 60.0, 100.0, 120.0], id: \.self) { hz in
+                                let activeHz = abs(interferer.modRateHz - hz) < 0.5
+                                Button {
+                                    interferer.modRateHz = hz
+                                    if interferer.amDepth < 0.05 { interferer.amDepth = 0.55 }
+                                } label: {
+                                    Text(String(format: "%.0f Hz", hz))
+                                        .font(.system(size: 8.5, weight: activeHz ? .bold : .medium, design: .monospaced))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 2)
+                                        .background(activeHz ? color.opacity(0.22) : Color.white.opacity(0.05),
+                                                    in: RoundedRectangle(cornerRadius: 3))
+                                        .overlay(RoundedRectangle(cornerRadius: 3)
+                                            .stroke(activeHz ? color.opacity(0.75) : .white.opacity(0.12), lineWidth: 0.5))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                    }
+
+                    Divider().opacity(0.2)
+
+                    // Section 4: Spatial Position & Antenna
+                    HStack(spacing: 10) {
                         RadioRotaryParameter(name: "Position X", value: $interferer.positionKm, range: -10...10, initial: 0.8, step: 0.1, unit: "km")
                         if model.settings.propagation.dimension == .twoD {
                             RadioRotaryParameter(name: "Position Y", value: $interferer.positionYKm, range: -10...10, initial: -0.6, step: 0.1, unit: "km")
                         }
                         RadioRotaryParameter(name: "Antenna Height", value: $interferer.heightM, range: 2...300, initial: 25, step: 2, unit: "m", digits: 0)
+                        Spacer(minLength: 4)
+                        VStack(alignment: .trailing, spacing: 3) {
+                            Text(L("Antenna")).font(.system(size: 9)).foregroundStyle(TVPropagationPalette.muted)
+                            RadioAntennaButton(antenna: $interferer.antenna, frequencyHz: $interferer.carrierHz,
+                                               station: "J\(index + 1)", accent: color, height: 22)
+                        }
                     }
+
                     Divider().opacity(0.2)
-                    HStack {
+
+                    // Footer Actions
+                    HStack(spacing: 8) {
+                        Button {
+                            var updated = interferer
+                            updated.applyKindDefaults(interferer.kind, preservePower: true)
+                            interferer = updated
+                        } label: {
+                            Label(L("Reset Defaults"), systemImage: "arrow.counterclockwise")
+                        }
+                        .buttonStyle(.bordered)
+                        .font(.system(size: 10))
+
+                        if model.settings.interferers.count < RadioSceneSettings.interfererSlots {
+                            Button {
+                                model.duplicateInterferer(interferer.id)
+                            } label: {
+                                Label(L("Duplicate"), systemImage: "plus.square.on.square")
+                            }
+                            .buttonStyle(.bordered)
+                            .font(.system(size: 10))
+                        }
+
                         Spacer()
                         Button(role: .destructive) {
                             details = false
@@ -1062,6 +1364,7 @@ private struct RadioSceneInterfererCard: View {
                         .font(.system(size: 10))
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }
@@ -1089,7 +1392,7 @@ private struct RadioInterfererVerticalPreview: View {
                 let top = max(0, y(halfBW)), bottom = min(plot, y(-halfBW))
                 if bottom > top {
                     context.fill(Path(CGRect(x: 0, y: top, width: width, height: max(1, bottom - top))),
-                                 with: .color(color.opacity(0.16)))
+                                 with: .color(color.opacity(0.14)))
                 }
 
                 var centerLine = Path()
@@ -1098,55 +1401,174 @@ private struct RadioInterfererVerticalPreview: View {
                 context.stroke(centerLine, with: .color(active ? color.opacity(0.45) : .white.opacity(0.15)),
                                style: StrokeStyle(lineWidth: 0.6, dash: [2, 2]))
 
+                let tiltFactor = CGFloat(max(-0.4, min(0.4, Double(interferer.spectralTiltDB) / 36.0)))
+                let topPeakX = max(2, peakX * (1.0 + tiltFactor))
+                let botPeakX = max(2, peakX * (1.0 - tiltFactor))
+
                 switch interferer.kind {
                 case .cwTone:
-                    var spike = Path()
-                    spike.move(to: CGPoint(x: 0, y: plot / 2))
-                    spike.addLine(to: CGPoint(x: peakX, y: plot / 2))
-                    context.stroke(spike, with: .color(color), lineWidth: 1.8)
+                    if interferer.fmDeviationHz > 500 {
+                        var wave = Path()
+                        let spanY = max(4, bottom - top)
+                        for s in 0...16 {
+                            let frac = CGFloat(s) / 16
+                            let py = top + frac * spanY
+                            let px = peakX * (0.45 + 0.55 * abs(sin(frac * .pi)))
+                            if s == 0 { wave.move(to: CGPoint(x: 0, y: py)) }
+                            wave.addLine(to: CGPoint(x: px, y: py))
+                        }
+                        context.stroke(wave, with: .color(color), lineWidth: 1.3)
+                    } else {
+                        var spike = Path()
+                        spike.move(to: CGPoint(x: 0, y: plot / 2))
+                        spike.addLine(to: CGPoint(x: peakX, y: plot / 2))
+                        context.stroke(spike, with: .color(color), lineWidth: 1.8)
+                    }
 
                 case .bandNoise, .pulseRadar:
-                    let rect = CGRect(x: 0, y: top, width: peakX, height: max(2, bottom - top))
-                    context.fill(Path(rect), with: .linearGradient(Gradient(colors: [color.opacity(0.14), color.opacity(0.55)]),
-                                                                   startPoint: .zero, endPoint: CGPoint(x: peakX, y: 0)))
-                    var border = Path()
-                    border.move(to: CGPoint(x: 0, y: top))
-                    border.addLine(to: CGPoint(x: peakX, y: top))
-                    border.addLine(to: CGPoint(x: peakX, y: bottom))
-                    border.addLine(to: CGPoint(x: 0, y: bottom))
-                    context.stroke(border, with: .color(color),
+                    var poly = Path()
+                    poly.move(to: CGPoint(x: 0, y: top))
+                    poly.addLine(to: CGPoint(x: topPeakX, y: top))
+                    poly.addLine(to: CGPoint(x: botPeakX, y: bottom))
+                    poly.addLine(to: CGPoint(x: 0, y: bottom))
+                    poly.closeSubpath()
+                    context.fill(poly, with: .linearGradient(Gradient(colors: [color.opacity(0.14), color.opacity(0.55)]),
+                                                             startPoint: .zero, endPoint: CGPoint(x: peakX, y: 0)))
+                    context.stroke(poly, with: .color(color),
                                    style: StrokeStyle(lineWidth: 1, dash: interferer.kind == .pulseRadar ? [3, 2] : []))
 
-                case .sweepChirp:
+                case .sweepChirp, .ionosonde:
                     var diag = Path()
-                    diag.move(to: CGPoint(x: 2, y: bottom))
-                    diag.addLine(to: CGPoint(x: peakX, y: top))
-                    context.stroke(diag, with: .color(color), lineWidth: 1.4)
-                    var sweep2 = Path()
-                    sweep2.move(to: CGPoint(x: 2, y: (top + bottom) * 0.5))
-                    sweep2.addLine(to: CGPoint(x: peakX * 0.65, y: top))
-                    context.stroke(sweep2, with: .color(color.opacity(0.45)), lineWidth: 0.9)
+                    switch interferer.sweepMode {
+                    case .down:
+                        diag.move(to: CGPoint(x: 2, y: top))
+                        diag.addLine(to: CGPoint(x: peakX, y: bottom))
+                    case .triangle:
+                        diag.move(to: CGPoint(x: 2, y: bottom))
+                        diag.addLine(to: CGPoint(x: peakX, y: (top + bottom) * 0.5))
+                        diag.addLine(to: CGPoint(x: 2, y: top))
+                    default:
+                        diag.move(to: CGPoint(x: 2, y: bottom))
+                        diag.addLine(to: CGPoint(x: peakX, y: top))
+                    }
+                    context.stroke(diag, with: .color(color), lineWidth: interferer.kind == .ionosonde ? 1.6 : 1.3)
+                    var echo = Path()
+                    echo.move(to: CGPoint(x: 2, y: (top + bottom) * 0.5))
+                    echo.addLine(to: CGPoint(x: peakX * 0.65, y: interferer.sweepMode == .down ? bottom : top))
+                    context.stroke(echo, with: .color(color.opacity(0.45)), lineWidth: 0.9)
 
-                case .combSpurs:
-                    let lines = 7
-                    let spacing = max(500.0, interferer.bandwidthHz / Double(lines - 1))
+                case .freqHopper:
+                    let hops = max(3, min(12, interferer.lineCount))
+                    let stepY = max(2, (bottom - top) / CGFloat(hops))
+                    for k in 0..<hops {
+                        let py = top + (CGFloat(k) + 0.5) * stepY
+                        let x0 = CGFloat((k * 37) % 5) / 5.0 * (peakX * 0.45)
+                        let w = max(4, peakX * 0.45)
+                        context.fill(Path(CGRect(x: x0, y: py - max(1, stepY * 0.3), width: min(peakX - x0, w), height: max(1.6, stepY * 0.55))),
+                                     with: .color(color.opacity(0.85)))
+                    }
+
+                case .multiToneJam:
+                    let lines = max(2, min(14, interferer.lineCount))
+                    let spacing = max(200.0, interferer.bandwidthHz / Double(lines - 1))
+                    let startOffset = -Double(lines - 1) * 0.5 * spacing
+                    for k in 0..<lines {
+                        let py = y(startOffset + Double(k) * spacing)
+                        guard py >= 0 && py <= plot else { continue }
+                        let len = peakX * CGFloat(0.55 + 0.4 * abs(sin(Double(k) * 1.618)))
+                        var spur = Path()
+                        spur.move(to: CGPoint(x: 0, y: py))
+                        spur.addLine(to: CGPoint(x: len, y: py))
+                        context.stroke(spur, with: .color(color), lineWidth: 1.2)
+                    }
+
+                case .bubbleJammer:
+                    var wave = Path()
+                    let spanY = max(6, bottom - top)
+                    for s in 0...20 {
+                        let frac = CGFloat(s) / 20
+                        let py = top + frac * spanY
+                        let px = peakX * (0.3 + 0.65 * abs(sin(frac * .pi * 3.5)))
+                        if s == 0 { wave.move(to: CGPoint(x: px, y: py)) }
+                        else { wave.addLine(to: CGPoint(x: px, y: py)) }
+                    }
+                    context.stroke(wave, with: .color(color), lineWidth: 1.5)
+
+                case .combNoise:
+                    let teeth = max(2, min(10, interferer.lineCount))
+                    let spacing = max(500.0, interferer.bandwidthHz / Double(teeth - 1))
+                    let startOffset = -Double(teeth - 1) * 0.5 * spacing
+                    let h = max(2, (bottom - top) / CGFloat(teeth * 2))
+                    for k in 0..<teeth {
+                        let py = y(startOffset + Double(k) * spacing)
+                        guard py >= 0 && py <= plot else { continue }
+                        context.fill(Path(CGRect(x: 0, y: py - h * 0.5, width: peakX * 0.85, height: h)),
+                                     with: .color(color.opacity(0.65)))
+                    }
+
+                case .othrWoodpecker:
+                    let bars = 5
+                    let stepY = max(3, (bottom - top) / CGFloat(bars))
+                    for k in 0..<bars {
+                        let py = top + CGFloat(k) * stepY
+                        var bar = Path()
+                        bar.move(to: CGPoint(x: 0, y: py + stepY * 0.6))
+                        bar.addLine(to: CGPoint(x: peakX, y: py))
+                        context.stroke(bar, with: .color(color), lineWidth: 1.4)
+                    }
+
+                case .combSpurs, .smpsHum:
+                    let lines = max(2, min(16, interferer.lineCount))
+                    let spacing = max(200.0, interferer.bandwidthHz / Double(lines - 1))
                     let startOffset = -Double(lines - 1) * 0.5 * spacing
                     for k in 0..<lines {
                         let py = y(startOffset + Double(k) * spacing)
                         guard py >= 0 && py <= plot else { continue }
                         var spur = Path()
                         spur.move(to: CGPoint(x: 0, y: py))
-                        spur.addLine(to: CGPoint(x: peakX * 0.85, y: py))
+                        if interferer.kind == .smpsHum {
+                            spur.addCurve(to: CGPoint(x: peakX * 0.85, y: py + 1.2),
+                                          control1: CGPoint(x: peakX * 0.3, y: py - 1.5),
+                                          control2: CGPoint(x: peakX * 0.6, y: py + 1.8))
+                        } else {
+                            spur.addLine(to: CGPoint(x: peakX * 0.85, y: py))
+                        }
                         context.stroke(spur, with: .color(color), lineWidth: 1.1)
                     }
 
-                case .broadbandImpulse:
-                    for row in stride(from: CGFloat(4), to: plot - 2, by: 8) {
+                case .plcBroadband:
+                    let rect = CGRect(x: 0, y: top, width: peakX, height: max(2, bottom - top))
+                    context.fill(Path(rect), with: .color(color.opacity(0.45)))
+                    let notchCount = max(1, min(4, interferer.lineCount / 3))
+                    let notchFracs: [CGFloat] = notchCount == 1 ? [0.5] : (notchCount == 2 ? [0.22, 0.74] : (notchCount == 3 ? [0.22, 0.47, 0.74] : [0.22, 0.47, 0.74, 0.88]))
+                    for nf in notchFracs {
+                        let ny = top + nf * (bottom - top)
+                        context.fill(Path(CGRect(x: 0, y: ny - 2, width: peakX + 1, height: 4)),
+                                     with: .color(.black.opacity(0.85)))
+                    }
+
+                case .microwaveOven:
+                    var arch = Path()
+                    let spanY = max(6, bottom - top)
+                    for s in 0...16 {
+                        let frac = CGFloat(s) / 16
+                        let py = top + frac * spanY
+                        let px = peakX * sin(frac * .pi)
+                        if s == 0 { arch.move(to: CGPoint(x: 0, y: py)) }
+                        arch.addLine(to: CGPoint(x: px, y: py))
+                    }
+                    arch.closeSubpath()
+                    context.fill(arch, with: .color(color.opacity(0.42)))
+                    context.stroke(arch, with: .color(color), lineWidth: 1.2)
+
+                case .powerLineArc, .ignitionSpark, .broadbandImpulse:
+                    let strideY: CGFloat = interferer.kind == .ignitionSpark ? 6 : 8
+                    for row in stride(from: max(2, top), to: min(plot - 2, bottom), by: strideY) {
                         let len = peakX * (0.35 + 0.65 * abs(sin(row * 1.7)))
                         var arc = Path()
                         arc.move(to: CGPoint(x: 0, y: row))
                         arc.addLine(to: CGPoint(x: len, y: row))
-                        context.stroke(arc, with: .color(color.opacity(0.75)), lineWidth: 0.9)
+                        context.stroke(arc, with: .color(color.opacity(0.8)), lineWidth: interferer.kind == .powerLineArc ? 1.2 : 0.9)
                     }
                 }
 
@@ -1177,43 +1599,60 @@ private struct RadioInterfererVerticalPreview: View {
 private struct RadioInterfererAddSlotCard: View {
     let count: Int
     let onAdd: (RadioInterfererKind) -> Void
+    let onAddPreset: (RadioInterfererPreset) -> Void
     private let jamRed = interfererColor(0)
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 5) {
             Text(String(format: "JAM %d/%d", count, RadioSceneSettings.interfererSlots))
                 .font(.system(size: 7.5, weight: .bold, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(jamRed.opacity(0.85))
-                .padding(.top, 8)
+                .padding(.top, 7)
 
-            Button {
-                onAdd(.bandNoise)
+            Menu {
+                ForEach(RadioInterfererCategory.allCases, id: \.self) { category in
+                    Menu(L(category.rawValue)) {
+                        ForEach(RadioInterfererKind.kinds(in: category), id: \.self) { kind in
+                            Button(L(kind.rawValue)) { onAdd(kind) }
+                        }
+                    }
+                }
+                Divider()
+                Menu(L("Real-World Presets")) {
+                    ForEach(RadioInterfererPreset.catalog) { preset in
+                        Button(L(preset.title)) { onAddPreset(preset) }
+                    }
+                }
             } label: {
-                VStack(spacing: 4) {
+                VStack(spacing: 3) {
                     Image(systemName: "plus.circle")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                         .foregroundStyle(jamRed)
                     Text(L("Add JAM"))
-                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
                         .foregroundStyle(TVPropagationPalette.ink)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
+                .padding(.vertical, 7)
                 .background(jamRed.opacity(0.08))
                 .overlay(Rectangle().stroke(jamRed.opacity(0.4), lineWidth: 0.6))
+            } primaryAction: {
+                onAdd(.bandNoise)
             }
-            .buttonStyle(.plain)
+            .menuStyle(.borderlessButton)
             .padding(.horizontal, 5)
             .help(L("Add an independent RF interferer strip next to TX channels (up to 8)"))
 
-            VStack(spacing: 3) {
+            VStack(spacing: 2.5) {
                 quickKind("Noise", .bandNoise)
-                quickKind("CW", .cwTone)
-                quickKind("Chirp", .sweepChirp)
-                quickKind("Pulse", .pulseRadar)
-                quickKind("Spurs", .combSpurs)
-                quickKind("Arc", .broadbandImpulse)
+                quickKind("SMPS", .smpsHum)
+                quickKind("PL Arc", .powerLineArc)
+                quickKind("PLC", .plcBroadband)
+                quickKind("OTHR", .othrWoodpecker)
+                quickKind("FHSS", .freqHopper)
+                quickKind("Bubble", .bubbleJammer)
+                quickKind("MWave", .microwaveOven)
             }
             .padding(.horizontal, 5)
 
@@ -1233,7 +1672,7 @@ private struct RadioInterfererAddSlotCard: View {
                 .font(.system(size: 7.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(TVPropagationPalette.muted)
                 .frame(maxWidth: .infinity)
-                .frame(height: 17)
+                .frame(height: 16)
                 .background(Color.white.opacity(0.04))
                 .overlay(Rectangle().stroke(.white.opacity(0.1), lineWidth: 0.5))
         }
@@ -2014,7 +2453,7 @@ private struct RadioSceneTXCard: View {
             }
         }
         .popover(isPresented: $details) {
-            TVServicePanel(title: "CH \(index + 1) · \(station.mode.rawValue) · \(RadioFrequencyFormat.mhz(station.carrierHz, digits: 3))") {
+            TVServicePanel(title: "CH \(index + 1) · \(station.mode.rawValue) · \(RadioFrequencyFormat.mhz(station.carrierHz, digits: 3))", width: 410) {
                 VStack(spacing: 10) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -2749,7 +3188,7 @@ private struct RadioSceneRXCard: View {
             }
         }
         .popover(isPresented: $details) {
-            TVServicePanel(title: "RX \(index + 1) · \(RadioFrequencyFormat.mhz(station.tuningHz, digits: 4))") {
+            TVServicePanel(title: "RX \(index + 1) · \(RadioFrequencyFormat.mhz(station.tuningHz, digits: 4))", width: 450) {
                 VStack(spacing: 10) {
                     HStack {
                         if !station.parameters.usesNativeAmateur(station.mode) {
@@ -3403,7 +3842,7 @@ private struct RadioAPRSInspectorPopover: View {
         let packets = display.visibleAPRSPackets
         let phase = enabled ? snap.phase : .idle
 
-        return TVServicePanel(title: L("APRS 1200 · Bell 202 / AX.25 Decoder")) {
+        return TVServicePanel(title: L("APRS 1200 · Bell 202 / AX.25 Decoder"), width: 476) {
             VStack(alignment: .leading, spacing: 8) {
                 // 1. Pipeline Stage Bar
                 HStack(spacing: 4) {
@@ -3705,7 +4144,7 @@ private struct RadioPOCSAGInspectorPopover: View {
         let messages = display.visiblePOCSAGMessages
         let phase = enabled ? snap.phase : .idle
 
-        return TVServicePanel(title: String(format: L("POCSAG %@ bps · Live Batch & BCH(31,21) Decoder"), settings.baudRate.label)) {
+        return TVServicePanel(title: String(format: L("POCSAG %@ bps · Live Batch & BCH(31,21) Decoder"), settings.baudRate.label), width: 506) {
             VStack(alignment: .leading, spacing: 8) {
                 // 1. State Machine Pipeline Bar
                 HStack(spacing: 4) {
@@ -4194,7 +4633,7 @@ private struct RadioLoRaInspectorPopover: View {
         let packets = display.visibleLoRaPackets
         let phase = enabled ? snap.phase : .idle
 
-        return TVServicePanel(title: "LoRa \(settings.spreadingFactor.label) · \(settings.bandwidth.label) · CSS FFT De-Chirp") {
+        return TVServicePanel(title: "LoRa \(settings.spreadingFactor.label) · \(settings.bandwidth.label) · CSS FFT De-Chirp", width: 466) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 4) {
                     stageBadge("IDLE", active: phase == .idle, color: TVPropagationPalette.muted)
@@ -4607,7 +5046,7 @@ private struct RadioSSTVMonitorPopover: View {
         let phase = enabled ? snap.phase : .idle
         let cgImage = snap.image.flatMap(makeSSTVCGImage(from:))
 
-        return TVServicePanel(title: "SSTV · \(snap.detectedMode.rawValue) (\(snap.detectedMode.dimensions))") {
+        return TVServicePanel(title: "SSTV · \(snap.detectedMode.rawValue) (\(snap.detectedMode.dimensions))", width: 396) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 4) {
                     stageBadge("IDLE", active: phase == .idle, color: TVPropagationPalette.muted)
@@ -4800,7 +5239,7 @@ private struct RadioFT8InspectorPopover: View {
         let messages = display.visibleFT8Messages
         let phase = enabled ? snap.phase : .idle
 
-        return TVServicePanel(title: "FT8 · \(settings.speedMode.shortLabel) · 8-FSK") {
+        return TVServicePanel(title: "FT8 · \(settings.speedMode.shortLabel) · 8-FSK", width: 426) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 4) {
                     stageBadge("IDLE", active: phase == .idle, color: TVPropagationPalette.muted)
@@ -5016,7 +5455,7 @@ private struct RadioC4FMInspectorPopover: View {
         let snap = display.c4fmDecode ?? C4FMDecodeSnapshot()
         let frames = display.visibleC4FMFrames
 
-        return TVServicePanel(title: "4-FSK / C4FM · \(settings.symbolRate.label) · 4-Level Eye") {
+        return TVServicePanel(title: "4-FSK / C4FM · \(settings.symbolRate.label) · 4-Level Eye", width: 456) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text(String(format: "EVM %.1f%%", snap.evmPercent))
@@ -5673,7 +6112,7 @@ private struct RadioEnvironmentInspector: View {
     @Binding var tab: RadioEnvironmentTab
 
     var body: some View {
-        TVServicePanel(title: L("Shared Radio Environment · 1.8–3000 MHz")) {
+        TVServicePanel(title: L("Shared Radio Environment · 1.8–3000 MHz"), width: 460) {
             VStack(alignment: .leading, spacing: 10) {
                 RadioDarkTabStrip(
                     options: RadioEnvironmentTab.allCases,
@@ -5681,7 +6120,7 @@ private struct RadioEnvironmentInspector: View {
                     label: { $0.title },
                     height: 22
                 )
-                .frame(width: 310)
+                .frame(maxWidth: .infinity)
 
                 switch tab {
                 case .channel:
@@ -5727,7 +6166,7 @@ private struct RadioEnvironmentInspector: View {
                     }
                 }
             }
-            .frame(width: 320)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

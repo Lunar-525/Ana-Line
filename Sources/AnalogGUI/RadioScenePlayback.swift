@@ -1478,33 +1478,34 @@ final class RadioSceneModel: ObservableObject {
         return withUndoRecord(L("Add Interferer")) {
             let slot = settings.interferers.count
             var jam = RadioSceneInterferer()
-            jam.kind = kind
-            let baseFreq: Double
-            if let nearHz {
-                baseFreq = nearHz
-            } else if environmentFreeMode {
-                baseFreq = settings.panoramaProbe.centerHz
-            } else if let id = environmentReceiverID,
-                      let rx = settings.receivers.first(where: { $0.id == id }) {
-                baseFreq = rx.tuningHz
-            } else {
-                baseFreq = settings.transmitters.first(where: \.enabled)?.carrierHz ?? RadioSceneSettings.defaultFrequencyHz
-            }
+            jam.applyKindDefaults(kind, preservePower: false)
+            let baseFreq = resolvedNewInterfererFrequency(nearHz: nearHz)
             let offsets: [Double] = [0, 18_000, -18_000, 42_000, -42_000, 80_000, -80_000, 120_000]
             jam.carrierHz = RadioFrequencyFormat.clamped(baseFreq + offsets[slot % offsets.count])
-            switch kind {
-            case .cwTone:
-                jam.powerDB = -3; jam.bandwidthHz = 2_000; jam.rateHz = 2.0
-            case .bandNoise:
-                jam.powerDB = -6; jam.bandwidthHz = 36_000; jam.rateHz = 2.5
-            case .sweepChirp:
-                jam.powerDB = -3; jam.bandwidthHz = 120_000; jam.rateHz = 1.5
-            case .pulseRadar:
-                jam.powerDB = 0; jam.bandwidthHz = 80_000; jam.rateHz = 12.0
-            case .combSpurs:
-                jam.powerDB = -6; jam.bandwidthHz = 150_000; jam.rateHz = 2.0
-            case .broadbandImpulse:
-                jam.powerDB = 3; jam.bandwidthHz = 200_000; jam.rateHz = 18.0
+            let angle = Double(slot) * (.pi / 4) + 0.4
+            let radius = 0.7 + Double(slot % 3) * 0.45
+            jam.positionKm = (cos(angle) * radius * 10).rounded() / 10
+            jam.positionYKm = (sin(angle) * radius * 10).rounded() / 10
+            jam.heightM = 25
+            settings.interferers.append(jam)
+            markSessionDirty()
+            bumpStructure()
+            return jam
+        }
+    }
+
+    @discardableResult
+    func addInterferer(preset: RadioInterfererPreset, nearHz: Double? = nil, useSuggestedFrequency: Bool = false) -> RadioSceneInterferer? {
+        guard settings.interferers.count < RadioSceneSettings.interfererSlots else { return nil }
+        return withUndoRecord(L("Add Interferer")) {
+            let slot = settings.interferers.count
+            var jam = RadioSceneInterferer()
+            jam.applyPreset(preset, applySuggestedFrequency: useSuggestedFrequency)
+            jam.customName = String(L(preset.title).prefix(40))
+            if !useSuggestedFrequency || preset.suggestedFrequencyHz == nil {
+                let baseFreq = resolvedNewInterfererFrequency(nearHz: nearHz)
+                let offsets: [Double] = [0, 18_000, -18_000, 42_000, -42_000, 80_000, -80_000, 120_000]
+                jam.carrierHz = RadioFrequencyFormat.clamped(baseFreq + offsets[slot % offsets.count])
             }
             let angle = Double(slot) * (.pi / 4) + 0.4
             let radius = 0.7 + Double(slot % 3) * 0.45
@@ -1518,6 +1519,32 @@ final class RadioSceneModel: ObservableObject {
         }
     }
 
+    @discardableResult
+    func duplicateInterferer(_ id: UUID) -> RadioSceneInterferer? {
+        guard settings.interferers.count < RadioSceneSettings.interfererSlots,
+              let source = settings.interferers.first(where: { $0.id == id }) else { return nil }
+        return withUndoRecord(L("Duplicate Interferer")) {
+            var copy = source
+            copy.id = UUID()
+            copy.carrierHz = RadioFrequencyFormat.clamped(source.carrierHz + max(12_000, min(80_000, source.bandwidthHz * 0.5)))
+            copy.positionKm = min(10, max(-10, ((source.positionKm + 0.4) * 10).rounded() / 10))
+            settings.interferers.append(copy)
+            markSessionDirty()
+            bumpStructure()
+            return copy
+        }
+    }
+
+    private func resolvedNewInterfererFrequency(nearHz: Double?) -> Double {
+        if let nearHz { return nearHz }
+        if environmentFreeMode { return settings.panoramaProbe.centerHz }
+        if let id = environmentReceiverID,
+           let rx = settings.receivers.first(where: { $0.id == id }) {
+            return rx.tuningHz
+        }
+        return settings.transmitters.first(where: \.enabled)?.carrierHz ?? RadioSceneSettings.defaultFrequencyHz
+    }
+
     func editInterferer(_ id: UUID, _ body: (inout RadioSceneInterferer) -> Void) {
         guard let n = settings.interferers.firstIndex(where: { $0.id == id }) else { return }
         withUndoRecord("JAM \(n + 1)", coalesceKey: "jam:\(id.uuidString)") {
@@ -1528,7 +1555,8 @@ final class RadioSceneModel: ObservableObject {
             stationSignal(id).notify()
             mapSignal.notify()
             if before.carrierHz != after.carrierHz || before.enabled != after.enabled ||
-               before.kind != after.kind || before.bandwidthHz != after.bandwidthHz {
+               before.kind != after.kind || before.effectiveBandwidthHz != after.effectiveBandwidthHz ||
+               before.customName != after.customName {
                 markerSignal.notify()
             }
         }

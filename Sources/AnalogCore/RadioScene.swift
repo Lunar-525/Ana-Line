@@ -217,31 +217,231 @@ public struct RadioSceneRX: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public enum RadioInterfererCategory: String, CaseIterable, Codable, Sendable {
+    case ewJamming = "EW & Broadcast Jammers"
+    case radarAndUtility = "Radar & Utility"
+    case emcAndHousehold = "EMC & Household RFI"
+}
+
+public enum RadioInterfererSweepMode: String, CaseIterable, Codable, Sendable {
+    case up = "Up"
+    case down = "Down"
+    case triangle = "Triangle"
+    case random = "Random"
+}
+
 public enum RadioInterfererKind: String, CaseIterable, Codable, Sendable {
+    // EW & Broadcast Jammers
     case cwTone = "CW Tone"
     case bandNoise = "Band Noise"
     case sweepChirp = "Sweep Chirp"
+    case freqHopper = "Freq Hopper"
+    case multiToneJam = "Multi-Tone Jam"
+    case bubbleJammer = "Bubble Jammer"
+    case combNoise = "Comb Noise"
+    // Radar & Utility
     case pulseRadar = "Pulse / Radar"
+    case othrWoodpecker = "OTHR Radar"
+    case ionosonde = "Ionosonde"
+    // EMC & Household RFI
     case combSpurs = "Comb Spurs"
+    case smpsHum = "SMPS Charger"
+    case powerLineArc = "Powerline Arc"
+    case plcBroadband = "PLC / HomePlug"
+    case ignitionSpark = "Ignition Spark"
+    case microwaveOven = "Microwave Oven"
     case broadbandImpulse = "Impulse Arc"
+
+    public var category: RadioInterfererCategory {
+        switch self {
+        case .cwTone, .bandNoise, .sweepChirp, .freqHopper, .multiToneJam, .bubbleJammer, .combNoise:
+            return .ewJamming
+        case .pulseRadar, .othrWoodpecker, .ionosonde:
+            return .radarAndUtility
+        case .combSpurs, .smpsHum, .powerLineArc, .plcBroadband, .ignitionSpark, .microwaveOven, .broadbandImpulse:
+            return .emcAndHousehold
+        }
+    }
+
+    public static func kinds(in category: RadioInterfererCategory) -> [RadioInterfererKind] {
+        allCases.filter { $0.category == category }
+    }
+
+    public var shortCode: String {
+        switch self {
+        case .cwTone: "CW"
+        case .bandNoise: "NOISE"
+        case .sweepChirp: "CHIRP"
+        case .freqHopper: "FHSS"
+        case .multiToneJam: "MTONE"
+        case .bubbleJammer: "BUBBL"
+        case .combNoise: "CNOIS"
+        case .pulseRadar: "PULSE"
+        case .othrWoodpecker: "OTHR"
+        case .ionosonde: "IONO"
+        case .combSpurs: "SPURS"
+        case .smpsHum: "SMPS"
+        case .powerLineArc: "PLARC"
+        case .plcBroadband: "PLC"
+        case .ignitionSpark: "SPARK"
+        case .microwaveOven: "MWAVE"
+        case .broadbandImpulse: "ARC"
+        }
+    }
+
+    public var usesLineCount: Bool {
+        switch self {
+        case .combSpurs, .combNoise, .multiToneJam, .freqHopper, .smpsHum, .plcBroadband:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var usesSweepMode: Bool {
+        switch self {
+        case .sweepChirp, .freqHopper, .othrWoodpecker, .ionosonde, .microwaveOven:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public var usesDutyCycle: Bool {
+        switch self {
+        case .pulseRadar, .othrWoodpecker, .ionosonde, .freqHopper, .bubbleJammer,
+             .powerLineArc, .plcBroadband, .ignitionSpark, .microwaveOven, .broadbandImpulse:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+/// Real-world RFI and electronic-warfare interferer scenario preset.
+public struct RadioInterfererPreset: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let category: RadioInterfererCategory
+    public let kind: RadioInterfererKind
+    public let suggestedFrequencyHz: Double?
+    public let powerDB: Float
+    public let bandwidthHz: Double
+    public let rateHz: Double
+    public let dutyCycle: Double
+    public let lineCount: Int
+    public let sweepMode: RadioInterfererSweepMode
+    public let driftHz: Double
+    public let fmDeviationHz: Double
+    public let amDepth: Double
+    public let modRateHz: Double
+    public let jitter: Double
+    public let spectralTiltDB: Float
+
+    public static let catalog: [RadioInterfererPreset] = [
+        .init(id: "smps-charger", title: "Cheap SMPS Wall Charger", category: .emcAndHousehold,
+              kind: .smpsHum, suggestedFrequencyHz: 7_100_000, powerDB: -4,
+              bandwidthHz: 200_000, rateHz: 2.0, dutyCycle: 1.0, lineCount: 9,
+              sweepMode: .up, driftHz: 3_200, fmDeviationHz: 450, amDepth: 0.70, modRateHz: 100, jitter: 0.18, spectralTiltDB: -4),
+        .init(id: "plarc-50hz", title: "HV Powerline Corona (50 Hz)", category: .emcAndHousehold,
+              kind: .powerLineArc, suggestedFrequencyHz: 14_150_000, powerDB: 0,
+              bandwidthHz: 420_000, rateHz: 50.0, dutyCycle: 0.30, lineCount: 7,
+              sweepMode: .random, driftHz: 0, fmDeviationHz: 0, amDepth: 0.85, modRateHz: 50, jitter: 0.45, spectralTiltDB: -3),
+        .init(id: "plarc-60hz", title: "HV Powerline Corona (60 Hz)", category: .emcAndHousehold,
+              kind: .powerLineArc, suggestedFrequencyHz: 14_150_000, powerDB: 0,
+              bandwidthHz: 420_000, rateHz: 60.0, dutyCycle: 0.30, lineCount: 7,
+              sweepMode: .random, driftHz: 0, fmDeviationHz: 0, amDepth: 0.85, modRateHz: 60, jitter: 0.45, spectralTiltDB: -3),
+        .init(id: "plc-homeplug", title: "HomePlug AV Powerline (PLC)", category: .emcAndHousehold,
+              kind: .plcBroadband, suggestedFrequencyHz: 7_050_000, powerDB: -6,
+              bandwidthHz: 460_000, rateHz: 16.0, dutyCycle: 0.88, lineCount: 9,
+              sweepMode: .up, driftHz: 0, fmDeviationHz: 0, amDepth: 0.12, modRateHz: 50, jitter: 0.15, spectralTiltDB: -4),
+        .init(id: "microwave-245", title: "2.45 GHz Microwave Oven", category: .emcAndHousehold,
+              kind: .microwaveOven, suggestedFrequencyHz: 2_450_000_000, powerDB: 4,
+              bandwidthHz: 340_000, rateHz: 50.0, dutyCycle: 0.46, lineCount: 7,
+              sweepMode: .triangle, driftHz: 18_000, fmDeviationHz: 22_000, amDepth: 0.90, modRateHz: 50, jitter: 0.25, spectralTiltDB: 0),
+        .init(id: "ignition-4cyl", title: "4-Cyl Engine Ignition Spark", category: .emcAndHousehold,
+              kind: .ignitionSpark, suggestedFrequencyHz: 50_100_000, powerDB: 2,
+              bandwidthHz: 380_000, rateHz: 42.0, dutyCycle: 0.14, lineCount: 7,
+              sweepMode: .up, driftHz: 12_000, fmDeviationHz: 0, amDepth: 0.10, modRateHz: 0.8, jitter: 0.22, spectralTiltDB: -5),
+        .init(id: "othr-29b6", title: "29B6 / Woodpecker OTHR", category: .radarAndUtility,
+              kind: .othrWoodpecker, suggestedFrequencyHz: 14_200_000, powerDB: 2,
+              bandwidthHz: 48_000, rateHz: 40.0, dutyCycle: 0.36, lineCount: 7,
+              sweepMode: .up, driftHz: 0, fmDeviationHz: 8_000, amDepth: 0.20, modRateHz: 1.2, jitter: 0.06, spectralTiltDB: 0),
+        .init(id: "ionosonde-hf", title: "HF Chirp Ionosonde", category: .radarAndUtility,
+              kind: .ionosonde, suggestedFrequencyHz: 10_000_000, powerDB: 0,
+              bandwidthHz: 280_000, rateHz: 0.45, dutyCycle: 0.78, lineCount: 7,
+              sweepMode: .up, driftHz: 0, fmDeviationHz: 1_500, amDepth: 0.0, modRateHz: 50, jitter: 0.02, spectralTiltDB: 0),
+        .init(id: "chirp-radar", title: "Rotating Chirp Surveillance Radar", category: .radarAndUtility,
+              kind: .pulseRadar, suggestedFrequencyHz: 1_280_000_000, powerDB: 3,
+              bandwidthHz: 120_000, rateHz: 18.0, dutyCycle: 0.12, lineCount: 7,
+              sweepMode: .up, driftHz: 0, fmDeviationHz: 42_000, amDepth: 0.85, modRateHz: 0.6, jitter: 0.08, spectralTiltDB: 0),
+        .init(id: "bubble-sw", title: "Shortwave Bubble Jammer", category: .ewJamming,
+              kind: .bubbleJammer, suggestedFrequencyHz: 9_600_000, powerDB: 0,
+              bandwidthHz: 14_000, rateHz: 14.0, dutyCycle: 0.72, lineCount: 7,
+              sweepMode: .random, driftHz: 800, fmDeviationHz: 2_400, amDepth: 0.25, modRateHz: 7.0, jitter: 0.55, spectralTiltDB: 0),
+        .init(id: "multitone-jam", title: "Broadcast Multi-Tone Jammer", category: .ewJamming,
+              kind: .multiToneJam, suggestedFrequencyHz: 11_750_000, powerDB: -2,
+              bandwidthHz: 18_000, rateHz: 2.6, dutyCycle: 1.0, lineCount: 10,
+              sweepMode: .random, driftHz: 300, fmDeviationHz: 650, amDepth: 0.30, modRateHz: 5.5, jitter: 0.30, spectralTiltDB: 0),
+        .init(id: "fhss-jam", title: "FHSS Tactical Hopping Jammer", category: .ewJamming,
+              kind: .freqHopper, suggestedFrequencyHz: 145_500_000, powerDB: 0,
+              bandwidthHz: 180_000, rateHz: 22.0, dutyCycle: 0.85, lineCount: 16,
+              sweepMode: .random, driftHz: 0, fmDeviationHz: 4_000, amDepth: 0.0, modRateHz: 50, jitter: 0.18, spectralTiltDB: 0),
+        .init(id: "comb-noise", title: "Multi-Channel Comb Noise", category: .ewJamming,
+              kind: .combNoise, suggestedFrequencyHz: 433_920_000, powerDB: -3,
+              bandwidthHz: 240_000, rateHz: 2.0, dutyCycle: 1.0, lineCount: 8,
+              sweepMode: .up, driftHz: 0, fmDeviationHz: 0, amDepth: 0.15, modRateHz: 4.0, jitter: 0.10, spectralTiltDB: 0),
+        .init(id: "siren-spot", title: "FM Siren Spot Jammer", category: .ewJamming,
+              kind: .cwTone, suggestedFrequencyHz: 145_000_000, powerDB: 0,
+              bandwidthHz: 12_000, rateHz: 3.5, dutyCycle: 1.0, lineCount: 7,
+              sweepMode: .triangle, driftHz: 0, fmDeviationHz: 6_500, amDepth: 0.40, modRateHz: 3.5, jitter: 0.05, spectralTiltDB: 0)
+    ]
 }
 
 public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
     public static let powerRange: ClosedRange<Float> = -60...24
-    public static let bandwidthRange: ClosedRange<Double> = 1_000...600_000
-    public static let rateRange: ClosedRange<Double> = 0.2...80.0
+    public static let bandwidthRange: ClosedRange<Double> = 200...768_000
+    public static let rateRange: ClosedRange<Double> = 0.05...250.0
+    public static let dutyCycleRange: ClosedRange<Double> = 0.02...1.0
+    public static let lineCountRange: ClosedRange<Int> = 2...32
+    public static let driftRange: ClosedRange<Double> = 0...50_000
+    public static let fmDeviationRange: ClosedRange<Double> = 0...100_000
+    public static let amDepthRange: ClosedRange<Double> = 0...1.0
+    public static let modRateRange: ClosedRange<Double> = 0.2...500.0
+    public static let jitterRange: ClosedRange<Double> = 0...1.0
+    public static let spectralTiltRange: ClosedRange<Float> = -18...18
 
     public var id: UUID
     public var enabled = true
     public var kind: RadioInterfererKind = .bandNoise
+    /// Optional user-assigned label (e.g. "Kitchen Microwave", "Neighbor SMPS").
+    public var customName: String = ""
     /// Absolute center frequency in Hz (1.8 MHz – 3000 MHz).
     public var carrierHz = RadioSceneSettings.defaultFrequencyHz
     /// Relative interference drive (-60...+24 dB before propagation).
     public var powerDB: Float = -6
-    /// Occupied / swept bandwidth in Hz (1 kHz – 600 kHz).
+    /// Occupied / swept bandwidth in Hz (200 Hz – 768 kHz).
     public var bandwidthHz: Double = 30_000
-    /// Sweep / pulse / impulse repetition rate in Hz (0.2 – 80 Hz).
+    /// Sweep / pulse / hop / spark repetition rate in Hz (0.05 – 250 Hz).
     public var rateHz: Double = 2.5
+    /// Active duty cycle or pulse/burst fill ratio (0.02 – 1.0).
+    public var dutyCycle: Double = 0.25
+    /// Number of discrete lines, channels, tones, or PLC notch groups (2 – 32).
+    public var lineCount: Int = 7
+    /// Sweep / hopping direction or scan pattern.
+    public var sweepMode: RadioInterfererSweepMode = .up
+    /// Slow thermal/RPM/oscillator frequency wander in Hz (0 – 50 kHz).
+    public var driftHz: Double = 0
+    /// Intra-pulse chirp / FM warble / phase-noise deviation in Hz (0 – 100 kHz).
+    public var fmDeviationHz: Double = 0
+    /// Amplitude / mains-hum / antenna-scan modulation depth (0 – 1.0).
+    public var amDepth: Double = 0
+    /// AM / AC mains / scan modulation frequency in Hz (0.2 – 500 Hz).
+    public var modRateHz: Double = 50.0
+    /// Timing / frequency / amplitude stochastic jitter (0 – 1.0).
+    public var jitter: Double = 0.15
+    /// Spectral slope across passband in dB (-18 ... +18 dB).
+    public var spectralTiltDB: Float = 0
     /// Horizontal X position in km (-10...10).
     public var positionKm = 0.8
     /// Horizontal Y position in km (-10...10).
@@ -256,16 +456,140 @@ public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
 
     public init(id: UUID = UUID()) { self.id = id }
 
-    public var effectiveBandwidthHz: Double {
-        switch kind {
-        case .cwTone: 2_000
-        case .broadbandImpulse: RadioSceneSettings.sampleRate
-        default: bandwidthHz
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        kind = try c.decodeIfPresent(RadioInterfererKind.self, forKey: .kind) ?? .bandNoise
+        customName = try c.decodeIfPresent(String.self, forKey: .customName) ?? ""
+        carrierHz = try c.decodeIfPresent(Double.self, forKey: .carrierHz) ?? RadioSceneSettings.defaultFrequencyHz
+        powerDB = try c.decodeIfPresent(Float.self, forKey: .powerDB) ?? -6
+        bandwidthHz = try c.decodeIfPresent(Double.self, forKey: .bandwidthHz) ?? 30_000
+        rateHz = try c.decodeIfPresent(Double.self, forKey: .rateHz) ?? 2.5
+        dutyCycle = try c.decodeIfPresent(Double.self, forKey: .dutyCycle) ?? 0.25
+        lineCount = try c.decodeIfPresent(Int.self, forKey: .lineCount) ?? 7
+        sweepMode = try c.decodeIfPresent(RadioInterfererSweepMode.self, forKey: .sweepMode) ?? .up
+        driftHz = try c.decodeIfPresent(Double.self, forKey: .driftHz) ?? 0
+        fmDeviationHz = try c.decodeIfPresent(Double.self, forKey: .fmDeviationHz) ?? 0
+        amDepth = try c.decodeIfPresent(Double.self, forKey: .amDepth) ?? 0
+        modRateHz = try c.decodeIfPresent(Double.self, forKey: .modRateHz) ?? 50.0
+        jitter = try c.decodeIfPresent(Double.self, forKey: .jitter) ?? 0.15
+        spectralTiltDB = try c.decodeIfPresent(Float.self, forKey: .spectralTiltDB) ?? 0
+        positionKm = try c.decodeIfPresent(Double.self, forKey: .positionKm) ?? 0.8
+        positionYKm = try c.decodeIfPresent(Double.self, forKey: .positionYKm) ?? -0.6
+        heightM = try c.decodeIfPresent(Double.self, forKey: .heightM) ?? 25.0
+        antennaConfiguration = try c.decodeIfPresent(RadioAntennaSettings.self, forKey: .antennaConfiguration)
+    }
+
+    public mutating func applyKindDefaults(_ newKind: RadioInterfererKind, preservePower: Bool = true) {
+        kind = newKind
+        switch newKind {
+        case .cwTone:
+            if !preservePower { powerDB = -3 }
+            bandwidthHz = 2_000; rateHz = 2.0; dutyCycle = 1.0; lineCount = 7; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.0; spectralTiltDB = 0
+        case .bandNoise:
+            if !preservePower { powerDB = -6 }
+            bandwidthHz = 36_000; rateHz = 2.5; dutyCycle = 1.0; lineCount = 7; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.1; spectralTiltDB = 0
+        case .sweepChirp:
+            if !preservePower { powerDB = -3 }
+            bandwidthHz = 120_000; rateHz = 1.5; dutyCycle = 1.0; lineCount = 7; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.05; spectralTiltDB = 0
+        case .freqHopper:
+            if !preservePower { powerDB = -2 }
+            bandwidthHz = 160_000; rateHz = 18.0; dutyCycle = 0.85; lineCount = 12; sweepMode = .random
+            driftHz = 0; fmDeviationHz = 3_000; amDepth = 0; modRateHz = 50; jitter = 0.15; spectralTiltDB = 0
+        case .multiToneJam:
+            if !preservePower { powerDB = -4 }
+            bandwidthHz = 20_000; rateHz = 2.5; dutyCycle = 1.0; lineCount = 9; sweepMode = .random
+            driftHz = 200; fmDeviationHz = 500; amDepth = 0.25; modRateHz = 5.0; jitter = 0.25; spectralTiltDB = 0
+        case .bubbleJammer:
+            if !preservePower { powerDB = -2 }
+            bandwidthHz = 14_000; rateHz = 14.0; dutyCycle = 0.72; lineCount = 7; sweepMode = .random
+            driftHz = 600; fmDeviationHz = 2_200; amDepth = 0.20; modRateHz = 7.0; jitter = 0.55; spectralTiltDB = 0
+        case .combNoise:
+            if !preservePower { powerDB = -5 }
+            bandwidthHz = 200_000; rateHz = 2.0; dutyCycle = 1.0; lineCount = 8; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0.10; modRateHz = 4.0; jitter = 0.10; spectralTiltDB = 0
+        case .pulseRadar:
+            if !preservePower { powerDB = 0 }
+            bandwidthHz = 80_000; rateHz = 12.0; dutyCycle = 0.14; lineCount = 7; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 0.8; jitter = 0.05; spectralTiltDB = 0
+        case .othrWoodpecker:
+            if !preservePower { powerDB = 1 }
+            bandwidthHz = 48_000; rateHz = 40.0; dutyCycle = 0.36; lineCount = 7; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 8_000; amDepth = 0.18; modRateHz = 1.2; jitter = 0.06; spectralTiltDB = 0
+        case .ionosonde:
+            if !preservePower { powerDB = 0 }
+            bandwidthHz = 260_000; rateHz = 0.5; dutyCycle = 0.78; lineCount = 7; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 1_200; amDepth = 0; modRateHz = 50; jitter = 0.02; spectralTiltDB = 0
+        case .combSpurs:
+            if !preservePower { powerDB = -6 }
+            bandwidthHz = 150_000; rateHz = 2.0; dutyCycle = 1.0; lineCount = 9; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.0; spectralTiltDB = 0
+        case .smpsHum:
+            if !preservePower { powerDB = -4 }
+            bandwidthHz = 180_000; rateHz = 2.0; dutyCycle = 1.0; lineCount = 9; sweepMode = .up
+            driftHz = 3_000; fmDeviationHz = 400; amDepth = 0.68; modRateHz = 100; jitter = 0.18; spectralTiltDB = -4
+        case .powerLineArc:
+            if !preservePower { powerDB = 0 }
+            bandwidthHz = 400_000; rateHz = 50.0; dutyCycle = 0.28; lineCount = 7; sweepMode = .random
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0.82; modRateHz = 50; jitter = 0.45; spectralTiltDB = -3
+        case .plcBroadband:
+            if !preservePower { powerDB = -6 }
+            bandwidthHz = 440_000; rateHz = 16.0; dutyCycle = 0.88; lineCount = 9; sweepMode = .up
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0.10; modRateHz = 50; jitter = 0.15; spectralTiltDB = -4
+        case .ignitionSpark:
+            if !preservePower { powerDB = 2 }
+            bandwidthHz = 360_000; rateHz = 38.0; dutyCycle = 0.14; lineCount = 7; sweepMode = .up
+            driftHz = 10_000; fmDeviationHz = 0; amDepth = 0.08; modRateHz = 0.8; jitter = 0.22; spectralTiltDB = -5
+        case .microwaveOven:
+            if !preservePower { powerDB = 3 }
+            bandwidthHz = 320_000; rateHz = 50.0; dutyCycle = 0.46; lineCount = 7; sweepMode = .triangle
+            driftHz = 16_000; fmDeviationHz = 20_000; amDepth = 0.88; modRateHz = 50; jitter = 0.25; spectralTiltDB = 0
+        case .broadbandImpulse:
+            if !preservePower { powerDB = 3 }
+            bandwidthHz = 768_000; rateHz = 18.0; dutyCycle = 0.18; lineCount = 7; sweepMode = .random
+            driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.65; spectralTiltDB = 0
         }
     }
 
+    public mutating func applyPreset(_ preset: RadioInterfererPreset, applySuggestedFrequency: Bool = false) {
+        kind = preset.kind
+        powerDB = preset.powerDB
+        bandwidthHz = preset.bandwidthHz
+        rateHz = preset.rateHz
+        dutyCycle = preset.dutyCycle
+        lineCount = preset.lineCount
+        sweepMode = preset.sweepMode
+        driftHz = preset.driftHz
+        fmDeviationHz = preset.fmDeviationHz
+        amDepth = preset.amDepth
+        modRateHz = preset.modRateHz
+        jitter = preset.jitter
+        spectralTiltDB = preset.spectralTiltDB
+        if applySuggestedFrequency, let freq = preset.suggestedFrequencyHz {
+            carrierHz = min(RadioSceneSettings.maxFrequencyHz, max(RadioSceneSettings.minFrequencyHz, freq))
+        }
+    }
+
+    public var effectiveBandwidthHz: Double {
+        let base: Double
+        switch kind {
+        case .cwTone:
+            base = max(2_000, fmDeviationHz * 2.5 + driftHz * 2.0)
+        case .broadbandImpulse:
+            base = max(bandwidthHz, 120_000)
+        default:
+            base = max(200, bandwidthHz + driftHz * 2.0)
+        }
+        return min(RadioSceneSettings.sampleRate, base)
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, enabled, kind, carrierHz, powerDB, bandwidthHz, rateHz
+        case id, enabled, kind, customName, carrierHz, powerDB, bandwidthHz, rateHz
+        case dutyCycle, lineCount, sweepMode, driftHz, fmDeviationHz, amDepth, modRateHz, jitter, spectralTiltDB
         case positionKm, positionYKm, heightM
         case antennaConfiguration = "antenna"
     }
@@ -371,6 +695,15 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
                   jam.powerDB.isFinite, RadioSceneInterferer.powerRange.contains(jam.powerDB),
                   jam.bandwidthHz.isFinite, RadioSceneInterferer.bandwidthRange.contains(jam.bandwidthHz),
                   jam.rateHz.isFinite, RadioSceneInterferer.rateRange.contains(jam.rateHz),
+                  jam.dutyCycle.isFinite, RadioSceneInterferer.dutyCycleRange.contains(jam.dutyCycle),
+                  RadioSceneInterferer.lineCountRange.contains(jam.lineCount),
+                  jam.driftHz.isFinite, RadioSceneInterferer.driftRange.contains(jam.driftHz),
+                  jam.fmDeviationHz.isFinite, RadioSceneInterferer.fmDeviationRange.contains(jam.fmDeviationHz),
+                  jam.amDepth.isFinite, RadioSceneInterferer.amDepthRange.contains(jam.amDepth),
+                  jam.modRateHz.isFinite, RadioSceneInterferer.modRateRange.contains(jam.modRateHz),
+                  jam.jitter.isFinite, RadioSceneInterferer.jitterRange.contains(jam.jitter),
+                  jam.spectralTiltDB.isFinite, RadioSceneInterferer.spectralTiltRange.contains(jam.spectralTiltDB),
+                  jam.customName.count <= 40,
                   jam.positionKm.isFinite, (-10...10).contains(jam.positionKm),
                   jam.positionYKm.isFinite, (-10...10).contains(jam.positionYKm),
                   jam.heightM.isFinite, (2...300).contains(jam.heightM) else {
@@ -666,9 +999,16 @@ private struct SceneInterfererState: Sendable {
     var rfCursor: Int64 = 0
     var amplitude = 0.0
     var phase = 0.0
+    var driftPhase = 0.0
     var lp1I: Float = 0, lp1Q: Float = 0
     var lp2I: Float = 0, lp2Q: Float = 0
+    var tiltI: Float = 0, tiltQ: Float = 0
+    var notch0I: Float = 0, notch0Q: Float = 0
+    var notch1I: Float = 0, notch1Q: Float = 0
+    var notch2I: Float = 0, notch2Q: Float = 0
+    var notch3I: Float = 0, notch3Q: Float = 0
     var impulseEnv: Float = 0
+    var sparkPhase = 0.99
     let seed: UInt64
 
     init(rfStart: Int64, seed: UInt64) {
@@ -683,8 +1023,164 @@ private struct SceneInterfererState: Sendable {
         return z ^ (z >> 31)
     }
 
+    @inline(__always) private static func hashUnit(_ x: UInt64) -> Double {
+        Double(hash(x) & 0x00FF_FFFF) / Double(0x0100_0000)
+    }
+
+    /// Maps normalized cycle fraction [0, 1) according to sweep direction / pattern.
+    @inline(__always) private static func sweepOffset(
+        frac: Double,
+        cycleIndex: Int64,
+        mode: RadioInterfererSweepMode,
+        seed: UInt64
+    ) -> Double {
+        switch mode {
+        case .up:
+            return frac - 0.5
+        case .down:
+            return 0.5 - frac
+        case .triangle:
+            return (frac < 0.5 ? (frac * 2.0) : (2.0 - frac * 2.0)) - 0.5
+        case .random:
+            let a = hashUnit(seed ^ UInt64(bitPattern: cycleIndex &* 0x9E37_79B9)) - 0.5
+            let b = hashUnit(seed ^ UInt64(bitPattern: (cycleIndex + 1) &* 0x9E37_79B9)) - 0.5
+            return a + (b - a) * frac
+        }
+    }
+
+    /// Runs a 2-pole complex low-pass filter on AWGN to synthesize band-limited complex noise.
+    private mutating func fillBandNoise(
+        i: inout [Float],
+        q: inout [Float],
+        count: Int,
+        bandwidthHz: Double,
+        seedXOR: UInt64,
+        gainBoost: Double = 1.0
+    ) {
+        let rate = RadioSceneSettings.sampleRate
+        let (ni, nq) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: seed ^ seedXOR)
+        if bandwidthHz >= rate * 0.92 {
+            var g = Float(gainBoost)
+            if abs(g - 1.0) < 1e-4 {
+                i = ni; q = nq
+            } else {
+                vDSP_vsmul(ni, 1, &g, &i, 1, vDSP_Length(count))
+                vDSP_vsmul(nq, 1, &g, &q, 1, vDSP_Length(count))
+            }
+            return
+        }
+        let fc = max(120.0, min(rate * 0.46, bandwidthHz * 0.5))
+        let alpha = Float(min(0.96, 1.0 - exp(-2.0 * Double.pi * fc / rate)))
+        let normGain = Float(min(18.0, sqrt(rate / max(300.0, bandwidthHz * 0.785)) * gainBoost))
+        var s1I = lp1I, s1Q = lp1Q, s2I = lp2I, s2Q = lp2Q
+        i.withUnsafeMutableBufferPointer { ip in
+            q.withUnsafeMutableBufferPointer { qp in
+                ni.withUnsafeBufferPointer { nip in
+                    nq.withUnsafeBufferPointer { nqp in
+                        let ri = ip.baseAddress!, rq = qp.baseAddress!
+                        let rni = nip.baseAddress!, rnq = nqp.baseAddress!
+                        for n in 0..<count {
+                            s1I += alpha * (rni[n] - s1I)
+                            s1Q += alpha * (rnq[n] - s1Q)
+                            s2I += alpha * (s1I - s2I)
+                            s2Q += alpha * (s1Q - s2Q)
+                            ri[n] = s2I * normGain
+                            rq[n] = s2Q * normGain
+                        }
+                    }
+                }
+            }
+        }
+        lp1I = s1I; lp1Q = s1Q; lp2I = s2I; lp2Q = s2Q
+    }
+
+    /// Synthesizes a complex oscillator whose instantaneous frequency and amplitude
+    /// are evaluated once per 32-sample sub-block (~41.7 us) for real-time speed.
+    private mutating func fillSubBlockCarrier(
+        i: inout [Float],
+        q: inout [Float],
+        count: Int,
+        eval: (Double) -> (freqHz: Double, amp: Float)
+    ) {
+        let rate = RadioSceneSettings.sampleRate
+        let invRate = 1.0 / rate
+        let twoPiOverRate = 2.0 * Double.pi * invRate
+        var x = cos(phase)
+        var y = sin(phase)
+        var ph = phase
+        let block = 32
+        i.withUnsafeMutableBufferPointer { ip in
+            q.withUnsafeMutableBufferPointer { qp in
+                let ri = ip.baseAddress!, rq = qp.baseAddress!
+                var n = 0
+                while n < count {
+                    let end = min(count, n + block)
+                    let t = Double(rfCursor + Int64(n)) * invRate
+                    let (freq, amp) = eval(t)
+                    let dph = twoPiOverRate * freq
+                    let c = cos(dph), s = sin(dph)
+                    if amp == 0 {
+                        for k in n..<end {
+                            ri[k] = 0
+                            rq[k] = 0
+                        }
+                        ph += dph * Double(end - n)
+                        x = cos(ph); y = sin(ph)
+                    } else {
+                        for k in n..<end {
+                            ri[k] = Float(x) * amp
+                            rq[k] = Float(y) * amp
+                            let nx = x * c - y * s
+                            y = x * s + y * c
+                            x = nx
+                        }
+                        ph += dph * Double(end - n)
+                        let norm = hypot(x, y)
+                        if norm > 1e-9 { x /= norm; y /= norm }
+                    }
+                    n = end
+                }
+            }
+        }
+        phase = atan2(y, x)
+    }
+
+    /// Applies one unconditionally stable 1-pole complex notch filter at `offsetHz`.
+    private static func applyComplexNotch(
+        i: inout [Float],
+        q: inout [Float],
+        count: Int,
+        offsetHz: Double,
+        notchWidthHz: Double,
+        stateI: inout Float,
+        stateQ: inout Float
+    ) {
+        let rate = RadioSceneSettings.sampleRate
+        let r = Float(exp(-Double.pi * max(400.0, notchWidthHz) / rate))
+        let oneMinusR = 1.0 - r
+        let w = 2.0 * Double.pi * offsetHz / rate
+        let rc = r * Float(cos(w))
+        let rs = r * Float(sin(w))
+        var sI = stateI, sQ = stateQ
+        i.withUnsafeMutableBufferPointer { ip in
+            q.withUnsafeMutableBufferPointer { qp in
+                let ri = ip.baseAddress!, rq = qp.baseAddress!
+                for n in 0..<count {
+                    let xI = ri[n], xQ = rq[n]
+                    let nI = oneMinusR * xI + rc * sI - rs * sQ
+                    let nQ = oneMinusR * xQ + rs * sI + rc * sQ
+                    sI = nI; sQ = nQ
+                    ri[n] = xI - sI
+                    rq[n] = xQ - sQ
+                }
+            }
+        }
+        stateI = sI; stateQ = sQ
+    }
+
     mutating func process(_ jam: RadioSceneInterferer, count: Int, neededByAnyWindow: Bool) -> SceneTXBaseband {
         let rate = RadioSceneSettings.sampleRate
+        let invRate = 1.0 / rate
         let target = jam.enabled ? pow(10, Double(jam.powerDB) / 20) : 0
 
         if !jam.enabled && amplitude < 1e-6 {
@@ -702,104 +1198,330 @@ private struct SceneInterfererState: Sendable {
         var i = [Float](repeating: 0, count: count)
         var q = [Float](repeating: 0, count: count)
 
+        let bw = max(200.0, min(rate * 0.96, jam.bandwidthHz))
+        let halfBW = bw * 0.5
+        let rateHz = max(0.05, jam.rateHz)
+        let duty = min(1.0, max(0.02, jam.dutyCycle))
+        let jitter = min(1.0, max(0.0, jam.jitter))
+        let fmDev = max(0.0, jam.fmDeviationHz)
+        let driftHz = max(0.0, jam.driftHz)
+        let amDepth = min(1.0, max(0.0, jam.amDepth))
+        let modRate = max(0.2, jam.modRateHz)
+        var consumedAM = false
+        var consumedDrift = false
+
         switch jam.kind {
         case .cwTone:
-            for n in 0..<count { i[n] = 1.0 }
+            if fmDev < 0.5 {
+                for n in 0..<count { i[n] = 1.0 }
+            } else {
+                let sMode = jam.sweepMode
+                let sSeed = seed ^ 0x4357_464D
+                fillSubBlockCarrier(i: &i, q: &q, count: count) { t in
+                    let cyc = t * rateHz
+                    let idx = Int64(floor(cyc))
+                    let frac = cyc - floor(cyc)
+                    let mod: Double
+                    switch sMode {
+                    case .triangle:
+                        mod = sin(2.0 * Double.pi * cyc)
+                    case .up:
+                        mod = frac * 2.0 - 1.0
+                    case .down:
+                        mod = 1.0 - frac * 2.0
+                    case .random:
+                        let h = Self.hashUnit(sSeed ^ UInt64(bitPattern: idx)) * 2.0 - 1.0
+                        mod = h
+                    }
+                    let jNoise = jitter > 0.001
+                        ? (Self.hashUnit(sSeed ^ UInt64(bitPattern: Int64(t * 2_000))) - 0.5) * 2.0 * jitter * 0.35
+                        : 0.0
+                    return (fmDev * (mod + jNoise), 1.0)
+                }
+            }
 
         case .bandNoise:
-            let (ni, nq) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: seed)
-            let fc = max(500.0, min(rate * 0.45, jam.bandwidthHz * 0.5))
-            let alpha = Float(min(0.95, 1.0 - exp(-2.0 * Double.pi * fc / rate)))
-            // Two cascaded one-pole LPFs have noise-equivalent bandwidth ~(pi/4)*2*fc.
-            let normGain = Float(min(12.0, sqrt(rate / max(1_000.0, jam.bandwidthHz * 0.785))))
-            var s1I = lp1I, s1Q = lp1Q, s2I = lp2I, s2Q = lp2Q
-            i.withUnsafeMutableBufferPointer { ip in
-                q.withUnsafeMutableBufferPointer { qp in
-                    ni.withUnsafeBufferPointer { nip in
-                        nq.withUnsafeBufferPointer { nqp in
-                            let ri = ip.baseAddress!, rq = qp.baseAddress!
-                            let rni = nip.baseAddress!, rnq = nqp.baseAddress!
-                            for n in 0..<count {
-                                s1I += alpha * (rni[n] - s1I)
-                                s1Q += alpha * (rnq[n] - s1Q)
-                                s2I += alpha * (s1I - s2I)
-                                s2Q += alpha * (s1Q - s2Q)
-                                ri[n] = s2I * normGain
-                                rq[n] = s2Q * normGain
-                            }
-                        }
-                    }
-                }
-            }
-            lp1I = s1I; lp1Q = s1Q; lp2I = s2I; lp2Q = s2Q
+            fillBandNoise(i: &i, q: &q, count: count, bandwidthHz: bw, seedXOR: 0)
 
         case .sweepChirp:
-            let bw = jam.bandwidthHz
-            let halfBW = bw * 0.5
-            let period = max(0.01, 1.0 / jam.rateHz)
-            var ph = phase
-            let invRate = 1.0 / rate
-            let twoPiOverRate = 2.0 * Double.pi * invRate
-            i.withUnsafeMutableBufferPointer { ip in
-                q.withUnsafeMutableBufferPointer { qp in
-                    let ri = ip.baseAddress!, rq = qp.baseAddress!
-                    for n in 0..<count {
-                        let t = Double(rfCursor + Int64(n)) * invRate
-                        let frac = (t / period).truncatingRemainder(dividingBy: 1.0)
-                        let f = -halfBW + frac * bw
-                        ph += twoPiOverRate * f
-                        ri[n] = Float(cos(ph))
-                        rq[n] = Float(sin(ph))
-                    }
+            let sMode = jam.sweepMode
+            let sSeed = seed ^ 0x5357_4550
+            fillSubBlockCarrier(i: &i, q: &q, count: count) { t in
+                let cyc = t * rateHz
+                let idx = Int64(floor(cyc))
+                let frac = cyc - floor(cyc)
+                var f = Self.sweepOffset(frac: frac, cycleIndex: idx, mode: sMode, seed: sSeed) * bw
+                if fmDev > 1.0 {
+                    f += fmDev * sin(2.0 * Double.pi * max(4.0, modRate) * t)
                 }
+                if jitter > 0.001 {
+                    let j = (Self.hashUnit(sSeed ^ UInt64(bitPattern: idx &* 17)) - 0.5) * bw * 0.12 * jitter
+                    f += j
+                }
+                return (f, 1.0)
             }
-            phase = atan2(sin(ph), cos(ph))
 
-        case .pulseRadar:
-            let (ni, nq) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: seed ^ 0x5055_4c53)
-            let fc = max(500.0, min(rate * 0.45, jam.bandwidthHz * 0.5))
-            let alpha = Float(min(0.95, 1.0 - exp(-2.0 * Double.pi * fc / rate)))
-            let normGain = Float(min(14.0, sqrt(rate / max(1_000.0, jam.bandwidthHz * 0.785)) * 1.35))
-            let periodSamples = max(64.0, rate / jam.rateHz)
-            let dutySamples = max(16.0, periodSamples * 0.14)
-            let edge = max(4.0, min(24.0, dutySamples * 0.12))
-            var s1I = lp1I, s1Q = lp1Q
-            i.withUnsafeMutableBufferPointer { ip in
-                q.withUnsafeMutableBufferPointer { qp in
-                    ni.withUnsafeBufferPointer { nip in
-                        nq.withUnsafeBufferPointer { nqp in
-                            let ri = ip.baseAddress!, rq = qp.baseAddress!
-                            let rni = nip.baseAddress!, rnq = nqp.baseAddress!
-                            for n in 0..<count {
-                                s1I += alpha * (rni[n] - s1I)
-                                s1Q += alpha * (rnq[n] - s1Q)
-                                let pos = Double(rfCursor + Int64(n)).truncatingRemainder(dividingBy: periodSamples)
-                                let env: Float
-                                if pos < dutySamples {
-                                    if pos < edge { env = Float(pos / edge) }
-                                    else if pos > dutySamples - edge { env = Float((dutySamples - pos) / edge) }
-                                    else { env = 1.0 }
-                                } else {
-                                    env = 0
-                                }
-                                ri[n] = s1I * normGain * env
-                                rq[n] = s1Q * normGain * env
+        case .freqHopper:
+            let channels = max(2, min(32, jam.lineCount))
+            let stepHz = bw / Double(max(1, channels - 1))
+            let sMode = jam.sweepMode
+            let sSeed = seed ^ 0x4648_5353
+            fillSubBlockCarrier(i: &i, q: &q, count: count) { t in
+                let hopPos = t * rateHz
+                let hopIdx = Int64(floor(hopPos))
+                let hopFrac = hopPos - floor(hopPos)
+                let chan: Int
+                switch sMode {
+                case .up:
+                    chan = Int(((hopIdx % Int64(channels)) + Int64(channels)) % Int64(channels))
+                case .down:
+                    let up = Int(((hopIdx % Int64(channels)) + Int64(channels)) % Int64(channels))
+                    chan = (channels - 1) - up
+                case .triangle:
+                    let span = max(1, 2 * (channels - 1))
+                    let p = Int(((hopIdx % Int64(span)) + Int64(span)) % Int64(span))
+                    chan = p < channels ? p : (span - p)
+                case .random:
+                    chan = Int(Self.hash(sSeed ^ UInt64(bitPattern: hopIdx)) % UInt64(channels))
+                }
+                var f = -halfBW + Double(chan) * stepHz
+                if jitter > 0.001 {
+                    f += (Self.hashUnit(sSeed ^ UInt64(bitPattern: hopIdx &* 31)) - 0.5) * stepHz * 0.65 * jitter
+                }
+                if fmDev > 1.0 {
+                    f += fmDev * 0.5 * sin(2.0 * Double.pi * (120.0 + Double(chan) * 19.0) * t)
+                }
+                let amp: Float
+                if hopFrac > duty {
+                    amp = 0
+                } else {
+                    let edge = min(0.08, duty * 0.15)
+                    if hopFrac < edge { amp = Float(hopFrac / max(1e-4, edge)) }
+                    else if hopFrac > duty - edge { amp = Float((duty - hopFrac) / max(1e-4, edge)) }
+                    else { amp = 1.0 }
+                }
+                return (f, amp)
+            }
+
+        case .multiToneJam:
+            let lines = max(2, min(16, jam.lineCount))
+            let scale = Float(1.0 / sqrt(Double(lines)))
+            let t0 = Double(rfCursor) * invRate
+            let wobble = sin(2.0 * Double.pi * rateHz * t0)
+            for k in 0..<lines {
+                // Slightly inharmonic spacing mimics real broadcast multi-tone jammers.
+                let norm = Double(k) / Double(max(1, lines - 1)) - 0.5
+                let skew = (Self.hashUnit(seed ^ UInt64(k &* 7919 + 13)) - 0.5) * (0.45 * jitter + 0.15) / Double(lines)
+                var freq = (norm + skew) * bw
+                if fmDev > 1.0 {
+                    let dir: Double = (k % 2 == 0) ? 1.0 : -1.0
+                    freq += dir * fmDev * 0.45 * wobble
+                }
+                let toneDuty = 0.5 + 0.5 * sin(2.0 * Double.pi * rateHz * t0 + Double(k) * 1.6180339)
+                let toneScale = scale * Float(0.55 + 0.45 * toneDuty)
+                let step = 2.0 * Double.pi * freq * invRate
+                let p0 = 2.0 * Double.pi * (freq * t0 + Double(k) * 0.273).truncatingRemainder(dividingBy: 1.0)
+                var x = cos(p0), y = sin(p0)
+                let c = cos(step), s = sin(step)
+                i.withUnsafeMutableBufferPointer { ip in
+                    q.withUnsafeMutableBufferPointer { qp in
+                        let ri = ip.baseAddress!, rq = qp.baseAddress!
+                        for n in 0..<count {
+                            ri[n] += Float(x) * toneScale
+                            rq[n] += Float(y) * toneScale
+                            let nx = x * c - y * s
+                            y = x * s + y * c
+                            x = nx
+                            if n & 1023 == 0 {
+                                let normV = hypot(x, y)
+                                x /= normV; y /= normV
                             }
                         }
                     }
                 }
             }
-            lp1I = s1I; lp1Q = s1Q
+
+        case .bubbleJammer:
+            // Classic shortwave "Bubble Jammer": rapid warbling frequency clusters + smooth bubble bursts.
+            let bSeed = seed ^ 0x4255_4242
+            let glideDev = max(bw * 0.22, fmDev)
+            fillSubBlockCarrier(i: &i, q: &q, count: count) { t in
+                let stepPos = t * rateHz
+                let stepIdx = Int64(floor(stepPos))
+                let frac = stepPos - floor(stepPos)
+                let u0 = Self.hashUnit(bSeed ^ UInt64(bitPattern: stepIdx &* 97)) - 0.5
+                let u1 = Self.hashUnit(bSeed ^ UInt64(bitPattern: (stepIdx + 1) &* 97)) - 0.5
+                // Smooth cubic glide between bubble notes + melodic warble.
+                let smooth = frac * frac * (3.0 - 2.0 * frac)
+                let baseFreq = (u0 + (u1 - u0) * smooth * (0.4 + 0.6 * jitter)) * bw
+                let warble = glideDev * 0.4 * sin(2.0 * Double.pi * (rateHz * 2.15) * t + u0 * 6.0)
+                // Raised-cosine bubble envelope creates the unmistakable gurgling audio signature.
+                let env: Float
+                if frac <= duty {
+                    let p = frac / max(0.05, duty)
+                    env = Float(0.32 + 0.68 * sin(Double.pi * p))
+                } else {
+                    env = 0.14
+                }
+                return (baseFreq + warble, env)
+            }
+
+        case .combNoise:
+            // EW Comb Noise: K discrete, independent narrowband noise teeth spaced across bandwidth.
+            let teeth = max(2, min(12, jam.lineCount))
+            let toothBW = max(600.0, bw / (Double(teeth) * 2.4))
+            var baseI = [Float](repeating: 0, count: count)
+            var baseQ = [Float](repeating: 0, count: count)
+            fillBandNoise(i: &baseI, q: &baseQ, count: count, bandwidthHz: toothBW, seedXOR: 0x434E_4F49)
+            let spacing = max(toothBW * 1.4, bw / Double(max(1, teeth - 1)))
+            let startOffset = -Double(teeth - 1) * 0.5 * spacing
+            let scale = Float(1.0 / sqrt(Double(teeth)))
+            let t0 = Double(rfCursor) * invRate
+            for k in 0..<teeth {
+                let freq = startOffset + Double(k) * spacing
+                let step = 2.0 * Double.pi * freq * invRate
+                let p0 = 2.0 * Double.pi * (freq * t0).truncatingRemainder(dividingBy: 1.0)
+                var x = cos(p0), y = sin(p0)
+                let c = cos(step), s = sin(step)
+                let delay = (k * 41) % max(1, count)
+                i.withUnsafeMutableBufferPointer { ip in
+                    q.withUnsafeMutableBufferPointer { qp in
+                        baseI.withUnsafeBufferPointer { bip in
+                            baseQ.withUnsafeBufferPointer { bqp in
+                                let ri = ip.baseAddress!, rq = qp.baseAddress!
+                                let rbi = bip.baseAddress!, rbq = bqp.baseAddress!
+                                for n in 0..<count {
+                                    let idx = (n + delay) % count
+                                    let bi = rbi[idx] * scale
+                                    let bq = rbq[idx] * scale
+                                    let fx = Float(x), fy = Float(y)
+                                    ri[n] += bi * fx - bq * fy
+                                    rq[n] += bi * fy + bq * fx
+                                    let nx = x * c - y * s
+                                    y = x * s + y * c
+                                    x = nx
+                                    if n & 1023 == 0 {
+                                        let normV = hypot(x, y)
+                                        x /= normV; y /= normV
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+        case .pulseRadar:
+            let periodSamples = max(64.0, rate / rateHz)
+            let dutySamples = max(16.0, periodSamples * duty)
+            let edge = max(4.0, min(32.0, dutySamples * 0.12))
+            if fmDev > 100.0 {
+                // Chirped pulse radar: coherent intra-pulse LFM sweep + subtle noise skirt.
+                let chirpBW = min(bw, max(fmDev * 2.0, bw * 0.7))
+                let pSeed = seed ^ 0x5055_4C53
+                fillSubBlockCarrier(i: &i, q: &q, count: count) { t in
+                    let samplePos = t * rate
+                    let pulseIdx = Int64(floor(samplePos / periodSamples))
+                    let jitterOff = (Self.hashUnit(pSeed ^ UInt64(bitPattern: pulseIdx)) - 0.5) * periodSamples * 0.25 * jitter
+                    let local = (samplePos - Double(pulseIdx) * periodSamples - jitterOff)
+                    guard local >= 0 && local < dutySamples else { return (0, 0) }
+                    let frac = local / max(1.0, dutySamples)
+                    let f = (frac - 0.5) * chirpBW
+                    let env: Float
+                    if local < edge { env = Float(local / edge) }
+                    else if local > dutySamples - edge { env = Float((dutySamples - local) / edge) }
+                    else { env = 1.25 }
+                    return (f, env)
+                }
+            } else {
+                fillBandNoise(i: &i, q: &q, count: count, bandwidthHz: bw, seedXOR: 0x5055_4C53, gainBoost: 1.35)
+                let pSeed = seed ^ 0x5055_4C53
+                i.withUnsafeMutableBufferPointer { ip in
+                    q.withUnsafeMutableBufferPointer { qp in
+                        let ri = ip.baseAddress!, rq = qp.baseAddress!
+                        for n in 0..<count {
+                            let samplePos = Double(rfCursor + Int64(n))
+                            let pulseIdx = Int64(floor(samplePos / periodSamples))
+                            let jitterOff = jitter > 0.001
+                                ? (Self.hashUnit(pSeed ^ UInt64(bitPattern: pulseIdx)) - 0.5) * periodSamples * 0.22 * jitter
+                                : 0.0
+                            let pos = samplePos - Double(pulseIdx) * periodSamples - jitterOff
+                            let env: Float
+                            if pos >= 0 && pos < dutySamples {
+                                if pos < edge { env = Float(pos / edge) }
+                                else if pos > dutySamples - edge { env = Float((dutySamples - pos) / edge) }
+                                else { env = 1.0 }
+                            } else {
+                                env = 0
+                            }
+                            ri[n] *= env
+                            rq[n] *= env
+                        }
+                    }
+                }
+            }
+
+        case .othrWoodpecker:
+            // Over-The-Horizon Radar (Duga / 29B6 Container): rhythmic FMCW bursts + BPSK phase code.
+            let oSeed = seed ^ 0x4F54_4852
+            let sMode = jam.sweepMode
+            fillSubBlockCarrier(i: &i, q: &q, count: count) { t in
+                let cyc = t * rateHz
+                let pulseIdx = Int64(floor(cyc))
+                let frac = cyc - floor(cyc)
+                let activeFrac = max(0.05, duty)
+                guard frac < activeFrac else { return (0, 0) }
+                let u = frac / activeFrac
+                var f = Self.sweepOffset(frac: u, cycleIndex: pulseIdx, mode: sMode, seed: oSeed) * bw
+                if fmDev > 10.0 {
+                    // Pseudo-random phase/frequency modulation chips inside each OTHR pulse.
+                    let chip = Int(u * 13.0)
+                    let sign: Double = ((Self.hash(oSeed ^ UInt64(chip &* 37) ^ UInt64(bitPattern: pulseIdx)) & 1) == 0) ? 1.0 : -1.0
+                    f += sign * fmDev * 0.35
+                }
+                let edge = min(0.08, activeFrac * 0.15)
+                let env: Float
+                if frac < edge { env = Float(frac / edge) }
+                else if frac > activeFrac - edge { env = Float((activeFrac - frac) / edge) }
+                else { env = 1.15 }
+                return (f, env)
+            }
+
+        case .ionosonde:
+            // High-speed continuous/gated diagonal chirp sounder with quiet retrace.
+            let iSeed = seed ^ 0x494F_4E4F
+            let sMode = jam.sweepMode
+            fillSubBlockCarrier(i: &i, q: &q, count: count) { t in
+                let cyc = t * rateHz
+                let sweepIdx = Int64(floor(cyc))
+                let frac = cyc - floor(cyc)
+                guard frac < duty else { return (0, 0) }
+                let u = frac / max(0.02, duty)
+                var f = Self.sweepOffset(frac: u, cycleIndex: sweepIdx, mode: sMode, seed: iSeed) * bw
+                if fmDev > 10.0 {
+                    f += fmDev * 0.5 * sin(2.0 * Double.pi * 100.0 * t)
+                }
+                let edge = min(0.03, duty * 0.08)
+                let env: Float
+                if frac < edge { env = Float(frac / edge) }
+                else if frac > duty - edge { env = Float((duty - frac) / edge) }
+                else { env = 1.05 }
+                return (f, env)
+            }
 
         case .combSpurs:
-            let lines = 7
-            let spacing = max(500.0, jam.bandwidthHz / Double(lines - 1))
+            let lines = max(2, min(24, jam.lineCount))
+            let spacing = max(200.0, bw / Double(max(1, lines - 1)))
             let scale = Float(1.0 / sqrt(Double(lines)))
             let startOffset = -Double(lines - 1) * 0.5 * spacing
-            let invRate = 1.0 / rate
             let t0 = Double(rfCursor) * invRate
+            let driftNow = driftHz * (0.65 * sin(2.0 * Double.pi * 0.17 * t0) + 0.35 * sin(2.0 * Double.pi * 0.43 * t0))
+            consumedDrift = true
             for k in 0..<lines {
-                let freq = startOffset + Double(k) * spacing
+                let jitterOff = jitter > 0.001
+                    ? (Self.hashUnit(seed ^ UInt64(k &* 131)) - 0.5) * spacing * 0.12 * jitter
+                    : 0.0
+                let freq = startOffset + Double(k) * spacing + driftNow + jitterOff
                 let step = 2.0 * Double.pi * freq * invRate
                 let p0 = 2.0 * Double.pi * (freq * t0).truncatingRemainder(dividingBy: 1.0)
                 var x = cos(p0), y = sin(p0)
@@ -814,8 +1536,243 @@ private struct SceneInterfererState: Sendable {
                             y = x * s + y * c
                             x = nx
                             if n & 1023 == 0 {
-                                let norm = hypot(x, y)
-                                x /= norm; y /= norm
+                                let normV = hypot(x, y)
+                                x /= normV; y /= normV
+                            }
+                        }
+                    }
+                }
+            }
+
+        case .smpsHum:
+            // Switch-mode power supply: drifting harmonic picket fence + strong 100/120 Hz rectifier AM + soft floor.
+            let lines = max(2, min(16, jam.lineCount))
+            let spacing = max(500.0, bw / Double(max(1, lines - 1)))
+            let scale = Float(0.88 / sqrt(Double(lines)))
+            let startOffset = -Double(lines - 1) * 0.5 * spacing
+            let t0 = Double(rfCursor) * invRate
+            // Slow organic load/thermal wander (each harmonic drifts proportionally or collectively).
+            let wander = driftHz * (0.62 * sin(2.0 * Double.pi * 0.21 * t0) + 0.38 * sin(2.0 * Double.pi * 0.53 * t0))
+            let fmBuzz = fmDev * sin(2.0 * Double.pi * modRate * t0)
+            consumedDrift = true
+            consumedAM = true
+            // Soft underlying switching noise bed.
+            fillBandNoise(i: &i, q: &q, count: count, bandwidthHz: bw, seedXOR: 0x534D_5053, gainBoost: 0.24)
+            for k in 0..<lines {
+                let harmonicScale = 1.0 + 0.08 * Double(k - lines / 2)
+                let freq = startOffset + Double(k) * spacing + wander * harmonicScale + fmBuzz
+                let step = 2.0 * Double.pi * freq * invRate
+                let p0 = 2.0 * Double.pi * (freq * t0).truncatingRemainder(dividingBy: 1.0)
+                var x = cos(p0), y = sin(p0)
+                let c = cos(step), s = sin(step)
+                i.withUnsafeMutableBufferPointer { ip in
+                    q.withUnsafeMutableBufferPointer { qp in
+                        let ri = ip.baseAddress!, rq = qp.baseAddress!
+                        for n in 0..<count {
+                            ri[n] += Float(x) * scale
+                            rq[n] += Float(y) * scale
+                            let nx = x * c - y * s
+                            y = x * s + y * c
+                            x = nx
+                            if n & 1023 == 0 {
+                                let normV = hypot(x, y)
+                                x /= normV; y /= normV
+                            }
+                        }
+                    }
+                }
+            }
+            // Diode-bridge rectifier AM sidebands (fundamental + 2nd harmonic harsh buzz).
+            let humDepth = max(0.15, amDepth)
+            let w1 = 2.0 * Double.pi * modRate * invRate
+            let p10 = 2.0 * Double.pi * (modRate * t0).truncatingRemainder(dividingBy: 1.0)
+            var h1x = cos(p10), h1y = sin(p10)
+            let c1 = cos(w1), s1 = sin(w1)
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    for n in 0..<count {
+                        // Full-wave rectified envelope shape via |cos| approximation (cos + 0.35*cos(2x)).
+                        let cos2 = 2.0 * h1x * h1x - 1.0
+                        let mod = 1.0 - humDepth * (0.42 * (1.0 - h1x) + 0.16 * (1.0 - cos2))
+                        let g = Float(max(0.08, mod))
+                        ri[n] *= g
+                        rq[n] *= g
+                        let nhx = h1x * c1 - h1y * s1
+                        h1y = h1x * s1 + h1y * c1
+                        h1x = nhx
+                        if n & 1023 == 0 {
+                            let normV = hypot(h1x, h1y)
+                            h1x /= normV; h1y /= normV
+                        }
+                    }
+                }
+            }
+
+        case .powerLineArc:
+            // High-voltage insulator corona/arcing locked to 2x AC mains (100 Hz or 120 Hz burst clusters).
+            consumedAM = true
+            fillBandNoise(i: &i, q: &q, count: count, bandwidthHz: bw, seedXOR: 0x504C_4152, gainBoost: 1.2)
+            let burstHz = max(10.0, modRate * 2.0)
+            let periodSamples = max(64.0, rate / burstHz)
+            let windowSamples = max(16.0, periodSamples * duty)
+            let decay = Float(exp(-1.0 / (rate * 0.00014)))
+            let pArc = min(0.04, max(0.0005, (0.003 + 0.014 * (1.0 - 0.5 * jitter))))
+            let threshold = UInt64(Double(UInt64.max) * pArc)
+            let aSeed = seed ^ 0x504C_4152
+            var env = impulseEnv
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    for n in 0..<count {
+                        let samplePos = Double(rfCursor + Int64(n))
+                        let burstIdx = Int64(floor(samplePos / periodSamples))
+                        let pos = samplePos - Double(burstIdx) * periodSamples
+                        let inWindow = pos < windowSamples
+                        if inWindow {
+                            let h = Self.hash(aSeed ^ UInt64(bitPattern: rfCursor + Int64(n)))
+                            if h < threshold {
+                                // Gusty corona peak intensity modulated by burst jitter.
+                                let gust = 0.55 + 0.45 * Self.hashUnit(aSeed ^ UInt64(bitPattern: burstIdx &* 53))
+                                env = max(env, Float((1.4 + 1.1 * amDepth) * (1.0 - 0.4 * jitter + 0.4 * jitter * gust)))
+                            }
+                        }
+                        let floorBed: Float = inWindow ? Float(0.22 * (1.0 - amDepth * 0.5)) : 0.03
+                        let g = env + floorBed
+                        ri[n] *= g
+                        rq[n] *= g
+                        env *= decay
+                    }
+                }
+            }
+            impulseEnv = env
+
+        case .plcBroadband:
+            // HomePlug / Powerline Communication: dense flat OFDM brick + sharp amateur-band spectral notches + MAC frame gaps.
+            fillBandNoise(i: &i, q: &q, count: count, bandwidthHz: bw, seedXOR: 0x504C_4300, gainBoost: 1.05)
+            // Carve 1..4 crisp spectral notches across the PLC passband.
+            let notchCount = max(1, min(4, jam.lineCount / 3))
+            let notchWidth = max(1_800.0, bw * 0.065)
+            if notchCount >= 1 {
+                let f0 = notchCount == 1 ? 0.0 : -bw * 0.28
+                Self.applyComplexNotch(i: &i, q: &q, count: count, offsetHz: f0, notchWidthHz: notchWidth, stateI: &notch0I, stateQ: &notch0Q)
+            }
+            if notchCount >= 2 {
+                Self.applyComplexNotch(i: &i, q: &q, count: count, offsetHz: bw * 0.24, notchWidthHz: notchWidth, stateI: &notch1I, stateQ: &notch1Q)
+            }
+            if notchCount >= 3 {
+                Self.applyComplexNotch(i: &i, q: &q, count: count, offsetHz: -bw * 0.03, notchWidthHz: notchWidth * 0.85, stateI: &notch2I, stateQ: &notch2Q)
+            }
+            if notchCount >= 4 {
+                Self.applyComplexNotch(i: &i, q: &q, count: count, offsetHz: bw * 0.38, notchWidthHz: notchWidth * 0.8, stateI: &notch3I, stateQ: &notch3Q)
+            }
+            // MAC burst framing gaps (when dutyCycle < 0.99).
+            if duty < 0.99 {
+                let periodSamples = max(128.0, rate / rateHz)
+                let activeSamples = max(32.0, periodSamples * duty)
+                let edge = max(8.0, min(48.0, activeSamples * 0.08))
+                i.withUnsafeMutableBufferPointer { ip in
+                    q.withUnsafeMutableBufferPointer { qp in
+                        let ri = ip.baseAddress!, rq = qp.baseAddress!
+                        for n in 0..<count {
+                            let pos = Double(rfCursor + Int64(n)).truncatingRemainder(dividingBy: periodSamples)
+                            let env: Float
+                            if pos < activeSamples {
+                                if pos < edge { env = Float(pos / edge) }
+                                else if pos > activeSamples - edge { env = Float((activeSamples - pos) / edge) }
+                                else { env = 1.0 }
+                            } else {
+                                env = 0.06
+                            }
+                            ri[n] *= env
+                            rq[n] *= env
+                        }
+                    }
+                }
+            }
+
+        case .ignitionSpark:
+            // Engine spark-plug / brushed motor impulse train with RPM drift & firing jitter.
+            consumedDrift = true
+            fillBandNoise(i: &i, q: &q, count: count, bandwidthHz: bw, seedXOR: 0x5350_4152, gainBoost: 1.55)
+            let t0 = Double(rfCursor) * invRate
+            let rpmMod = 1.0 + min(0.45, driftHz / 40_000.0) * sin(2.0 * Double.pi * max(0.2, modRate) * t0)
+            let effRate = max(1.0, rateHz * rpmMod)
+            let decaySec = 0.00012 + duty * 0.0012
+            let decay = Float(exp(-1.0 / (rate * decaySec)))
+            let stepPerSample = effRate * invRate
+            let sSeed = seed ^ 0x5350_4152
+            var sp = sparkPhase
+            var env = impulseEnv
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    for n in 0..<count {
+                        let prev = floor(sp)
+                        sp += stepPerSample
+                        let next = floor(sp)
+                        if next > prev {
+                            let fireIdx = Int64(next)
+                            let ampJ = 1.0 - 0.45 * jitter + 0.45 * jitter * Self.hashUnit(sSeed ^ UInt64(bitPattern: fireIdx &* 43))
+                            env = max(env, Float(2.3 * ampJ))
+                        }
+                        let g = env + 0.05
+                        ri[n] *= g
+                        rq[n] *= g
+                        env *= decay
+                    }
+                }
+            }
+            sparkPhase = sp.truncatingRemainder(dividingBy: 1_000_000.0)
+            impulseEnv = env
+
+        case .microwaveOven:
+            // 2.45 GHz magnetron leakage: 50/60 Hz half-wave doubler pulsing + parabolic frequency pushing + hash skirt.
+            consumedAM = true
+            consumedDrift = true
+            let mainsHz = max(10.0, modRate)
+            let mSeed = seed ^ 0x4D57_4156
+            let sMode = jam.sweepMode
+            fillSubBlockCarrier(i: &i, q: &q, count: count) { t in
+                let cyc = t * mainsHz
+                let cycIdx = Int64(floor(cyc))
+                let frac = cyc - floor(cyc)
+                guard frac < duty else { return (0, 0) }
+                let u = frac / max(0.05, duty)
+                // Half-sine magnetron anode current drives parabolic frequency pushing.
+                let arch = sin(Double.pi * u)
+                let push: Double
+                switch sMode {
+                case .triangle: push = (arch - 0.5) * bw * 0.85
+                case .up: push = (u - 0.5) * bw * 0.85
+                case .down: push = (0.5 - u) * bw * 0.85
+                case .random: push = (Self.hashUnit(mSeed ^ UInt64(bitPattern: Int64(t * 1500))) - 0.5) * bw * 0.85
+                }
+                let hashNoise = (Self.hashUnit(mSeed ^ UInt64(bitPattern: Int64(t * 6000) ^ cycIdx)) - 0.5)
+                    * max(12_000.0, fmDev * 2.0) * (0.4 + 0.6 * jitter)
+                let wander = driftHz * 0.5 * sin(2.0 * Double.pi * 0.31 * t)
+                let env = Float(max(0.05, pow(arch, 0.55) * (0.5 + 0.5 * amDepth)))
+                return (push + hashNoise + wander, env)
+            }
+            // Add subtle magnetron broadband hash floor during active half-cycle.
+            var hashI = [Float](repeating: 0, count: count)
+            var hashQ = [Float](repeating: 0, count: count)
+            fillBandNoise(i: &hashI, q: &hashQ, count: count, bandwidthHz: bw, seedXOR: 0x4D57_4E53, gainBoost: 0.45)
+            let periodSamples = max(64.0, rate / mainsHz)
+            let activeSamples = periodSamples * duty
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    hashI.withUnsafeBufferPointer { hip in
+                        hashQ.withUnsafeBufferPointer { hqp in
+                            let ri = ip.baseAddress!, rq = qp.baseAddress!
+                            let rhi = hip.baseAddress!, rhq = hqp.baseAddress!
+                            for n in 0..<count {
+                                let pos = Double(rfCursor + Int64(n)).truncatingRemainder(dividingBy: periodSamples)
+                                if pos < activeSamples {
+                                    let env = Float(sin(Double.pi * pos / max(1.0, activeSamples)))
+                                    ri[n] += rhi[n] * env
+                                    rq[n] += rhq[n] * env
+                                }
                             }
                         }
                     }
@@ -823,31 +1780,118 @@ private struct SceneInterfererState: Sendable {
             }
 
         case .broadbandImpulse:
-            let (ni, nq) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: seed ^ 0x4152_4321)
-            let pTrigger = min(0.02, max(1e-6, jam.rateHz * 3.0 / rate))
+            fillBandNoise(i: &i, q: &q, count: count, bandwidthHz: bw, seedXOR: 0x4152_4321, gainBoost: 1.0)
+            let pTrigger = min(0.025, max(1e-6, rateHz * 3.0 / rate))
             let threshold = UInt64(Double(UInt64.max) * pTrigger)
-            let decay = Float(exp(-1.0 / (rate * 0.00022)))
+            let decaySec = 0.00008 + duty * 0.00085
+            let decay = Float(exp(-1.0 / (rate * decaySec)))
             var env = impulseEnv
+            let bSeed = seed ^ 0x4152_4321
             i.withUnsafeMutableBufferPointer { ip in
                 q.withUnsafeMutableBufferPointer { qp in
-                    ni.withUnsafeBufferPointer { nip in
-                        nq.withUnsafeBufferPointer { nqp in
-                            let ri = ip.baseAddress!, rq = qp.baseAddress!
-                            let rni = nip.baseAddress!, rnq = nqp.baseAddress!
-                            for n in 0..<count {
-                                let h = Self.hash(seed ^ UInt64(bitPattern: rfCursor + Int64(n)))
-                                if h < threshold {
-                                    env = max(env, 2.2)
-                                }
-                                ri[n] = rni[n] * env
-                                rq[n] = rnq[n] * env
-                                env *= decay
-                            }
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    for n in 0..<count {
+                        let h = Self.hash(bSeed ^ UInt64(bitPattern: rfCursor + Int64(n)))
+                        if h < threshold {
+                            let randAmp = 1.0 - 0.5 * jitter + 0.5 * jitter * Double(h & 0xFFFF) / 65535.0
+                            env = max(env, Float(2.2 * randAmp))
                         }
+                        ri[n] *= env
+                        rq[n] *= env
+                        env *= decay
                     }
                 }
             }
             impulseEnv = env
+        }
+
+        // Shared Post-Shaping 1: Spectral Tilt (-18 ... +18 dB across passband).
+        if abs(jam.spectralTiltDB) > 0.25 {
+            let tiltSign: Double = jam.spectralTiltDB > 0 ? 1.0 : -1.0
+            let fShift = tiltSign * min(rate * 0.26, max(400.0, bw * 0.35))
+            let r = Float(exp(-Double.pi * abs(fShift) / rate))
+            let oneMinusR = 1.0 - r
+            let w = 2.0 * Double.pi * fShift / rate
+            let rc = r * Float(cos(w))
+            let rs = r * Float(sin(w))
+            let ratio = Float(min(4.5, pow(10.0, Double(abs(jam.spectralTiltDB)) / 20.0)))
+            let boost = ratio - 1.0
+            let norm = 1.0 / sqrt(ratio)
+            var tI = tiltI, tQ = tiltQ
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    for n in 0..<count {
+                        let xI = ri[n], xQ = rq[n]
+                        let nI = oneMinusR * xI + rc * tI - rs * tQ
+                        let nQ = oneMinusR * xQ + rs * tI + rc * tQ
+                        tI = nI; tQ = nQ
+                        ri[n] = (xI + boost * tI) * norm
+                        rq[n] = (xQ + boost * tQ) * norm
+                    }
+                }
+            }
+            tiltI = tI; tiltQ = tQ
+        }
+
+        // Shared Post-Shaping 2: Slow organic carrier drift (when not consumed natively).
+        if !consumedDrift && driftHz > 0.5 {
+            let twoPiOverRate = 2.0 * Double.pi * invRate
+            var dx = cos(driftPhase), dy = sin(driftPhase)
+            let block = 32
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    var n = 0
+                    while n < count {
+                        let end = min(count, n + block)
+                        let t = Double(rfCursor + Int64(n)) * invRate
+                        let df = driftHz * (0.65 * sin(2.0 * Double.pi * 0.17 * t) + 0.35 * sin(2.0 * Double.pi * 0.43 * t))
+                        let dph = twoPiOverRate * df
+                        let c = cos(dph), s = sin(dph)
+                        for k in n..<end {
+                            let xI = ri[k], xQ = rq[k]
+                            let fx = Float(dx), fy = Float(dy)
+                            ri[k] = xI * fx - xQ * fy
+                            rq[k] = xI * fy + xQ * fx
+                            let ndx = dx * c - dy * s
+                            dy = dx * s + dy * c
+                            dx = ndx
+                        }
+                        let normV = hypot(dx, dy)
+                        if normV > 1e-9 { dx /= normV; dy /= normV }
+                        n = end
+                    }
+                }
+            }
+            driftPhase = atan2(dy, dx)
+        }
+
+        // Shared Post-Shaping 3: Global AM / Mains Hum / Antenna Scan Modulation (when not consumed natively).
+        if !consumedAM && amDepth > 0.001 {
+            let t0 = Double(rfCursor) * invRate
+            let step = 2.0 * Double.pi * modRate * invRate
+            let p0 = 2.0 * Double.pi * (modRate * t0).truncatingRemainder(dividingBy: 1.0)
+            var ax = cos(p0), ay = sin(p0)
+            let c = cos(step), s = sin(step)
+            let halfDepth = amDepth * 0.5
+            i.withUnsafeMutableBufferPointer { ip in
+                q.withUnsafeMutableBufferPointer { qp in
+                    let ri = ip.baseAddress!, rq = qp.baseAddress!
+                    for n in 0..<count {
+                        let g = Float(1.0 - halfDepth * (1.0 - ax))
+                        ri[n] *= g
+                        rq[n] *= g
+                        let nax = ax * c - ay * s
+                        ay = ax * s + ay * c
+                        ax = nax
+                        if n & 1023 == 0 {
+                            let normV = hypot(ax, ay)
+                            ax /= normV; ay /= normV
+                        }
+                    }
+                }
+            }
         }
 
         let smooth = 1 - exp(-1 / (rate * 0.003))
