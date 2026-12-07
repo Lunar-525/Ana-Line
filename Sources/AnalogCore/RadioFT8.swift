@@ -1,5 +1,4 @@
 import Foundation
-import Accelerate
 
 public enum FT8SpeedMode: String, CaseIterable, Codable, Sendable {
     case wsjt = "WSJT-X FT8 (6.25 Bd)"
@@ -298,8 +297,7 @@ public final class FT8Decoder: @unchecked Sendable {
     public let settings: FT8Settings
     private let decimFactor: Int
     private let fftSize = 32 // exact bin width = baudRate (6.25 Hz or 25 Hz)!
-    private let log2N: vDSP_Length = 5
-    private let fftSetup: FFTSetup
+    private let fft = SplitComplexFFT(log2Size: 5)
 
     // Decimation accumulator (exact boxcar pre-decimation to 32 * baudRate)
     private var accI: Float = 0
@@ -330,11 +328,6 @@ public final class FT8Decoder: @unchecked Sendable {
         // 96_000 / 200 = 480 exact; 96_000 / 800 = 120 exact!
         let lowRate = 32.0 * settings.speedMode.baudRate
         self.decimFactor = max(1, Int((settings.iqSampleRate / lowRate).rounded()))
-        self.fftSetup = vDSP_create_fftsetup(self.log2N, FFTRadix(kFFTRadix2))!
-    }
-
-    deinit {
-        vDSP_destroy_fftsetup(fftSetup)
     }
 
     public var snapshot: FT8DecodeSnapshot {
@@ -396,12 +389,7 @@ public final class FT8Decoder: @unchecked Sendable {
             real[n] = x * c - y * s
             imag[n] = x * s + y * c
         }
-        real.withUnsafeMutableBufferPointer { rp in
-            imag.withUnsafeMutableBufferPointer { ip in
-                var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
-                vDSP_fft_zip(fftSetup, &split, 1, log2N, FFTDirection(kFFTDirection_Forward))
-            }
-        }
+        fft.forward(i: &real, q: &imag)
         // FFT shift so bin 16 is DC, and tones 0..7 (-3.5..+3.5 + 0.5 = -3..+4) sit at bins 13..20
         var shifted = [Float](repeating: 0, count: fftSize)
         let half = fftSize / 2

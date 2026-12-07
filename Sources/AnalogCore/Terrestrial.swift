@@ -1,6 +1,9 @@
 import Foundation
-import Accelerate
 import Dispatch
+#if os(Windows)
+import CRadioHam
+#else
+import Accelerate
 
 /// Analogue RF profiles with VSB vision and a primary mono FM sound carrier.
 public enum TerrestrialSystem: String, CaseIterable, Codable, Sendable {
@@ -159,6 +162,8 @@ public struct TerrestrialReception: Sendable {
     public var carrierPLLStrideUsed = 1
 }
 
+#endif
+
 /// A causal, streaming FIR. State survives block boundaries, including between frames.
 struct TelevisionFIR: Sendable {
     var kernel: [Float]
@@ -185,6 +190,7 @@ struct TelevisionFIR: Sendable {
         history = Array(joined.suffix(kernel.count - 1))
         return output
     }
+    #if !os(Windows)
     /// Same causal FIR, evaluated only at the retained phase of a decimator.
     /// Input history is kept at the original sampling rate.
     mutating func decimate(_ input: [Float], factor: Int, phase: Int) -> [Float] {
@@ -248,6 +254,7 @@ struct TelevisionFIR: Sendable {
         let t = (abs(f) - cutoff + transition / 2) / transition
         return t <= 0 ? 1 : t >= 1 ? 0 : (1 + cos(.pi * t)) / 2
     }
+    #endif
 }
 
 /// Every output range reads its full causal overlap from an immutable joined
@@ -256,11 +263,17 @@ private struct TelevisionConvolution: @unchecked Sendable {
     let input: UnsafeBufferPointer<Float>, kernel: UnsafeBufferPointer<Float>
     let output: UnsafeMutableBufferPointer<Float>
     func run(_ range: Range<Int>) {
+        #if os(Windows)
+        radio_dsp_fir(input.baseAddress! + range.lowerBound, kernel.baseAddress!,
+                      output.baseAddress! + range.lowerBound, range.count, kernel.count)
+        #else
         vDSP_conv(input.baseAddress!+range.lowerBound,1,kernel.baseAddress!,1,
                   output.baseAddress!+range.lowerBound,1,vDSP_Length(range.count),vDSP_Length(kernel.count))
+        #endif
     }
 }
 
+#if !os(Windows)
 /// Each item has exactly one worker. Immutable input may be shared; its private
 /// filter/history/output are read by the owner only after the work returns.
 private final class TelevisionFilterWork: @unchecked Sendable {
@@ -1219,3 +1232,4 @@ public struct TerrestrialEngine: Sendable {
         return result
     }
 }
+#endif

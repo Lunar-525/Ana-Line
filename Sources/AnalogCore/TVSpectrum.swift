@@ -1,5 +1,53 @@
-import Accelerate
 import Foundation
+#if os(Windows)
+import CRadioHam
+#else
+import Accelerate
+#endif
+
+/// Unscaled forward FFT over separate, equally sized I and Q buffers.
+/// The immutable plan may be used concurrently with distinct buffers.
+final class SplitComplexFFT {
+    private let size: Int
+    #if os(Windows)
+    private let plan: OpaquePointer
+    #else
+    private let plan: FFTSetup
+    private let log2Size: vDSP_Length
+    #endif
+
+    init(log2Size: Int) {
+        size = 1 << log2Size
+        #if os(Windows)
+        plan = radio_dsp_fft_create(UInt32(log2Size))!
+        #else
+        self.log2Size = vDSP_Length(log2Size)
+        plan = vDSP_create_fftsetup(self.log2Size, FFTRadix(kFFTRadix2))!
+        #endif
+    }
+
+    deinit {
+        #if os(Windows)
+        radio_dsp_fft_destroy(plan)
+        #else
+        vDSP_destroy_fftsetup(plan)
+        #endif
+    }
+
+    func forward(i: inout [Float], q: inout [Float]) {
+        precondition(i.count == size && q.count == size)
+        i.withUnsafeMutableBufferPointer { real in
+            q.withUnsafeMutableBufferPointer { imaginary in
+                #if os(Windows)
+                radio_dsp_fft_forward(plan, real.baseAddress!, imaginary.baseAddress!)
+                #else
+                var split = DSPSplitComplex(realp: real.baseAddress!, imagp: imaginary.baseAddress!)
+                vDSP_fft_zip(plan, &split, 1, log2Size, FFTDirection(kFFTDirection_Forward))
+                #endif
+            }
+        }
+    }
+}
 
 /// FFT-shifted, window-energy-normalized power per bin. Frequencies are relative
 /// to the nominal transmitted vision carrier; this is an actual received RF
@@ -20,18 +68,15 @@ public struct TVSpectrum: Sendable {
 
 /// The FFT plan and window are immutable; each call owns all working buffers.
 final class TVSpectrumAnalyzer: @unchecked Sendable {
-    private let fft: FFTSetup
-    private let log2Size: vDSP_Length
+    private let fft: SplitComplexFFT
     private let window: [Float]
     private let normalization: Float
-    init(log2Size: vDSP_Length = 11) {
-        self.log2Size = log2Size
-        fft = vDSP_create_fftsetup(log2Size, FFTRadix(kFFTRadix2))!
-        let size = 1 << Int(log2Size)
+    init(log2Size: Int = 11) {
+        fft = SplitComplexFFT(log2Size: log2Size)
+        let size = 1 << log2Size
         window = (0..<size).map { Float(0.5 - 0.5 * cos(2 * .pi * Double($0) / Double(size))) }
         normalization = 1 / (Float(size) * window.reduce(0) { $0 + $1 * $1 })
     }
-    deinit { vDSP_destroy_fftsetup(fft) }
     /// `windows` limits how many short windows are averaged. Power is normalized
     /// by the window count, so this changes the variance of the estimate (and
     /// therefore the refresh cost), never its mean.
@@ -51,14 +96,7 @@ final class TVSpectrumAnalyzer: @unchecked Sendable {
                     for n in 0..<size {
                         re[n] = ip[offset+n] * window[n]; im[n] = qp[offset+n] * window[n]
                     }
-                    re.withUnsafeMutableBufferPointer { r in
-                        im.withUnsafeMutableBufferPointer { m in
-                            var iq = DSPSplitComplex(realp: r.baseAddress!, imagp: m.baseAddress!)
-                            // Full complex FFT: real-to-complex packed FFT APIs
-                            // cannot represent these independent I and Q samples.
-                            vDSP_fft_zip(fft, &iq, 1, log2Size, FFTDirection(kFFTDirection_Forward))
-                        }
-                    }
+                    fft.forward(i: &re, q: &im)
                     for n in 0..<size { powers[n] += (re[n]*re[n] + im[n]*im[n]) * normalization / Float(windows) }
                 }
             }

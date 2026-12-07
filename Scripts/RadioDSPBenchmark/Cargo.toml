@@ -1,0 +1,8 @@
+[package]
+name = "radio-dsp-benchmark"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+analine-radio-dsp = { path = "../../Sources/RadioDSPRust" }

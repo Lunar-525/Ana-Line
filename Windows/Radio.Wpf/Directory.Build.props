@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../.build/wpf-radio/bin/</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../../.build/wpf-radio/obj/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

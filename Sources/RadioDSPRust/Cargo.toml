@@ -1,0 +1,11 @@
+[package]
+name = "analine-radio-dsp"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
+rustfft = "=6.4.1"

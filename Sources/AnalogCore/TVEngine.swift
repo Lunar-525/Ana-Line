@@ -1,6 +1,8 @@
 import Foundation
+#if !os(Windows)
 import Accelerate
 import Dispatch
+#endif
 
 public enum TVExecution: String, Codable, Equatable, Sendable { case reference, accelerated }
 
@@ -40,6 +42,7 @@ enum TVParallelDiagnostics {
     [Float](unsafeUninitializedCapacity: count) { _, initialized in initialized = count }
 }
 
+#if !os(Windows)
 /// Each worker owns disjoint elements. The owning array keeps this buffer alive
 /// until synchronous concurrentPerform returns; no pointer escapes that scope.
 private struct TVOutput<Value>: @unchecked Sendable {
@@ -407,3 +410,4 @@ public enum TVEngine {
                               colorLockedLines: locked,meanBurstAmplitude: amplitude/Float(max(1,recovered)))
     }
 }
+#endif

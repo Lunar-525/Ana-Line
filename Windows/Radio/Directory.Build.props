@@ -1,0 +1,6 @@
+<Project>
+  <PropertyGroup>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)../../.build/winui-radio/bin/</BaseOutputPath>
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)../../.build/winui-radio/obj/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

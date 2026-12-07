@@ -196,6 +196,37 @@ swift test -c release --filter RadioSceneTests
 
 性能基准用于诊断和数值回归，不构成任意设备上的实时保证。
 
+## Windows Radio 后端
+
+Windows x64 的 SwiftPM 构建包含 Radio 仿真、解调及频谱。FFT、传播延时 FIR 和调制解调中的流式 FIR 由 Rust 静态库提供，现有业余无线电协议继续使用 `CRadioHam`。
+
+在已配置 Swift、Rust MSVC 工具链、Visual Studio C++ 工具和 Windows SDK 的 x64 开发者 PowerShell 中运行以下命令。DSP 对照基准另需 PATH 中的 MinGW-w64 `g++`。
+
+```powershell
+./Scripts/build-radio-windows.ps1 -Test
+./Scripts/RadioDSPBenchmark/run.ps1
+```
+
+基准检查两个后端的输出，并报告 11 轮交替采样的中位数。FFT 测量包含分离 I/Q 与 RustFFT 工作缓冲间的转换。FIR 覆盖 33-tap 的 16,384 个 RF 样本块，以及更长滤波器的 4,096 个样本块。数据反映 DSP 内核耗时。
+
+### WinUI 3 Radio 原型
+
+在同一开发环境中安装 .NET 9 SDK 后运行 `./Scripts/build-radio-winui.ps1`。输出为 `.build/winui-radio/app/AnaLine.Radio.exe`。脚本将 Swift worker 和运行库置于程序的 `Engine` 子目录。
+
+原型提供 16 个 TX 槽、四个 RX、传播图、RX 及宽带 RF 瀑布图、监听混音和 WinMM WaveOut 播放。宽带瀑布图可点击调谐当前观测的 RX。瀑布图使用 Win2D 上传一行像素并在 Direct2D 纹理中滚动。
+
+TX 支持通过本地编解码器导入音频（最长五分钟）。SSTV 模式导入本地图像。打开或保存 Radio `.analine` v1 会话时，媒体通过路径引用，建议将媒体和会话放在同一目录树，便于在平台间移动。
+
+### WPF 高密度 Radio 原型
+
+在相同的 x64 开发者 PowerShell 中运行 `./Scripts/build-radio-wpf.ps1`。默认输出为 `.build/wpf-radio/app/AnaLine.Radio.Wpf.exe`。WPF 与 WinUI 原型可以并存，共用 Swift worker、WaveOut、媒体导入和 Radio 会话代码。
+
+WPF 的本地 Radio 工作区沿用 Mac 版布局。顶部为可横向滚动的 16 路调音机架，支持机架筛选、活动指示和最多八个模拟干扰源。下方从左到右为可拖动的 1D／2D 传播图、可增减的 RX 卡片和宽带 RF 全景。四台 RX 时按 2×2 排列，每张卡片可拖动分隔条调整左侧波形、消息或 SSTV 图像与右侧瀑布图的比例。
+
+每个瀑布图使用 Direct2D 子窗口，通常只上传一行像素。宽带全景可选择 RX 或独立探针，支持 ×1–×8 缩放及平移；覆盖范围重叠的调谐保留原有历史。状态栏显示实际渲染路径。
+
+可将本地会话文件作为启动参数。追加 `--verify <新的 JSON 文件路径>` 会静音播放 30 秒，记录绘图 P95、呈现次数及 WaveOut 欠载后退出。
+
 ## iOS
 
 `iOS/AnaLine.xcodeproj` 是独立的 **iOS 17+ / iPhone / iPad** App（scheme `AnaLine`，bundle ID `com.analine.ios`），目前提供地面电视工作流：原生视频解码、4:3 适配、连续流水线、Full / Fast、播放与伴音、参数预设、JSON 会话及 H.264 / PCM MOV 离线输出。它不需要桌面版的 FFmpeg；支持的输入取决于 AVFoundation。

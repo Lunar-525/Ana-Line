@@ -1,4 +1,5 @@
 import Foundation
+#if !os(Windows)
 import Accelerate
 import Dispatch
 
@@ -113,6 +114,8 @@ public struct TVFrontEndSettings: Codable, Equatable, Sendable {
 /// conversion, evaluated from a cached LUT. It mirrors the transmitter PA's
 /// shape but keeps independent coefficients and state, because the receiver's
 /// saturation is referenced to the input level rather than the PA backoff.
+#endif
+
 struct TVReceiverAmplifier: Sendable {
     private var table = [SIMD2<Float>]()
     private var highPowerTable = [SIMD2<Float>]()
@@ -181,6 +184,7 @@ struct TVReceiverAmplifier: Sendable {
     }
 }
 
+#if !os(Windows)
 /// Output of the shared receiver front end: tuned, IF-filtered complex IQ plus
 /// the pre-nonlinearity RF tap used for the fixed-coordinate spectrum display,
 /// and the gain/overload telemetry the service panel reports.
@@ -328,3 +332,4 @@ public struct TVReceiverFrontEnd: Sendable {
             passbandLowerHz: low,passbandUpperHz: high)
     }
 }
+#endif

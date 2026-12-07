@@ -1,5 +1,4 @@
 import Foundation
-import Accelerate
 
 public enum LoRaSpreadingFactor: Int, CaseIterable, Codable, Sendable {
     case sf7 = 7
@@ -304,13 +303,12 @@ public struct LoRaTransmitter: Sendable {
     }
 }
 
-/// Real-time LoRa CSS FFT de-chirping decoder (Accelerate vDSP radix-2 complex FFT).
+/// Real-time LoRa CSS FFT de-chirping decoder.
 public final class LoRaDecoder: @unchecked Sendable {
     public let settings: LoRaSettings
     private let sf: Int
     private let m: Int
-    private let log2M: vDSP_Length
-    private let fftSetup: FFTSetup
+    private let fft: SplitComplexFFT
     private let refUpI: [Float]
     private let refUpQ: [Float]
     private let refDownI: [Float]
@@ -345,18 +343,13 @@ public final class LoRaDecoder: @unchecked Sendable {
         self.settings = settings
         self.sf = settings.spreadingFactor.rawValue
         self.m = 1 << sf
-        self.log2M = vDSP_Length(sf)
-        self.fftSetup = vDSP_create_fftsetup(self.log2M, FFTRadix(kFFTRadix2))!
+        self.fft = SplitComplexFFT(log2Size: sf)
         let up = LoRaCodec.referenceChirp(sf: sf, down: false)
         let down = LoRaCodec.referenceChirp(sf: sf, down: true)
         self.refUpI = up.i
         self.refUpQ = up.q
         self.refDownI = down.i
         self.refDownQ = down.q
-    }
-
-    deinit {
-        vDSP_destroy_fftsetup(fftSetup)
     }
 
     public var snapshot: LoRaDecodeSnapshot {
@@ -384,12 +377,7 @@ public final class LoRaDecoder: @unchecked Sendable {
             real[k] = xI * rI[k] + xQ * rQ[k]
             imag[k] = xQ * rI[k] - xI * rQ[k]
         }
-        real.withUnsafeMutableBufferPointer { rp in
-            imag.withUnsafeMutableBufferPointer { ip in
-                var split = DSPSplitComplex(realp: rp.baseAddress!, imagp: ip.baseAddress!)
-                vDSP_fft_zip(fftSetup, &split, 1, log2M, FFTDirection(kFFTDirection_Forward))
-            }
-        }
+        fft.forward(i: &real, q: &imag)
         var maxPow: Float = 0
         var maxBin = 0
         var totalPow: Float = 0

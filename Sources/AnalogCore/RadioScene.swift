@@ -1,6 +1,22 @@
 import Foundation
-import Accelerate
 import Dispatch
+#if os(Windows)
+import CRadioHam
+#else
+import Accelerate
+#endif
+
+private func scaleRadioSamples(_ samples: inout [Float], by gain: Float) {
+    samples.withUnsafeMutableBufferPointer { buffer in
+        guard let data = buffer.baseAddress else { return }
+        #if os(Windows)
+        for index in buffer.indices { buffer[index] *= gain }
+        #else
+        var gain = gain
+        vDSP_vsmul(data, 1, &gain, data, 1, vDSP_Length(buffer.count))
+        #endif
+    }
+}
 
 public enum RadioSceneMode: String, CaseIterable, Codable, Sendable {
     case am = "AM", dsbsc = "DSB-SC", vsb = "VSB", fm = "FM", nbfm = "NBFM", wfm = "WFM", usb = "USB", lsb = "LSB", pm = "PM", pwm = "PWM", ppm = "PPM", cw = "CW", rtty = "RTTY", psk31 = "PSK31", psk63 = "PSK63", psk125 = "PSK125", ft8 = "FT8", aprs = "APRS", pocsag = "POCSAG", c4fm = "C4FM", lora = "LoRa", sstv = "SSTV"
@@ -853,9 +869,8 @@ private struct SceneInterfererState: Sendable {
         let smooth = 1 - exp(-1 / (rate * 0.003))
         if abs(target - amplitude) < 1e-6 {
             amplitude = target
-            var gain = Float(target)
-            vDSP_vsmul(i, 1, &gain, &i, 1, vDSP_Length(count))
-            vDSP_vsmul(q, 1, &gain, &q, 1, vDSP_Length(count))
+            scaleRadioSamples(&i, by: Float(target))
+            scaleRadioSamples(&q, by: Float(target))
         } else {
             var amp = amplitude
             i.withUnsafeMutableBufferPointer { ip in
@@ -1080,9 +1095,8 @@ private struct SceneTXState: Sendable {
         let smooth = 1 - exp(-1 / (RadioSceneSettings.sampleRate * 0.003))
         if abs(target - amplitude) < 1e-6 {
             amplitude = target
-            var gain = Float(target)
-            vDSP_vsmul(i, 1, &gain, &i, 1, vDSP_Length(count))
-            vDSP_vsmul(q, 1, &gain, &q, 1, vDSP_Length(count))
+            scaleRadioSamples(&i, by: Float(target))
+            scaleRadioSamples(&q, by: Float(target))
         } else {
             var amp = amplitude
             i.withUnsafeMutableBufferPointer { ip in
@@ -1104,7 +1118,7 @@ private struct SceneTXState: Sendable {
 }
 
 /// Deterministic circular complex Gaussian AWGN generator (CN(0, 1)) using
-/// Box-Muller + Accelerate vForce, indexed by absolute RF sample so overlapping
+/// Box-Muller indexed by absolute RF sample so overlapping
 /// receiver windows observe the exact same coherent external noise process.
 private enum RadioEnvironmentNoise {
     @inline(__always) private static func uniform(_ key: UInt64) -> Float {
@@ -1118,11 +1132,21 @@ private enum RadioEnvironmentNoise {
     /// (E[|z|^2] = 1, so I and Q each have variance 0.5).
     static func generate(count: Int, startSample: Int64, seed: UInt64) -> ([Float], [Float]) {
         guard count > 0 else { return ([], []) }
-        var radius = uninitializedFloats(count)
-        var angle = uninitializedFloats(count)
         var cosOut = uninitializedFloats(count)
         var sinOut = uninitializedFloats(count)
         let base = UInt64(bitPattern: startSample)
+        #if os(Windows)
+        for n in 0..<count {
+            let idx = base &+ UInt64(n)
+            let u = max(1e-7, uniform(seed &+ idx &* 0x9e3779b97f4a7c15))
+            let angle = 2 * Float.pi * uniform(seed &+ idx &* 0xd1b54a32d192ed03)
+            let radius = sqrt(-log(u))
+            cosOut[n] = radius * cos(angle)
+            sinOut[n] = radius * sin(angle)
+        }
+        #else
+        var radius = uninitializedFloats(count)
+        var angle = uninitializedFloats(count)
         radius.withUnsafeMutableBufferPointer { rp in
             angle.withUnsafeMutableBufferPointer { ap in
                 let r = rp.baseAddress!, a = ap.baseAddress!
@@ -1153,6 +1177,7 @@ private enum RadioEnvironmentNoise {
                 }
             }
         }
+        #endif
         return (cosOut, sinOut)
     }
 
@@ -1231,8 +1256,12 @@ private struct ScenePath: Sendable {
         full.withUnsafeBufferPointer { input in
             kernel.withUnsafeBufferPointer { coefficients in
                 output.withUnsafeMutableBufferPointer { result in
+                    #if os(Windows)
+                    radio_dsp_fir33(input.baseAddress! + offset, coefficients.baseAddress!, result.baseAddress!, count)
+                    #else
                     vDSP_conv(input.baseAddress! + offset, 1, coefficients.baseAddress!, 1,
                               result.baseAddress!, 1, vDSP_Length(count), 33)
+                    #endif
                 }
             }
         }
@@ -1635,9 +1664,8 @@ private struct SceneRXState: Sendable {
         }
         let gain = pow(Float(10), rx.gainDB / 20)
         if abs(gain - 1) > 1e-6 {
-            var g = gain
-            vDSP_vsmul(re, 1, &g, &re, 1, vDSP_Length(count))
-            vDSP_vsmul(im, 1, &g, &im, 1, vDSP_Length(count))
+            scaleRadioSamples(&re, by: gain)
+            scaleRadioSamples(&im, by: gain)
         }
         var envOverride: TVSpectrum?
         if measure,

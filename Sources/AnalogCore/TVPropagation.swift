@@ -1,4 +1,5 @@
 import Foundation
+#if !os(Windows)
 import Accelerate
 import Dispatch
 
@@ -47,6 +48,8 @@ private struct TVInterferenceSamples: @unchecked Sendable {
         }
     }
 }
+
+#endif
 
 public enum TVAntennaKind: String, CaseIterable, Codable, Sendable {
     case dipole = "Dipole", yagi = "Yagi", logPeriodic = "Log-periodic", bowTie = "Bow-tie array"
@@ -111,6 +114,7 @@ public struct TVPropagationSettings: Codable, Equatable, Sendable {
     }
 }
 
+#if !os(Windows)
 public struct TVPropagationReport: Sendable {
     public let spaceLossDB: Double
     public let diffractionLossDB: Double
@@ -280,3 +284,4 @@ struct TVSceneChannel: Sendable {
         } }
     }
 }
+#endif

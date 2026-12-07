@@ -1,5 +1,7 @@
 import Foundation
+#if !os(Windows)
 import Accelerate
+#endif
 
 /// Windowed-sinc design shared by the narrowband sound modulator and demodulator.
 enum TVSoundFilterDesign {
@@ -15,6 +17,7 @@ enum TVSoundFilterDesign {
     }
 }
 
+#if !os(Windows)
 /// Complex narrowband IQ referenced to the sound carrier. The vision carrier is
 /// not sampled in this representation; a future unified channel owns that grid.
 public struct TVSoundIQ: Sendable {
@@ -121,3 +124,4 @@ public struct TVSoundModulator: Sendable {
         return TVSoundIQ(system: system,frameIndex: frameIndex,sampleRate: rate,i: i,q: q)
     }
 }
+#endif

@@ -9,6 +9,7 @@
 #include "../audio/ham_listen.h"
 #include "dect2/dsp/fftutil.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
