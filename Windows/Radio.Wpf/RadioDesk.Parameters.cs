@@ -104,6 +104,8 @@ internal sealed partial class RadioDesk
         Field(fields, rx, "positionYKm", "Position Y · km", -10, 10);
         Field(fields, rx, "heightM", "Height · m", 2, 150);
         fields.Children.Add(Check(rx, "overloadEnabled", "Front-end overload"));
+        fields.Children.Add(Button("Demodulator parameters…", () => { EditModeParameters(rx, $"RX {index + 1}"); return Task.CompletedTask; }));
+        fields.Children.Add(Button("Decoder telemetry…", () => { ShowTelemetry(index); return Task.CompletedTask; }));
         ShowPanel($"RX {index + 1} · Front end & position", fields, 330);
     }
 

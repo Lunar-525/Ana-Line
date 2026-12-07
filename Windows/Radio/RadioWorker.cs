@@ -9,10 +9,13 @@ namespace AnaLine.Radio;
 
 internal sealed record Trace(int Slot, double CenterHz, double SampleRate, int Bins);
 internal sealed record SstvPreview(int Slot, int Width, int Height, byte[] Bgra);
+internal sealed record ClipPosition(string Id, double Position, double Duration);
+internal sealed record ReceiverTelemetry(string[] History, Dictionary<string, double> Measurements,
+    Dictionary<string, string> Indicators, float[] Scope, string[] Events, byte[]? Raster);
 internal sealed record Reply(string? Error, JsonObject? Settings, string[]? Modes,
     Trace[]? Traces, float[]? Levels, double? Milliseconds, long? AudioCursor,
     JsonObject? NewReceiver, JsonObject? NewInterferer, JsonObject[]? Antennas,
-    string[]? Messages, SstvPreview[]? Images);
+    string[]? Messages, SstvPreview[]? Images, ClipPosition[]? ClipPositions, ReceiverTelemetry[]? Telemetry);
 internal sealed record Packet(Reply Reply, byte[] Pcm, float[] Spectrum);
 internal sealed record PreparedSource(string Id, string Path, string Kind);
 

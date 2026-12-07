@@ -42,7 +42,7 @@ internal sealed class RadioSession
         FilePath = path;
     }
 
-    public string? FilePath { get; private set; }
+    public string? FilePath { get; set; }
     public JsonObject Settings { get => document["settings"]!.AsObject(); set => document["settings"] = value; }
     public JsonArray Transmitters => Settings["transmitters"]!.AsArray();
     public JsonArray Receivers => Settings["receivers"]!.AsArray();

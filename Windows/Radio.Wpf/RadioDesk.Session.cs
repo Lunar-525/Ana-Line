@@ -43,6 +43,7 @@ internal sealed partial class RadioDesk
             BuildScene();
             await PreviewAsync();
         }
+        ResetHistory();
         refresh.Start();
     }
 
@@ -50,6 +51,7 @@ internal sealed partial class RadioDesk
     {
         if (audio == null) return;
         var packet = Interlocked.Exchange(ref audio.Latest, null);
+        RefreshAudioControls();
         if (packet != null)
         {
             Render(packet);
@@ -104,6 +106,7 @@ internal sealed partial class RadioDesk
         if (packet.Reply.Messages is { } messages)
             for (int i = 0; i < Math.Min(4, messages.Length); i++)
                 if (messageViews[i] is { } display && !string.IsNullOrEmpty(messages[i])) display.Text = messages[i];
+        ApplyTelemetry(packet.Reply);
         foreach (var image in packet.Reply.Images ?? [])
             if (image.Slot is >= 0 and < 4 && sstvViews[image.Slot] is { } display &&
                 image.Width is > 0 and <= 160 && image.Height is > 0 and <= 240 &&
@@ -121,7 +124,7 @@ internal sealed partial class RadioDesk
 
     private void Changed()
     {
-        dirty = true;
+        CaptureEdit();
         UpdateTitle();
         map.InvalidateVisual();
         UpdateMixerIndicators();
@@ -139,7 +142,7 @@ internal sealed partial class RadioDesk
     private void ChangeGain()
     {
         audio!.SetGain(session!.Volume, session.Muted);
-        dirty = true;
+        CaptureEdit();
         UpdateTitle();
     }
 
@@ -221,6 +224,7 @@ internal sealed partial class RadioDesk
         if (session?.FilePath is not { } path) { await SaveAsync(); return; }
         await session.SaveAsync(path, references.Values);
         dirty = false;
+        lastEdit = cleanEdit = CaptureState();
         message = "Saved " + Path.GetFileName(path);
         UpdateTitle();
     }
@@ -266,14 +270,17 @@ internal sealed partial class RadioDesk
         Interlocked.Exchange(ref audio!.Latest, null);
         BuildLower(current);
         dirty = true;
+        CaptureEdit();
         UpdateTitle();
         if (!audio.IsPlaying) await PreviewAsync();
     }
 
-    private async Task VerifyPlaybackAsync(string report)
+    private async Task VerifyPlaybackAsync(string report, int seconds, string? wav)
     {
         var samples = new List<double>();
         long underrun = 0;
+        double? recordedSeconds = null;
+        var routes = new List<string>();
         string? error = null;
         try
         {
@@ -281,13 +288,39 @@ internal sealed partial class RadioDesk
                 throw new InvalidOperationException(message ?? "Radio did not initialize.");
             audio.SetGain(0, true);
             renderMeasurements = samples;
+            if (wav != null)
+            {
+                if (File.Exists(wav)) throw new IOException("The verification WAV path already exists.");
+                audio.StartRecording(wav);
+            }
             await TogglePlaybackAsync();
-            await Task.Delay(TimeSpan.FromSeconds(30));
+            if (wav == null) await Task.Delay(TimeSpan.FromSeconds(seconds));
+            else
+            {
+                await Task.Delay(TimeSpan.FromSeconds(seconds / 3));
+                routes.Add(audio.OutputStatus);
+                audio.SelectDevice(RadioAudio.Devices().FirstOrDefault());
+                await Task.Delay(TimeSpan.FromSeconds(seconds / 3));
+                routes.Add(audio.OutputStatus);
+                audio.SelectDevice(null);
+                await Task.Delay(TimeSpan.FromSeconds(seconds - 2 * (seconds / 3)));
+                routes.Add(audio.OutputStatus);
+            }
             await audio.StopAsync();
+            if (wav != null) recordedSeconds = await audio.StopRecordingAsync();
             underrun = audio.UnderrunFrames;
             error = audio.Failure?.Message;
         }
-        catch (Exception failure) { error = failure.Message; }
+        catch (Exception failure)
+        {
+            error = failure.Message;
+            if (audio != null)
+            {
+                await audio.StopAsync();
+                try { await audio.StopRecordingAsync(); }
+                catch (Exception recordingFailure) { Debug.WriteLine(recordingFailure); }
+            }
+        }
 
         try
         {
@@ -295,9 +328,10 @@ internal sealed partial class RadioDesk
             await using var file = new FileStream(report, FileMode.CreateNew);
             await JsonSerializer.SerializeAsync(file, new
             {
-                renderer = RendererStatus, durationSeconds = 30, periodsPresented = samples.Count,
+                renderer = RendererStatus, durationSeconds = seconds, periodsPresented = samples.Count,
                 p95DrawMilliseconds = samples.Count == 0 ? (double?)null : samples[(int)((samples.Count - 1) * 0.95)],
-                underrunFrames = underrun, error, transmitters = session?.Transmitters.Count, receivers = session?.Receivers.Count
+                underrunFrames = underrun, error, recordedSeconds, routes,
+                transmitters = session?.Transmitters.Count, receivers = session?.Receivers.Count
             });
         }
         finally { closeReady = true; Close(); }
@@ -351,6 +385,7 @@ internal sealed partial class RadioDesk
         BuildScene();
         message = missing.Count > 0 ? "Missing media · " + string.Join(", ", missing) : "Opened " + Path.GetFileName(path);
         await PreviewAsync();
+        ResetHistory();
     }
 
     private async Task SaveAsync()
@@ -364,6 +399,7 @@ internal sealed partial class RadioDesk
         if (picker.ShowDialog(DialogOwner) != true) return;
         await session.SaveAsync(picker.FileName, references.Values);
         dirty = false;
+        lastEdit = cleanEdit = CaptureState();
         message = "Saved " + Path.GetFileName(picker.FileName);
         UpdateTitle();
     }
@@ -399,6 +435,8 @@ internal sealed partial class RadioDesk
     {
         for (int index = 0; index < sourceLabels.Length; index++)
             if (sourceLabels[index] is { } label && Same(Id(session!.Transmitters[index]!), id)) label.Text = SourceTitle(id);
+        if (scenePanel?.Title.EndsWith("Source & parameters", StringComparison.Ordinal) == true)
+            scenePanel.Content = BuildInspector(session!);
         Changed();
     }
 
@@ -433,10 +471,11 @@ internal sealed partial class RadioDesk
     {
         if (closeReady) return;
         if (closing || busy || dirty && !ConfirmDiscard()) { args.Cancel = true; return; }
-        if (audio?.IsPlaying != true) return;
+        if (audio?.IsPlaying != true && audio?.IsRecording != true) return;
         args.Cancel = true;
         closing = true;
-        try { await audio.StopAsync(); }
+        try { await audio!.StopAsync(); await audio.StopRecordingAsync(); }
+        catch (Exception failure) { MessageBox.Show(this, failure.Message, "Radio recording"); }
         finally { closeReady = true; Close(); }
     }
 

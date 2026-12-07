@@ -45,7 +45,7 @@ internal sealed partial class RadioDesk : Window
     private readonly string? initialSession;
     private readonly string? verificationReport;
 
-    public RadioDesk(string? initialSession, string? verificationReport)
+    public RadioDesk(string? initialSession, string? verificationReport, int verificationSeconds, string? verificationWav)
     {
         this.initialSession = initialSession;
         this.verificationReport = verificationReport;
@@ -69,8 +69,15 @@ internal sealed partial class RadioDesk : Window
         play.Click += async (_, _) => await RunAsync(TogglePlaybackAsync);
         transport.Children.Add(play);
         transport.Children.Add(Button("Reset", ResetTimeAsync));
+        transport.Children.Add(Button("Undo", () => StepHistoryAsync(false)));
+        transport.Children.Add(Button("Redo", () => StepHistoryAsync(true)));
+        transport.Children.Add(DemoMenu());
         transport.Children.Add(SessionMenu());
         transport.Children.Add(monitorBar);
+        transport.Children.Add(recordButton);
+        recordButton.Click += async (_, _) => await RunAsync(ToggleRecordingAsync);
+        transport.Children.Add(outputButton);
+        outputButton.Click += (_, _) => ShowAudioDevices();
         titleBar.Children.Add(Docked(transport, Dock.Left));
         titleBar.Children.Add(Docked(Button("Channel & Weather", () => { ShowWeather(); return Task.CompletedTask; }), Dock.Right));
         title.Margin = new Thickness(8, 0, 8, 0);
@@ -99,7 +106,7 @@ internal sealed partial class RadioDesk : Window
         Loaded += async (_, _) =>
         {
             if (worker == null) await RunAsync(InitializeAsync);
-            if (verificationReport != null) await VerifyPlaybackAsync(verificationReport);
+            if (verificationReport != null) await VerifyPlaybackAsync(verificationReport, verificationSeconds, verificationWav);
         };
         Closing += HandleClosing;
         Closed += HandleClosed;
@@ -122,6 +129,7 @@ internal sealed partial class RadioDesk : Window
         var controls = Horizontal();
         controls.Children.Add(Button("Import…", () => ImportAsync(id, tx)));
         controls.Children.Add(Button("Clear media", () => ClearSourceAsync(id)));
+        controls.Children.Add(Button("Parameters…", () => { EditModeParameters(tx, $"CH {selectedTX + 1:00}"); return Task.CompletedTask; }));
         AddField("X km", "positionKm", -10, 10, 1);
         AddField("Y km", "positionYKm", -10, 10, 1);
         AddField("Height m", "heightM", 2, 300, 0);
@@ -141,7 +149,11 @@ internal sealed partial class RadioDesk : Window
         bar.Children.Add(Docked(controls, Dock.Right));
         var heading = Text($"TX {selectedTX + 1:00}   ·   {SourceTitle(id)}", 12, Teal);
         bar.Children.Add(heading);
-        return Frame(bar, new Thickness(7, 3, 4, 3));
+        var body = new StackPanel();
+        body.Children.Add(bar);
+        if (references.TryGetValue(id, out var reference) && reference.Kind == "audio")
+            body.Children.Add(ClipNavigator(id));
+        return Frame(body, new Thickness(7, 3, 4, 3));
 
         void AddField(string label, string key, double min, double max, int precision)
         {

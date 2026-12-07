@@ -143,7 +143,7 @@ internal sealed partial class RadioDesk
         var left = new DockPanel();
         var modeName = rx["mode"]!.GetValue<string>();
         bool imageMode = modeName == "SSTV";
-        bool isText = TextModes.Contains(modeName);
+        bool isText = TextModes.Contains(modeName.ToUpperInvariant());
         var modeHeader = Text(imageMode ? "SSTV IMAGE" : isText ? "MESSAGE HISTORY" : "AUDIO WAVEFORM", 9, Teal);
         modeHeader.Margin = new Thickness(3, 2, 3, 2);
         left.Children.Add(Docked(modeHeader, Dock.Top));

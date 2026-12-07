@@ -19,6 +19,9 @@ private struct Command: Decodable {
     let preserveReceiverCount: Bool?
     let zoomedRX: [UUID]?
     let freePanorama: Bool?
+    let sourceID: UUID?
+    let positionSeconds: Double?
+    let demo: Int?
 }
 
 private struct Trace: Encodable {
@@ -35,6 +38,21 @@ private struct SSTVPreview: Encodable {
     let bgra: Data
 }
 
+private struct ClipPosition: Encodable {
+    let id: UUID
+    let position: Double
+    let duration: Double
+}
+
+private struct ReceiverTelemetry: Encodable {
+    let history: [String]
+    let measurements: [String: Double]
+    let indicators: [String: String]
+    let scope: [Float]
+    let events: [String]
+    let raster: Data?
+}
+
 private struct Response: Encodable {
     var error: String?
     var settings: RadioSceneSettings?
@@ -48,6 +66,8 @@ private struct Response: Encodable {
     var antennas: [RadioAntennaSettings]?
     var messages: [String]?
     var images: [SSTVPreview]?
+    var clipPositions: [ClipPosition]?
+    var telemetry: [ReceiverTelemetry]?
 }
 
 private enum WorkerError: LocalizedError {
@@ -104,6 +124,24 @@ private struct Worker {
             try configure(command)
         case "render":
             try render(measure: command.measure == true)
+        case "validate":
+            guard let settings = command.settings else { throw WorkerError.invalidCommand }
+            try settings.validate()
+            try send(Response())
+        case "demo":
+            guard let kind = command.demo, (0...13).contains(kind) else { throw WorkerError.invalidCommand }
+            let settings = RadioSceneSettings.demo(kind)
+            try settings.validate()
+            try send(Response(settings: settings))
+        case "seekSource":
+            guard let id = command.sourceID, let requested = command.positionSeconds, requested.isFinite,
+                  let stored = clips[id], clipSources[id]?.kind == "audio", !stored.samples.isEmpty else {
+                throw WorkerError.invalidCommand
+            }
+            let frame = min(stored.samples.count - 1, Int(max(0, min(requested, stored.durationSeconds)) * 48_000))
+            clips[id] = RadioSceneClip(samples: stored.samples, rightSamples: stored.rightSamples,
+                                       startSample: engine.audioCursor - Int64(frame))
+            try send(Response(clipPositions: clipPositions()))
         default:
             throw WorkerError.invalidCommand
         }
@@ -148,7 +186,7 @@ private struct Worker {
                 scene.transmitters[index].enabled = soloed.contains(scene.transmitters[index].id)
             }
         }
-        try send(Response(settings: settings))
+        try send(Response(settings: settings, clipPositions: clipPositions()))
     }
 
     private static func load(_ source: Source, mode: SSTVMode?, cursor: Int64) throws -> RadioSceneClip {
@@ -241,8 +279,77 @@ private struct Worker {
         let duration = start.duration(to: .now).components
         let milliseconds = Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15
         let levels = measure ? scene.receivers.map { frame.receptions[$0.id]?.levelDB ?? -120 } : nil
+        let telemetry = measure ? scene.receivers.map { Self.telemetry(frame.receptions[$0.id]) } : nil
         try send(Response(traces: traces, levels: levels, milliseconds: milliseconds, audioCursor: engine.audioCursor,
-                          messages: measure ? messages : nil, images: images.isEmpty ? nil : images), pcm: pcm, values: values)
+                          messages: measure ? messages : nil, images: images.isEmpty ? nil : images,
+                          clipPositions: measure ? clipPositions() : nil, telemetry: telemetry), pcm: pcm, values: values)
+    }
+
+    private func clipPositions() -> [ClipPosition] {
+        clips.compactMap { id, clip in
+            guard clipSources[id]?.kind == "audio" else { return nil }
+            return ClipPosition(id: id, position: clip.positionSeconds(at: engine.audioCursor), duration: clip.durationSeconds)
+        }
+    }
+
+    private static func telemetry(_ rx: RadioSceneReception?) -> ReceiverTelemetry {
+        var history: [String] = []
+        var measurements: [String: Double] = [:]
+        var indicators: [String: String] = [:]
+        var scope: [Float] = []
+        var events: [String] = []
+        var raster: Data?
+        func locked(_ state: Bool) { indicators["Sync"] = state ? "Locked" : "Searching" }
+        if let rx {
+            if let v = rx.amateurDecode {
+                history = [v.text]; measurements["Slots"] = Double(v.completedSlots)
+                indicators["Decoder"] = v.isDecoding ? "Decoding" : "Idle"
+                if let remaining = v.secondsToNextSlot { measurements["Next slot s"] = Double(remaining) }
+                if !v.raster.isEmpty { raster = Data(v.raster) }
+            } else if let v = rx.cwDecode {
+                history = [v.text]; locked(v.signalLocked); indicators["Key"] = v.keyDown ? "Down" : "Up"
+                indicators["Pending"] = v.pendingCode; measurements["WPM"] = v.estimatedWPM
+            } else if let v = rx.rttyDecode {
+                history = [v.text]; locked(v.signalLocked); indicators["Symbol"] = v.isMark ? "Mark" : "Space"
+                measurements["Mark"] = Double(v.markLevel); measurements["Space"] = Double(v.spaceLevel)
+            } else if let v = rx.psk31Decode {
+                history = [v.text]; locked(v.signalLocked); measurements["Phase quality"] = Double(v.phaseQuality)
+            } else if let v = rx.aprsDecode {
+                history = v.packets.map(\.summary); locked(v.dcdActive)
+                measurements["Packets"] = Double(v.validPacketCount); measurements["CRC errors"] = Double(v.crcErrorCount)
+                measurements["Flags"] = Double(v.flagCount); measurements["Bytes"] = Double(v.currentFrameBytes)
+                events = v.recentFrames.map { "\($0.summary) · \($0.hexPreview)" }
+            } else if let v = rx.pocsagDecode {
+                history = v.messages.map(\.text); locked(v.synced)
+                indicators["Partial"] = v.livePartialText; measurements["Corrected"] = Double(v.totalCorrectedErrors)
+                measurements["Batch"] = Double(v.currentBatch); measurements["Slot"] = Double(v.currentSlot)
+                events = v.recentCodewords.map { "Slot \($0.slot) · " + String($0.rawHex, radix: 16) + " · " + $0.detail }
+            } else if let v = rx.ft8Decode {
+                history = v.messages.map(\.text); measurements["SNR dB"] = Double(v.snrDB)
+                measurements["Valid"] = Double(v.validCount); measurements["CRC errors"] = Double(v.crcErrorCount); scope = v.toneLevels
+            } else if let v = rx.loraDecode {
+                history = v.packets.map(\.summary); measurements["SNR dB"] = Double(v.snrDB)
+                measurements["Preambles"] = Double(v.preambleCount); measurements["CRC errors"] = Double(v.crcErrorCount)
+                scope = v.recentSymbols.map { Float($0.symbol) }
+            } else if let v = rx.c4fmDecode {
+                history = v.frames.map { "\($0.callsign) · \($0.message)" }; locked(v.synced)
+                measurements["EVM %"] = Double(v.evmPercent); measurements["CRC errors"] = Double(v.crcErrorCount); scope = v.recentSoftLevels
+            } else if let v = rx.wfmDecode {
+                history = [v.stationName, v.radioText]; indicators["Audio"] = v.stereoLocked ? "Stereo" : "Mono"
+                indicators["RDS"] = v.rdsLocked ? "Locked" : "Searching"; measurements["Pilot"] = Double(v.pilotLevel)
+            } else if let v = rx.sstvDecode {
+                indicators["Mode"] = v.detectedMode.rawValue; indicators["Phase"] = v.phase.rawValue
+                measurements["Line"] = Double(v.currentRow); measurements["Lines"] = Double(v.totalRows)
+                measurements["Frames"] = Double(v.completedFrames)
+            } else if let v = rx.dsbscDecode {
+                locked(v.costasLocked); measurements["Carrier offset Hz"] = v.carrierOffsetHz; measurements["Phase error °"] = v.phaseErrorDeg
+            } else if let v = rx.nbfmDecode {
+                indicators["Squelch"] = v.squelchOpen ? "Open" : "Closed"; measurements["RSSI dB"] = Double(v.rssiDB)
+            }
+        }
+        return ReceiverTelemetry(history: history.filter { !$0.isEmpty }, measurements: measurements.filter { $0.value.isFinite },
+                                 indicators: indicators.filter { !$0.value.isEmpty }, scope: scope.map { $0.isFinite ? $0 : 0 },
+                                 events: events, raster: raster)
     }
 
     private static func message(_ received: RadioSceneReception?) -> String {
