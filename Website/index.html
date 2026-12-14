@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ANA-LINE — 模拟影像与音频实验工具</title>
+  <meta name="description" content="ANA-LINE is an analog imaging and audio laboratory for macOS & iOS: Radio, Terrestrial TV, Tape, Film Darkroom, SSTV, JPEG, and 3GP." />
+  <link rel="icon" type="image/svg+xml" href="assets/al-shared.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;1,100;1,200;1,300;1,400&family=Noto+Sans+SC:wght@100;200;300;400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/heti@0.9.6/umd/heti.min.css" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Film grain, subtle CRT & ambient phosphor layers -->
+  <div class="ambient-glow" id="ambientGlow" aria-hidden="true"></div>
+  <canvas class="cursor-glow" id="cursorGlow" aria-hidden="true"></canvas>
+  <div class="crt-layer" aria-hidden="true"></div>
+  <div class="grain-layer" aria-hidden="true"></div>
+
+  <!-- Fixed top instrument bar -->
+  <header class="topbar">
+    <a href="#ch-hero" class="brand-lockup" aria-label="ANA-LINE Home">
+      <img id="topbarLogo" src="assets/logos/ana-line-master.svg" alt="ANA-LINE" class="brand-logo" />
+      <span class="channel-readout" id="channelReadout">CH 00 // MASTER</span>
+    </a>
+
+    <div class="topbar-actions">
+      <button type="button" class="lang-toggle" id="langToggle" aria-label="Switch language">
+        <span class="lang-opt" data-lang="zh">中</span>
+        <span class="lang-div">/</span>
+        <span class="lang-opt" data-lang="en">EN</span>
+      </button>
+
+      <a class="btn-topbar" href="#ch-engine" data-i18n="navDownload">下载</a>
+    </div>
+  </header>
+
+  <!-- Right vertical channel tuner rail -->
+  <nav class="channel-rail" id="channelRail" aria-label="Channel navigation"></nav>
+
+  <!-- Main vertical snap deck -->
+  <main class="deck" id="deck">
+    <!-- CH 00 · HERO -->
+    <section class="channel channel-hero" id="ch-hero" data-channel="0" data-logo="assets/logos/ana-line-master.svg" data-accent="#d5ed79" data-code="MASTER">
+      <div class="hero-watermark" id="heroWatermark" aria-hidden="true"></div>
+
+      <div class="channel-inner hero-inner">
+        <div class="hero-lockup">
+          <img src="assets/logos/ana-line-master.svg" alt="ANA-LINE" class="hero-wordmark" />
+          <div class="hero-subbrand" id="heroSubbrand" aria-label="为影像与声音创作者打造的模拟信号处理工具">为影像与声音创作者打造的模拟信号处理工具</div>
+        </div>
+
+        <div class="hero-stack" id="heroStack">
+          <div class="hero-tagline">
+            <p class="tagline-zh heti heti--sans" id="taglineZh"><span class="light">赐旧介质无限</span><span class="strong">新可能。</span></p>
+            <p class="tagline-en" id="taglineEn"><span class="light">Old Media.</span> <span class="strong">New Possibilities.</span></p>
+          </div>
+
+          <div class="hero-cta">
+            <a href="https://github.com/Lunar-525/Ana-Line/releases" target="_blank" rel="noopener noreferrer" class="btn-secondary" data-i18n="heroDownload">
+              下载
+            </a>
+            <button type="button" class="btn-primary" data-action="insider" data-i18n="heroInsider">
+              加入 Insider
+            </button>
+            <a href="https://github.com/Lunar-525/Ana-Line" target="_blank" rel="noopener noreferrer" class="btn-ghost">
+              <span>GitHub</span>
+              <svg class="ext-arrow" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path d="M2.25 9.75L9.75 2.25M9.75 2.25H3.5M9.75 2.25V8.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="square" stroke-linejoin="miter" />
+              </svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CH 01–07 · MODULES (rendered by app.js) -->
+    <div id="modulesMount"></div>
+
+    <!-- CH 08 · ENGINE & DOWNLOAD -->
+    <section class="channel channel-engine" id="ch-engine" data-channel="8" data-logo="assets/logos/ana-line-master.svg" data-accent="#d5ed79" data-code="ASYNCALTER">
+      <div class="channel-inner engine-inner">
+        <div class="engine-header">
+          <div class="engine-brands">
+            <img src="assets/asyncalter-wordmark-v5-flat.svg" alt="AsyncAlter" class="engine-logo" />
+            <img src="assets/xunyi-wordmark-v2-flat.svg" alt="讯易" class="xunyi-logo" />
+          </div>
+          <p class="engine-sub" data-i18n="engineSub">
+            驱动 ANA-LINE 地面模拟电视与无线电电视通道的核心仿真引擎，采用复数 I/Q 等效信号、4fsc 图像栅格与 384 kHz 伴音栅格。
+          </p>
+        </div>
+
+        <div class="pipeline-strip" aria-label="AsyncAlter signal chain">
+          <div class="pipe-node"><span>01</span><strong>RGB → CVBS</strong></div>
+          <div class="pipe-arrow">→</div>
+          <div class="pipe-node"><span>02</span><strong>VSB + FM</strong></div>
+          <div class="pipe-arrow">→</div>
+          <div class="pipe-node"><span>03</span><strong data-i18n="pipeProp">传播 · 天气 · 噪声</strong></div>
+          <div class="pipe-arrow">→</div>
+          <div class="pipe-node"><span>04</span><strong data-i18n="pipeRx">调谐 · 中频 · 同步</strong></div>
+          <div class="pipe-arrow">→</div>
+          <div class="pipe-node"><span>05</span><strong data-i18n="pipeCable">线缆 · CRT / HDR</strong></div>
+        </div>
+
+        <div class="download-grid">
+          <article class="dl-card dl-card-primary">
+            <div class="dl-tag">MACOS 13+ · APPLE SILICON</div>
+            <h3 data-i18n="dlMacTitle">ANA-LINE 桌面端（全七种模式）</h3>
+            <p data-i18n="dlMacDesc">包含 Radio、Terrestrial、Tape、Film、SSTV、JPEG、3GP 完整工作区，支持本地编译与预编译 Alpha 安装包。</p>
+            <div class="dl-actions">
+              <a class="btn-primary" href="https://github.com/Lunar-525/Ana-Line/releases/tag/v0.1.0-alpha.1" target="_blank" rel="noopener noreferrer" data-i18n="dlMacBtn">下载 v0.1.0-alpha.1</a>
+              <a class="btn-ghost" href="https://github.com/Lunar-525/Ana-Line" target="_blank" rel="noopener noreferrer" data-i18n="dlSourceBtn">从源码构建</a>
+            </div>
+            <code class="cmd-chip">xattr -dr com.apple.quarantine /Applications/AnaLine.app</code>
+          </article>
+
+          <article class="dl-card">
+            <div class="dl-tag">IOS 17+ · IPHONE &amp; IPAD</div>
+            <h3 data-i18n="dlIosTitle">ANA-LINE iOS 独立端</h3>
+            <p data-i18n="dlIosDesc">内置地面模拟电视工作流，原生 AVFoundation 解码，支持 Full / Fast 双档流水线与 MOV 离线导出，无需 FFmpeg。</p>
+            <div class="dl-meta">
+              <span>Bundle: com.analine.ios</span>
+              <span>Metal + Accelerate</span>
+            </div>
+          </article>
+
+          <article class="dl-card">
+            <div class="dl-tag">OPEN SOURCE · GNU AGPLV3</div>
+            <h3 data-i18n="dlOpenTitle">开源协议与生态</h3>
+            <p data-i18n="dlOpenDesc">原创代码、文档与设计文件以 GNU AGPLv3 开源。另附 VST3/AU 无线电 DAW 插件与 C++20 跨平台多人联机服务端。</p>
+            <div class="dl-meta">
+              <span>Swift 6 + C++20 + Metal</span>
+              <span>VST3 / AU / Server</span>
+            </div>
+          </article>
+        </div>
+
+        <footer class="site-footer">
+          <div class="footer-left">
+            <img src="assets/al-shared.svg" alt="AL" class="footer-icon" />
+            <span>ANA-LINE · AsyncAlter / 讯易</span>
+          </div>
+          <div class="footer-right" data-i18n="footerNote">
+            所有模拟模型均为可控的创意与工程近似 · GNU AGPLv3
+          </div>
+        </footer>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/heti@0.9.6/umd/heti-addon.min.js"></script>
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

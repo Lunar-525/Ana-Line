@@ -47,7 +47,7 @@ final class RadioSceneInvalidationTests: XCTestCase {
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             RadioSceneTelemetry.reset()
             let edited = model.settings.transmitters[0].id
-            model.editTX(edited) { $0.powerDB += 0.5 }
+            model.editTX(edited) { $0.powerDBm += 0.5 }
             let began = ContinuousClock.now
             host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
             let d = began.duration(to: .now).components

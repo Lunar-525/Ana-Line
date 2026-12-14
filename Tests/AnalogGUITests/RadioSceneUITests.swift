@@ -349,7 +349,7 @@ final class RadioSceneUITests: XCTestCase {
         defer { sub.cancel() }
 
         let tx0 = model.settings.transmitters[0].id
-        model.editTX(tx0) { $0.powerDB = -6 }
+        model.editTX(tx0) { $0.powerDBm = 34 }
         XCTAssertEqual(markerUpdates, 0, "Fader moves do not shift carrier or passband markers")
 
         model.editTX(tx0) { $0.carrierHz += 5_000 }
@@ -429,7 +429,7 @@ final class RadioSceneUITests: XCTestCase {
     @MainActor func testRadioSessionSaveAndRestorePreservesFullSceneState() throws {
         let model = RadioSceneModel()
         model.configure { s in
-            s.noiseDB = -62
+            s.ambientNoiseDBmPerHz = -146
             s.echoGain = 0.35
             s.propagation.dimension = .twoD
             s.propagation.ridgeEnabled = true
@@ -545,11 +545,11 @@ final class RadioSceneUITests: XCTestCase {
         XCTAssertFalse(model.sessionState.dirty)
 
         // Resetting a TX restores default mode/power and marks session dirty again
-        model.editTX(txID) { $0.powerDB = -18 }
+        model.editTX(txID) { $0.powerDBm = 22 }
         model.resetTX(txID)
         XCTAssertEqual(model.settings.transmitters[0].id, txID)
         XCTAssertEqual(model.settings.transmitters[0].mode, .am)
-        XCTAssertEqual(model.settings.transmitters[0].powerDB, 0)
+        XCTAssertEqual(model.settings.transmitters[0].powerDBm, RadioRFCalibration.defaultTXPowerDBm)
         XCTAssertTrue(model.sessionState.dirty)
     }
 
@@ -636,10 +636,10 @@ final class RadioSceneUITests: XCTestCase {
             s.transmitters[0].enabled = true
             s.transmitters[0].mode = .am
             s.transmitters[0].carrierHz = 433_920_000
-            s.transmitters[0].powerDB = 6
+            s.transmitters[0].powerDBm = 46
             s.receivers[0].tuningHz = 100_000_000
             s.receivers[1].tuningHz = 100_000_000
-            s.noiseDB = -100
+            s.ambientNoiseDBmPerHz = -184
         }
         model.setEnvironmentFreeMode(true)
         model.editPanoramaProbe { p in
@@ -679,7 +679,7 @@ final class RadioSceneUITests: XCTestCase {
         model.configure { s in
             for i in s.transmitters.indices { s.transmitters[i].enabled = false }
             s.receivers[0].tuningHz = 145_000_000
-            s.noiseDB = -100
+            s.ambientNoiseDBmPerHz = -184
         }
 
         // Add up to the hard limit of 8 interferers across all 6 waveforms
@@ -702,7 +702,7 @@ final class RadioSceneUITests: XCTestCase {
             if let e = f.receptions[model.settings.receivers[0].id]?.environment { measuredEnv = e }
         }
         let rx0Env = try XCTUnwrap(measuredEnv)
-        XCTAssertGreaterThan(rx0Env.powerDB.max() ?? -120, -40, "Active interferers must inject measurable RF power into RX")
+        XCTAssertGreaterThan(rx0Env.powerDB.max() ?? -140, -90, "Active interferers must inject measurable RF power into RX")
 
         // Save and restore session with 8 interferers + free panorama probe enabled
         model.setEnvironmentFreeMode(true)
@@ -932,7 +932,7 @@ final class RadioSceneUITests: XCTestCase {
         // Keep TX0 enabled at full power to prove whole-environment external IQ completely bypasses local TXs
         settings.transmitters[0].enabled = true
         settings.transmitters[0].carrierHz = 14_200_000
-        settings.noiseDB = -120
+        settings.ambientNoiseDBmPerHz = -200
         settings.receivers[0].mode = .usb
         settings.receivers[0].tuningHz = 14_200_000
         settings.receivers[1].mode = .usb
@@ -1083,9 +1083,9 @@ final class RadioSceneUITests: XCTestCase {
         // 1. Pure stack coalesces rapid drags within 0.65s into a single undo entry
         var stack = RadioSceneUndoStack(maxDepth: 50, coalesceWindow: 0.65)
         let s0 = RadioSceneSettings.defaultScene()
-        var s1 = s0; s1.transmitters[0].powerDB = -6
-        var s2 = s0; s2.transmitters[0].powerDB = -12
-        var s3 = s0; s3.transmitters[0].powerDB = -18
+        var s1 = s0; s1.transmitters[0].powerDBm = 34
+        var s2 = s0; s2.transmitters[0].powerDBm = 28
+        var s3 = s0; s3.transmitters[0].powerDBm = 22
         let snap0 = RadioSceneSnapshot(settings: s0, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
         let snap1 = RadioSceneSnapshot(settings: s1, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
         let snap2 = RadioSceneSnapshot(settings: s2, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
@@ -1104,7 +1104,7 @@ final class RadioSceneUITests: XCTestCase {
         XCTAssertFalse(stack.canRedo)
 
         // After coalesce window expires, a new edit starts a distinct undo step
-        var s4 = s3; s4.transmitters[0].powerDB = -24
+        var s4 = s3; s4.transmitters[0].powerDBm = 16
         let snap4 = RadioSceneSnapshot(settings: s4, soloedTX: [], monitor: .single(nil), environmentRX: nil, environmentFreeMode: false)
         stack.record(before: snap3, after: snap4, actionName: "TX 01", coalesceKey: "tx:0", timestamp: 12.0)
         XCTAssertEqual(stack.undoStack.count, 2)
@@ -1229,11 +1229,11 @@ final class RadioSceneUITests: XCTestCase {
             for i in s.transmitters.indices { s.transmitters[i].enabled = false }
             s.transmitters[0].enabled = true
             s.transmitters[0].carrierHz = 50_100_000
-            s.transmitters[0].powerDB = 6
+            s.transmitters[0].powerDBm = 46
             s.transmitters[1].enabled = true
             s.transmitters[1].carrierHz = 2_412_000_000
-            s.transmitters[1].powerDB = 12
-            s.noiseDB = -95
+            s.transmitters[1].powerDBm = 52
+            s.ambientNoiseDBmPerHz = -179
             s.receivers[0].tuningHz = 100_000_000
         }
         model.setLocalWidebandWindow(
@@ -1262,12 +1262,12 @@ final class RadioSceneUITests: XCTestCase {
             var rx = RadioSceneRX()
             rx.tuningHz = 100_000_000
             settings.receivers = [rx]
-            settings.noiseDB = -110
+            settings.ambientNoiseDBmPerHz = -194
 
             var jam = RadioSceneInterferer()
             jam.applyKindDefaults(kind, preservePower: false)
             jam.carrierHz = 100_000_000
-            jam.powerDB = 6
+            jam.powerDBm = 46
             jam.dutyCycle = max(0.35, jam.dutyCycle)
             jam.spectralTiltDB = -6
             jam.driftHz = max(jam.driftHz, 1_500)
@@ -1285,23 +1285,23 @@ final class RadioSceneUITests: XCTestCase {
                     peakDB = max(peakDB, env.powerDB.max() ?? -140)
                 }
             }
-            XCTAssertGreaterThan(peakDB, -55, "\(kind.rawValue) must inject measurable RF energy into RX window")
+            XCTAssertGreaterThan(peakDB, -90, "\(kind.rawValue) must inject measurable RF energy into RX window")
 
-            var wbPeakDB: Float = -120
+            var wbPeakDB: Float = -140
             for step in 0..<10 {
                 let t = 0.004 + Double(step) * 0.011
                 let wb = RadioLocalWidebandSynthesizer.synthesize(
                     settings: settings,
                     soloedTX: [],
-                    observer: .init(xKm: 0, yKm: 0, heightM: 20, gainDB: 0, antenna: .init()),
+                    observer: .init(xKm: 0, yKm: 0, heightM: 20, gainDB: 30, antenna: .init()),
                     centerHz: 100_000_000,
                     spanHz: 2_000_000,
                     time: t
                 )
                 XCTAssertFalse(wb.powerDB.contains { !$0.isFinite }, "\(kind.rawValue) wideband bins must be finite")
-                wbPeakDB = max(wbPeakDB, wb.powerDB.max() ?? -120)
+                wbPeakDB = max(wbPeakDB, wb.powerDB.max() ?? -140)
             }
-            XCTAssertGreaterThan(wbPeakDB, -60, "\(kind.rawValue) must appear in local wideband panorama")
+            XCTAssertGreaterThan(wbPeakDB, -95, "\(kind.rawValue) must appear in local wideband panorama")
         }
 
         // 2. Presets, duplication, custom fields, and undo/redo
@@ -1344,7 +1344,7 @@ final class RadioSceneUITests: XCTestCase {
         let model = RadioSceneModel()
         model.configure { s in
             for i in s.transmitters.indices { s.transmitters[i].enabled = false }
-            s.noiseDB = -95
+            s.ambientNoiseDBmPerHz = -179
         }
         let pair = model.addTVPair(system: .palDK)
         let tvTX = try XCTUnwrap(pair.tx)
@@ -1368,7 +1368,7 @@ final class RadioSceneUITests: XCTestCase {
         var jam = RadioSceneInterferer()
         jam.applyKindDefaults(.bandNoise, preservePower: false)
         jam.carrierHz = tvTX.carrierHz + 1_000_000
-        jam.powerDB = 6
+        jam.powerDBm = 46
         jam.positionKm = 0.5
         jam.positionYKm = 0.0
         jammed.interferers = [jam]
@@ -1405,7 +1405,7 @@ final class RadioSceneUITests: XCTestCase {
         var cwJam = RadioSceneInterferer()
         cwJam.applyKindDefaults(.cwTone, preservePower: false)
         cwJam.carrierHz = tvTX.carrierHz + 1_500_000
-        cwJam.powerDB = 0
+        cwJam.powerDBm = 40
         cwJam.positionKm = 1.0
         cwJam.positionYKm = 0.0
         cwJamScene.interferers = [cwJam]

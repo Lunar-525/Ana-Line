@@ -70,6 +70,145 @@ public struct RadioPropagationSettings: Codable, Equatable, Sendable {
     }
 }
 
+/// Physical RF calibration constants, unit conversions (W <-> dBm), and thermal/external
+/// noise calculations shared across the Radio Scene DSP engine, wideband synthesizer,
+/// TV-in-Radio link budget, and calibrated dBm instruments.
+public enum RadioRFCalibration {
+    /// Boltzmann constant k (J/K).
+    public static let boltzmannConstant: Double = 1.380649e-23
+    /// IEEE standard reference noise temperature T₀ (K).
+    public static let referenceTemperatureK: Double = 290.0
+    /// Thermal noise power spectral density at 290 K: 10*log10(k * T₀ * 1000) ≈ -173.977 dBm/Hz.
+    public static let thermalNoiseFloorDBmPerHz: Double = 10.0 * log10(boltzmannConstant * referenceTemperatureK * 1000.0)
+    /// Digital full-scale reference at the receiver ADC input: 0 dBFS = 0 dBm (1 mW).
+    public static let adcFullScaleDBm: Double = 0.0
+
+    /// Radio TX output power: 1 mW (0 dBm) to 10 kW (+70 dBm), default 10 W (+40 dBm).
+    public static let txPowerRangeDBm: ClosedRange<Float> = 0...70
+    public static let defaultTXPowerDBm: Float = 40.0
+
+    /// Broadcast TV TX output power: 1 W (+30 dBm) to 100 kW (+80 dBm), default 1 kW (+60 dBm).
+    public static let tvTXPowerRangeDBm: ClosedRange<Float> = 30...80
+    public static let defaultTVTXPowerDBm: Float = 60.0
+
+    /// Interferer / jammer output power: 1 mW (0 dBm) to 10 kW (+70 dBm), default 1 W (+30 dBm).
+    public static let interfererPowerRangeDBm: ClosedRange<Float> = 0...70
+    public static let defaultInterfererPowerDBm: Float = 30.0
+
+    /// Receiver RF/IF gain (-20...+80 dB, default +30 dB LNA/IF gain).
+    public static let rxGainRangeDB: ClosedRange<Float> = -20...80
+    public static let defaultRXGainDB: Float = 30.0
+
+    /// Receiver noise figure (0...30 dB, default 6 dB).
+    public static let rxNoiseFigureRangeDB: ClosedRange<Float> = 0...30
+    public static let defaultRXNoiseFigureDB: Float = 6.0
+
+    /// External ambient noise PSD at 100 MHz reference (-200...-90 dBm/Hz).
+    /// Default -164 dBm/Hz (~10 dB above kT₀, quiet rural VHF per ITU-R P.372).
+    public static let ambientNoiseRangeDBmPerHz: ClosedRange<Float> = -200...(-90)
+    public static let defaultAmbientNoiseDBmPerHz: Float = -164.0
+
+    /// Calibrated dBm display bounds for Radio spectrum / waterfall instruments.
+    public static let spectrumFloorDBm: Float = -140.0
+    public static let spectrumCeilingDBm: Float = -20.0
+
+    @inline(__always)
+    public static func dBmToWatts(_ dBm: Double) -> Double {
+        pow(10.0, (dBm - 30.0) / 10.0)
+    }
+
+    @inline(__always)
+    public static func wattsToDBm(_ watts: Double) -> Double {
+        10.0 * log10(max(1e-12, watts) * 1000.0)
+    }
+
+    /// Auto-scaled watt formatting for controls and tooltips (e.g. "1.0 mW", "10.0 W", "1.5 kW").
+    public static func formatWatts(dBm: Float) -> String {
+        formatWatts(dBmToWatts(Double(dBm)))
+    }
+
+    public static func formatWatts(_ watts: Double) -> String {
+        if watts >= 1_000.0 {
+            let kw = watts / 1_000.0
+            return kw >= 100 ? String(format: "%.0f kW", kw)
+                : (kw >= 10 ? String(format: "%.1f kW", kw) : String(format: "%.2f kW", kw))
+        } else if watts >= 1.0 {
+            return watts >= 100 ? String(format: "%.0f W", watts)
+                : (watts >= 10 ? String(format: "%.1f W", watts) : String(format: "%.2f W", watts))
+        } else if watts >= 1e-3 {
+            let mw = watts * 1_000.0
+            return mw >= 100 ? String(format: "%.0f mW", mw)
+                : (mw >= 10 ? String(format: "%.1f mW", mw) : String(format: "%.2f mW", mw))
+        } else {
+            let uw = watts * 1_000_000.0
+            return String(format: "%.0f µW", max(1, uw))
+        }
+    }
+
+    /// Compact watt label for narrow mixer channel faders (e.g. "1mW", "10W", "1.2kW").
+    public static func formatWattsCompact(dBm: Float) -> String {
+        let watts = dBmToWatts(Double(dBm))
+        if watts >= 1_000.0 {
+            let kw = watts / 1_000.0
+            return kw >= 10 ? String(format: "%.0fkW", kw) : String(format: "%.1fkW", kw)
+        } else if watts >= 1.0 {
+            return watts >= 10 ? String(format: "%.0fW", watts) : String(format: "%.1fW", watts)
+        } else {
+            let mw = watts * 1_000.0
+            return mw >= 10 ? String(format: "%.0fmW", mw) : String(format: "%.1fmW", mw)
+        }
+    }
+
+    public static func formatDBm(_ dBm: Float, digits: Int = 1) -> String {
+        String(format: "%+.\(digits)f dBm", dBm)
+    }
+
+    /// Receiver-referred thermal noise power (dBm) integrated over `bandwidthHz`:
+    /// `10*log10(k * T * B * 1000) + NF`.
+    public static func thermalNoisePowerDBm(
+        bandwidthHz: Double,
+        temperatureC: Double? = nil,
+        noiseFigureDB: Double = 0.0
+    ) -> Double {
+        let tempK = temperatureC.map { max(100.0, $0 + 273.15) } ?? referenceTemperatureK
+        let psd = 10.0 * log10(boltzmannConstant * tempK * 1000.0)
+        return psd + 10.0 * log10(max(1.0, bandwidthHz)) + noiseFigureDB
+    }
+
+    /// External environmental noise power (dBm) integrated over `bandwidthHz` at `frequencyHz`,
+    /// combining the scene's 100 MHz reference PSD with the continuous ITU-R P.372 slope.
+    public static func externalNoisePowerDBm(
+        ambientPSDDBmPerHz: Double,
+        frequencyHz: Double,
+        bandwidthHz: Double
+    ) -> Double {
+        let extFactor = Double(RadioPropagationModel.externalNoiseFactor(frequencyHz: frequencyHz))
+        let freqSlopeDB = 20.0 * log10(max(1e-4, extFactor))
+        return ambientPSDDBmPerHz + freqSlopeDB + 10.0 * log10(max(1.0, bandwidthHz))
+    }
+
+    /// Total antenna-referred noise power (dBm) combining external ambient noise and RX thermal noise.
+    public static func totalNoisePowerDBm(
+        ambientPSDDBmPerHz: Double,
+        frequencyHz: Double,
+        bandwidthHz: Double,
+        temperatureC: Double? = nil,
+        noiseFigureDB: Double = 0.0
+    ) -> Double {
+        let extDBm = externalNoisePowerDBm(ambientPSDDBmPerHz: ambientPSDDBmPerHz, frequencyHz: frequencyHz, bandwidthHz: bandwidthHz)
+        let thDBm = thermalNoisePowerDBm(bandwidthHz: bandwidthHz, temperatureC: temperatureC, noiseFigureDB: noiseFigureDB)
+        let lin = pow(10.0, extDBm / 10.0) + pow(10.0, thDBm / 10.0)
+        return 10.0 * log10(max(1e-24, lin))
+    }
+
+    /// Convert physical power in dBm (plus optional RX gain in dB) into digital IQ RMS amplitude
+    /// where `0 dBFS = adcFullScaleDBm`.
+    @inline(__always)
+    public static func amplitudeForDBm(_ powerDBm: Double, rxGainDB: Double = 0.0) -> Float {
+        Float(pow(10.0, (powerDBm + rxGainDB - adcFullScaleDBm) / 20.0))
+    }
+}
+
 /// Evaluated link budget and multipath geometry for one TX -> RX pair.
 public struct RadioPropagationReport: Sendable {
     public let distanceM: Double
@@ -77,7 +216,11 @@ public struct RadioPropagationReport: Sendable {
     public let spaceLossDB: Double
     public let diffractionLossDB: Double
     public let weatherLossDB: Double
-    /// Net path gain relative to 100 MHz at 1 km free space.
+    /// Total isotropic path loss (FSPL + diffraction + weather), in dB (≥ 0).
+    public let pathLossDB: Double
+    /// True isotropic path gain (`-pathLossDB`), in dB (≤ 0).
+    public let pathGainDB: Double
+    /// Legacy net path gain relative to 100 MHz at 1 km free space (retained for diagnostics).
     public let relativeGainDB: Double
     public let refractionK: Double
     public let fresnelRadiusM: Double
@@ -266,13 +409,16 @@ public enum RadioPropagationModel {
         // Slight wind-blown foliage Doppler scales linearly with carrier frequency.
         let clutterDoppler = 0.05 * (f / referenceFrequencyHz)
 
-        let relativeGain = referenceLoss - spaceLoss - diffractionLoss - weatherLoss
+        let pathLoss = spaceLoss + diffractionLoss + weatherLoss
+        let relativeGain = referenceLoss - pathLoss
         return RadioPropagationReport(
             distanceM: d,
             azimuthRadians: azimuth,
             spaceLossDB: spaceLoss,
             diffractionLossDB: diffractionLoss,
             weatherLossDB: weatherLoss,
+            pathLossDB: pathLoss,
+            pathGainDB: -pathLoss,
             relativeGainDB: relativeGain,
             refractionK: k,
             fresnelRadiusM: activeEval.fresnel,

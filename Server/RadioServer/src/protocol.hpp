@@ -163,7 +163,7 @@ struct AssetRecord {
 
 inline JsonValue makeDefaultEnvironmentJson() {
     JsonValue env = JsonValue::object();
-    env["noiseDB"] = -80.0;
+    env["ambientNoiseDBmPerHz"] = -164.0;
     env["echoGain"] = 0.0;
     env["echoDelayMicroseconds"] = 30.0;
     env["seed"] = static_cast<int64_t>(42);
@@ -218,6 +218,12 @@ inline bool validateTxJson(const JsonValue& tx, std::string& errorOut) {
         double hz = f->asDouble();
         if (!std::isfinite(hz) || hz < kMinFrequencyHz || hz > kMaxFrequencyHz) {
             errorOut = "carrierHz out of range [1.8 MHz, 3.0 GHz]";
+            return false;
+        }
+    }
+    if (const auto* p = tx.find("powerDBm")) {
+        if (!p->isNumber() || !std::isfinite(p->asDouble()) || p->asDouble() < 0.0 || p->asDouble() > 70.0) {
+            errorOut = "powerDBm out of range [0, 70]";
             return false;
         }
     }

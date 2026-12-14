@@ -100,12 +100,20 @@ enum RadioLocalWidebandSynthesizer {
         let yKm: Double
         let heightM: Double
         let gainDB: Double
+        let noiseFigureDB: Double
         let antenna: RadioAntennaSettings?
+
+        init(xKm: Double, yKm: Double, heightM: Double, gainDB: Double,
+             noiseFigureDB: Double = Double(RadioRFCalibration.defaultRXNoiseFigureDB),
+             antenna: RadioAntennaSettings?) {
+            self.xKm = xKm; self.yKm = yKm; self.heightM = heightM
+            self.gainDB = gainDB; self.noiseFigureDB = noiseFigureDB; self.antenna = antenna
+        }
     }
 
     /// Synthesizes a 1024-bin wideband RF spectrum over `[centerHz - spanHz/2, centerHz + spanHz/2]`
-    /// using the exact shared propagation, terrain diffraction, weather, antenna gain,
-    /// ITU-R external noise roll-off, and live TX / Interferer waveforms.
+    /// calibrated in antenna-port dBm, using the exact shared propagation, terrain diffraction,
+    /// weather, antenna gain, ITU-R external noise + kTB*NF floor, and live TX / Interferer waveforms.
     static func synthesize(
         settings: RadioSceneSettings,
         soloedTX: Set<UUID>,
@@ -123,15 +131,22 @@ enum RadioLocalWidebandSynthesizer {
         let binHz = clampedSpan / Double(n)
         let frameSeed = UInt64(max(0, Int64((time * 60.0).rounded())))
 
-        // 1. ITU-R frequency-dependent noise floor with realistic per-bin PSD variance.
+        // 1. Calibrated ITU-R external + thermal k*T*B*NF noise floor per bin (dBm).
         var linearPower = [Double](repeating: 0, count: n)
-        let baseNoiseDB = Double(settings.noiseDB) + observer.gainDB
+        let tempC: Double? = settings.propagation.weather.enabled ? Double(settings.propagation.weather.temperatureC) : nil
+        // Cap effective RBW for wideband panorama noise floor at 10 kHz so multi-GHz spans don't drown signals.
+        let rbwHz = min(10_000.0, max(500.0, binHz))
         for k in 0..<n {
             let f = startHz + (Double(k) + 0.5) * binHz
-            let extFactor = Double(RadioPropagationModel.externalNoiseFactor(frequencyHz: f))
-            let noiseDB = baseNoiseDB + 20.0 * log10(max(0.05, extFactor))
+            let noiseDBm = RadioRFCalibration.totalNoisePowerDBm(
+                ambientPSDDBmPerHz: Double(settings.ambientNoiseDBmPerHz),
+                frequencyHz: f,
+                bandwidthHz: rbwHz,
+                temperatureC: tempC,
+                noiseFigureDB: observer.noiseFigureDB
+            )
             let jitter = (hashUnit(UInt64(k), frameSeed) - 0.5) * 4.5
-            linearPower[k] = pow(10.0, (noiseDB + jitter) / 10.0)
+            linearPower[k] = pow(10.0, (noiseDBm + jitter) / 10.0)
         }
 
         // 2. All active local transmitters (T1–T16) with full propagation & antenna link budget.
@@ -152,7 +167,7 @@ enum RadioLocalWidebandSynthesizer {
                 rxAntenna: observer.antenna, rxHeightM: observer.heightM,
                 frequencyHz: tx.carrierHz, path: report
             )
-            let rxPowerDB = Double(tx.powerDB) + report.relativeGainDB + antGain + observer.gainDB
+            let rxPowerDB = Double(tx.powerDBm) + report.pathGainDB + antGain
             let modPulse: Double
             switch tx.mode {
             case .cw:
@@ -193,7 +208,7 @@ enum RadioLocalWidebandSynthesizer {
                 rxAntenna: observer.antenna, rxHeightM: observer.heightM,
                 frequencyHz: jam.carrierHz, path: report
             )
-            let rxPowerDB = Double(jam.powerDB) + report.relativeGainDB + antGain + observer.gainDB
+            let rxPowerDB = Double(jam.powerDBm) + report.pathGainDB + antGain
             let amEnv = jam.amDepth > 0.001
                 ? (1.0 - jam.amDepth * 0.5 * (1.0 - cos(2.0 * .pi * max(0.2, jam.modRateHz) * time + Double(idx))))
                 : 1.0
@@ -449,7 +464,7 @@ enum RadioLocalWidebandSynthesizer {
                 rxAntenna: observer.antenna, rxHeightM: observer.heightM,
                 frequencyHz: tv.carrierHz, path: report
             )
-            let rxPowerDB = Double(tv.powerDB) + report.relativeGainDB + antGain + observer.gainDB
+            let rxPowerDB = Double(tv.powerDBm) + report.pathGainDB + antGain
             let fieldPulse = 0.90 + 0.10 * sin(2.0 * .pi * (tv.system.video.frameRate * 2.0) * time + Double(idx))
             let peakLin = pow(10.0, rxPowerDB / 10.0) * fieldPulse
 
@@ -476,11 +491,13 @@ enum RadioLocalWidebandSynthesizer {
                           peakLinear: peakLin * 0.35, flatTop: false)
         }
 
-        // 4. Convert summed linear power back to dB (-100 ... 0 dB).
-        var powerDB = [Float](repeating: -100, count: n)
+        // 4. Convert summed linear power (mW) back to calibrated antenna-port dBm.
+        let floorDB = Double(RadioRFCalibration.spectrumFloorDBm)
+        let ceilDB = Double(RadioRFCalibration.spectrumCeilingDBm)
+        var powerDB = [Float](repeating: RadioRFCalibration.spectrumFloorDBm, count: n)
         for k in 0..<n {
-            let db = 10.0 * log10(max(1e-12, linearPower[k]))
-            powerDB[k] = Float(min(0.0, max(-100.0, db)))
+            let db = 10.0 * log10(max(1e-18, linearPower[k]))
+            powerDB[k] = Float(min(ceilDB, max(floorDB, db)))
         }
         return TVSpectrum(sampleRate: clampedSpan, centerHz: clampedCenter, powerDB: powerDB)
     }

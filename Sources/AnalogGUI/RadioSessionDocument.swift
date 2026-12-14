@@ -3,7 +3,7 @@ import AnalogCore
 
 struct RadioSessionDocument: Codable, Equatable {
     static let expectedFormat = "AnaLine Radio Session"
-    static let currentVersion = 1
+    static let currentVersion = 2
 
     var format = Self.expectedFormat
     var version = Self.currentVersion
@@ -87,7 +87,7 @@ struct RadioSessionDocument: Codable, Equatable {
     }
 
     func validate() throws {
-        guard format == Self.expectedFormat, version == Self.currentVersion else {
+        guard format == Self.expectedFormat, (1...Self.currentVersion).contains(version) else {
             throw SessionError.unsupportedVersion
         }
         guard volume.isFinite, (0...1).contains(volume) else {

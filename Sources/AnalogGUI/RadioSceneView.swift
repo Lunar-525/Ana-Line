@@ -301,7 +301,7 @@ private struct RadioSceneTransport: View {
                 RadioMultiplayerButton(manager: model.multiplayer)
             }
 
-            if model.environmentMode == .local {
+            if model.environmentMode.usesLocalRF {
                 Menu {
                     Button(L("Co-Channel Crosstalk (100 MHz)")) { model.demo(0) }
                     Button(L("Adjacent-Channel Selectivity (100 / 100.012 MHz)")) { model.demo(1) }
@@ -1220,7 +1220,7 @@ private struct RadioSceneInterfererCard: View {
 
                 // Row 5: DAW Power Fader + Vertical Interferer Profile (118pt, aligned with TX Fader + Spectrum)
                 HStack(spacing: 4) {
-                    RadioMixerFader(value: $interferer.powerDB, range: RadioSceneInterferer.powerRange, color: color, enabled: active)
+                    RadioMixerFader(value: $interferer.powerDBm, range: RadioSceneInterferer.powerRangeDBm, defaultValue: RadioRFCalibration.defaultInterfererPowerDBm, color: color, enabled: active)
                         .frame(width: 36, height: 118)
                     RadioInterfererVerticalPreview(interferer: $interferer, color: color, active: active)
                         .frame(maxWidth: .infinity).frame(height: 118)
@@ -1304,7 +1304,7 @@ private struct RadioSceneInterfererCard: View {
                     model.duplicateInterferer(interferer.id)
                 }
             }
-            Button(L("Reset Power to 0 dB")) { interferer.powerDB = 0 }
+            Button(L("Reset Power to 1 W")) { interferer.powerDBm = RadioRFCalibration.defaultInterfererPowerDBm }
             Divider()
             Button(L("Remove interferer"), role: .destructive) {
                 model.removeInterferer(interferer.id)
@@ -1419,7 +1419,7 @@ private struct RadioSceneInterfererCard: View {
                             }
                             .frame(width: 148)
                         }
-                        TVRotaryParameter(name: "Power", value: $interferer.powerDB, range: RadioSceneInterferer.powerRange, initial: -6, step: 0.5, unit: "dB", digits: 1)
+                        RadioPowerRotaryControl(name: "Power", powerDBm: $interferer.powerDBm, range: RadioSceneInterferer.powerRangeDBm, initial: RadioRFCalibration.defaultInterfererPowerDBm)
                         RadioRotaryParameter(name: "WIDTH", value: $interferer.bandwidthHz, range: RadioSceneInterferer.bandwidthRange, initial: 36_000, scale: 1000, step: 1, unit: "kHz", digits: 1)
                         TVRotaryParameter(name: "Tilt", value: $interferer.spectralTiltDB, range: RadioSceneInterferer.spectralTiltRange, initial: 0, step: 0.5, unit: "dB", digits: 1)
                     }
@@ -1574,7 +1574,8 @@ private struct RadioInterfererVerticalPreview: View {
             Canvas { context, size in
                 let plot = max(1, size.height - 9), width = max(1, size.width)
                 func y(_ offsetHz: Double) -> CGFloat { CGFloat(0.5 - offsetHz / span) * plot }
-                let levelFrac = CGFloat(min(1, max(0.08, Double(interferer.powerDB + 60) / 84.0)))
+                let spanDB = max(1.0, Double(RadioSceneInterferer.powerRangeDBm.upperBound - RadioSceneInterferer.powerRangeDBm.lowerBound))
+                let levelFrac = CGFloat(min(1, max(0.08, Double(interferer.powerDBm - RadioSceneInterferer.powerRangeDBm.lowerBound) / spanDB)))
                 let peakX = width * levelFrac
 
                 let halfBW = interferer.effectiveBandwidthHz / 2
@@ -2457,6 +2458,14 @@ private struct RadioSceneTXCard: View {
                     Text(String(format: "CH%02d", index + 1))
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .foregroundStyle(effectiveOn ? TVPropagationPalette.ink : TVPropagationPalette.muted)
+                    if model.daw.isTXConnected(slotIndex: index) {
+                        Text("DAW")
+                            .font(.system(size: 6.5, weight: .black, design: .monospaced))
+                            .foregroundStyle(Color.black)
+                            .padding(.horizontal, 3)
+                            .padding(.vertical, 1)
+                            .background(Color.green)
+                    }
                     Spacer(minLength: 1)
                     RadioAntennaButton(antenna: $station.antenna, frequencyHz: $station.carrierHz,
                                        station: String(format: "CH%02d", index + 1), accent: color, height: 15)
@@ -2538,7 +2547,7 @@ private struct RadioSceneTXCard: View {
 
                 // DAW Power Fader + Zero-IF Vertical Spectrum
                 HStack(spacing: 4) {
-                    RadioMixerFader(value: $station.powerDB, range: -60...12, color: color, enabled: effectiveOn)
+                    RadioMixerFader(value: $station.powerDBm, range: RadioSceneTX.powerRangeDBm, defaultValue: RadioRFCalibration.defaultTXPowerDBm, color: color, enabled: effectiveOn)
                         .frame(width: 36, height: 118)
                     RadioTXVerticalSpectrum(display: model.txDisplay(station.id), station: $station, color: color, active: effectiveOn)
                         .frame(maxWidth: .infinity).frame(height: 118)
@@ -2637,8 +2646,8 @@ private struct RadioSceneTXCard: View {
                     model.clearSource(station.id)
                 }
             }
-            Button(L("Reset Power to 0 dB")) {
-                station.powerDB = 0
+            Button(L("Reset Power to 10 W")) {
+                station.powerDBm = RadioRFCalibration.defaultTXPowerDBm
             }
             Divider()
             Button(L("Reset Channel"), role: .destructive) {
@@ -2665,7 +2674,7 @@ private struct RadioSceneTXCard: View {
                             }
                             .frame(width: 148)
                         }
-                        TVRotaryParameter(name: "TX Power", value: $station.powerDB, range: -60...12, initial: 0, step: 0.5, unit: "dB", digits: 1)
+                        RadioPowerRotaryControl(name: "TX Power", powerDBm: $station.powerDBm, range: RadioSceneTX.powerRangeDBm, initial: RadioRFCalibration.defaultTXPowerDBm)
                     }
                     HStack {
                         RadioRotaryParameter(name: "Position X", value: $station.positionKm, range: -10...10, initial: 1, step: 0.1, unit: "km")
@@ -2874,11 +2883,12 @@ private struct RadioSceneTXCard: View {
 struct RadioMixerFader: View {
     @Binding var value: Float
     let range: ClosedRange<Float>
+    var defaultValue: Float = RadioRFCalibration.defaultTXPowerDBm
     let color: Color
     let enabled: Bool
 
     private func normalized(_ v: Float) -> CGFloat {
-        CGFloat(min(1, max(0, (v - range.lowerBound) / (range.upperBound - range.lowerBound))))
+        CGFloat(min(1, max(0, (v - range.lowerBound) / max(1, range.upperBound - range.lowerBound))))
     }
 
     var body: some View {
@@ -2890,7 +2900,7 @@ struct RadioMixerFader: View {
                 let travel = max(1, h - capH)
                 let norm = normalized(value)
                 let capY = travel * (1 - norm)
-                let zeroY = travel * (1 - normalized(0)) + capH / 2
+                let refY = travel * (1 - normalized(defaultValue)) + capH / 2
 
                 ZStack(alignment: .top) {
                     RoundedRectangle(cornerRadius: 2)
@@ -2910,7 +2920,7 @@ struct RadioMixerFader: View {
                         Rectangle().fill(.white.opacity(0.45)).frame(width: 4, height: 1)
                     }
                     .frame(width: w - 6)
-                    .offset(y: zeroY)
+                    .offset(y: refY)
 
                     RoundedRectangle(cornerRadius: 2)
                         .fill(LinearGradient(
@@ -2930,13 +2940,95 @@ struct RadioMixerFader: View {
                     let raw = range.lowerBound + Float(frac) * (range.upperBound - range.lowerBound)
                     value = (raw * 2).rounded() / 2
                 })
-                .onTapGesture(count: 2) { value = 0 }
+                .onTapGesture(count: 2) { value = defaultValue }
             }
-            Text(String(format: "%+.1f", value))
-                .font(.system(size: 7.5, design: .monospaced)).monospacedDigit()
+            Text(RadioRFCalibration.formatWattsCompact(dBm: value))
+                .font(.system(size: 7.2, design: .monospaced)).monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
                 .foregroundStyle(enabled ? TVPropagationPalette.ink : TVPropagationPalette.muted)
         }
-        .help(L("TX carrier drive fader (−60 to +12 dB) · double-click for 0 dB"))
+        .help(String(format: L("TX output power (%@ · %@) · double-click for %@"),
+                     RadioRFCalibration.formatWatts(dBm: value),
+                     RadioRFCalibration.formatDBm(value),
+                     RadioRFCalibration.formatWatts(dBm: defaultValue)))
+    }
+}
+
+/// Hardware-style rotary power dial operating logarithmically in dBm while displaying
+/// auto-scaled physical Watts (mW / W / kW) as primary readout and exact dBm below.
+/// Clicking the Watt readout lets the user type an exact power (e.g. "25W", "500mW", "1.5kW", or "40dBm").
+struct RadioPowerRotaryControl: View {
+    let name: String
+    @Binding var powerDBm: Float
+    let range: ClosedRange<Float>
+    let initial: Float
+    var active = true
+    @State private var editing = false
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(spacing: 2) {
+            TVNativeKnob(value: $powerDBm, range: range, initial: initial, step: 0.5, label: L(name), enabled: active)
+                .frame(width: 36, height: 36)
+            Text(L(name))
+                .font(.system(size: 8, weight: .medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+            if editing {
+                TextField("", text: $draft)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 9, design: .monospaced)).monospacedDigit()
+                    .multilineTextAlignment(.center)
+                    .frame(width: 60)
+                    .padding(.horizontal, 2)
+                    .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 2))
+                    .onSubmit { commitEdit() }
+                    .onExitCommand { editing = false }
+            } else {
+                Text(RadioRFCalibration.formatWatts(dBm: powerDBm))
+                    .font(.system(size: 9, weight: .semibold, design: .monospaced)).monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .onTapGesture {
+                        draft = RadioRFCalibration.formatWatts(dBm: powerDBm)
+                        editing = true
+                    }
+            }
+            Text(RadioRFCalibration.formatDBm(powerDBm))
+                .font(.system(size: 7.5, design: .monospaced)).monospacedDigit()
+                .foregroundStyle(.white.opacity(0.55))
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .foregroundStyle(.white.opacity(active ? 0.9 : 0.35))
+        .frame(maxWidth: .infinity)
+        .disabled(!active)
+        .help(L("Scroll or drag to adjust · click value to enter W / mW / kW / dBm · double-click knob to reset"))
+    }
+
+    private func commitEdit() {
+        defer { editing = false }
+        let cleaned = draft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cleaned.isEmpty else { return }
+        let parsedDBm: Double?
+        if cleaned.hasSuffix("dbm") {
+            parsedDBm = Double(cleaned.dropLast(3).trimmingCharacters(in: .whitespaces))
+        } else if cleaned.hasSuffix("kw") {
+            parsedDBm = Double(cleaned.dropLast(2).trimmingCharacters(in: .whitespaces)).map { RadioRFCalibration.wattsToDBm($0 * 1_000.0) }
+        } else if cleaned.hasSuffix("mw") {
+            parsedDBm = Double(cleaned.dropLast(2).trimmingCharacters(in: .whitespaces)).map { RadioRFCalibration.wattsToDBm($0 * 1e-3) }
+        } else if cleaned.hasSuffix("uw") || cleaned.hasSuffix("µw") {
+            parsedDBm = Double(cleaned.dropLast(2).trimmingCharacters(in: .whitespaces)).map { RadioRFCalibration.wattsToDBm($0 * 1e-6) }
+        } else if cleaned.hasSuffix("w") {
+            parsedDBm = Double(cleaned.dropLast(1).trimmingCharacters(in: .whitespaces)).map { RadioRFCalibration.wattsToDBm($0) }
+        } else {
+            parsedDBm = Double(cleaned).map { RadioRFCalibration.wattsToDBm($0) }
+        }
+        if let dbm = parsedDBm, dbm.isFinite {
+            let clamped = min(Double(range.upperBound), max(Double(range.lowerBound), dbm))
+            powerDBm = Float((clamped * 2.0).rounded() / 2.0)
+        }
     }
 }
 
@@ -2947,7 +3039,7 @@ private struct RadioTXVerticalSpectrum: View {
     let color: Color
     let active: Bool
     @State private var dragStartCarrier: Double?
-    private let floor: Float = -100, ceiling: Float = 16, footer: CGFloat = 9
+    private let floor: Float = -60, ceiling: Float = 75, footer: CGFloat = 9
     private nonisolated var span: Double { RadioSceneSettings.sampleRate }
 
     var body: some View {
@@ -2990,7 +3082,7 @@ private struct RadioTXVerticalSpectrum: View {
                     context.stroke(trace, with: .color(color), lineWidth: 1)
                 } else if active {
                     // Idle preview silhouette showing nominal drive level & occupied bandwidth before playback starts
-                    let driveX = x(station.powerDB)
+                    let driveX = x(station.powerDBm)
                     var idleSpike = Path()
                     idleSpike.move(to: CGPoint(x: 0, y: plot / 2))
                     idleSpike.addLine(to: CGPoint(x: driveX, y: plot / 2))
@@ -3080,6 +3172,15 @@ private struct RadioSceneRXCard: View {
                 Text("RX\(index + 1)")
                     .font(.system(size: compactHeader ? 9 : 9.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(station.enabled ? TVPropagationPalette.ink : TVPropagationPalette.muted)
+
+                if model.daw.isRXConnected(slotIndex: index) {
+                    Text("DAW")
+                        .font(.system(size: 7, weight: .black, design: .monospaced))
+                        .foregroundStyle(Color.black)
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.green)
+                }
 
                 RadioModeMenuPicker(mode: $station.mode, accent: accent, fillWidth: false)
                     .accessibilityLabel(String(format: L("RX %d Demodulation"), index + 1))
@@ -3340,16 +3441,16 @@ private struct RadioSceneRXCard: View {
                 RadioHorizontalBar(
                     title: "RF GAIN",
                     value: Binding(get: { Double(station.gainDB) }, set: { station.gainDB = Float($0) }),
-                    range: -24...24,
-                    initial: 0,
+                    range: Double(RadioRFCalibration.rxGainRangeDB.lowerBound)...Double(RadioRFCalibration.rxGainRangeDB.upperBound),
+                    initial: Double(RadioRFCalibration.defaultRXGainDB),
                     step: 0.5,
                     formatValue: { String(format: "%+.1fdB", $0) },
                     accent: accent,
                     enabled: station.enabled,
-                    centerZero: true
+                    centerZero: false
                 )
                 .frame(maxWidth: .infinity)
-                .help(L("Receiver RF gain (−24 to +24 dB) · double-click for 0 dB"))
+                .help(L("Receiver RF/IF gain (−20 to +80 dB) · double-click for +30 dB"))
 
                 if station.mode == .am {
                     Button {
@@ -3393,6 +3494,7 @@ private struct RadioSceneRXCard: View {
                             RadioRotaryParameter(name: "Position Y", value: $station.positionYKm, range: -10...10, initial: 0, step: 0.1, unit: "km")
                         }
                         RadioRotaryParameter(name: "Antenna Height", value: $station.heightM, range: 2...150, initial: 15, step: 1, unit: "m", digits: 0)
+                        TVRotaryParameter(name: "Noise Fig", value: $station.noiseFigureDB, range: RadioRFCalibration.rxNoiseFigureRangeDB, initial: RadioRFCalibration.defaultRXNoiseFigureDB, step: 0.5, unit: "dB", digits: 1)
                     }
                     Toggle(L("RF Front-End Overload / AM-PM Nonlinearity"), isOn: $station.overloadEnabled)
                     RadioSceneModeParameters(parameters: $station.parameters, mode: station.mode, receiver: true)
@@ -4984,9 +5086,9 @@ private struct RadioSceneNBFMStrip: View {
 
     var body: some View {
         let snap = display.nbfmDecode
-        let sqlActive = settings.squelchDB > -99.5
+        let sqlActive = settings.squelchDB > -129.5
         let isOpen = enabled && (snap?.squelchOpen ?? true)
-        let rssi = snap?.rssiDB ?? -100
+        let rssi = snap?.rssiDB ?? -140
 
         return HStack(spacing: 5) {
             HStack(spacing: 3) {
@@ -5004,14 +5106,14 @@ private struct RadioSceneNBFMStrip: View {
             .overlay(Rectangle().stroke(isOpen ? openColor.opacity(0.55) : .white.opacity(0.12), lineWidth: 0.5))
 
             HStack(spacing: 8) {
-                Text(String(format: "RSSI %.0f dB", rssi))
+                Text(String(format: "RSSI %.0f dBm", rssi))
                     .font(.system(size: 8, design: .monospaced)).monospacedDigit()
                     .foregroundStyle(isOpen ? TVPropagationPalette.ink : TVPropagationPalette.muted)
                 Text(String(format: "±%.1f kHz", settings.deviationHz / 1000))
                     .font(.system(size: 8, design: .monospaced)).monospacedDigit()
                     .foregroundStyle(TVPropagationPalette.muted)
                 if sqlActive {
-                    Text(String(format: "THR %.0f dB", settings.squelchDB))
+                    Text(String(format: "THR %.0f dBm", settings.squelchDB))
                         .font(.system(size: 8, design: .monospaced)).monospacedDigit()
                         .foregroundStyle(TVPropagationPalette.muted)
                 }
@@ -5023,7 +5125,7 @@ private struct RadioSceneNBFMStrip: View {
             .overlay(Rectangle().stroke(isOpen ? openColor.opacity(0.42) : .white.opacity(0.1), lineWidth: 0.5))
 
             Button {
-                settings.squelchDB = sqlActive ? -100 : -45
+                settings.squelchDB = sqlActive ? -130 : -85
             } label: {
                 Text("SQL")
                     .font(.system(size: 7, weight: .bold, design: .monospaced))
@@ -5034,7 +5136,7 @@ private struct RadioSceneNBFMStrip: View {
                     .overlay(Rectangle().stroke(sqlActive ? openColor : .white.opacity(0.14), lineWidth: 0.5))
             }
             .buttonStyle(.plain)
-            .help(L("Toggle NBFM carrier squelch (-45 dB / Open)"))
+            .help(L("Toggle NBFM carrier squelch (-85 dBm / Open)"))
         }
         .help(L("Narrowband FM carrier squelch & RSSI monitor"))
     }
@@ -6207,9 +6309,11 @@ private struct RadioSceneWaterfall: View {
                                     let i1 = min(traceData.count - 1, i0 + 1)
                                     let t = Float(pos - Double(i0))
                                     let db = traceData[i0] + (traceData[i1] - traceData[i0]) * t
+                                    let floorDB = history.floorDB
+                                    let spanDB = max(1, history.ceilingDB - floorDB)
                                     let point = CGPoint(
                                         x: size.width * CGFloat(frac),
-                                        y: traceHeight * (1 - CGFloat(min(0, max(-100, db)) + 100) / 100)
+                                        y: traceHeight * (1 - CGFloat(min(history.ceilingDB, max(floorDB, db)) - floorDB) / CGFloat(spanDB))
                                     )
                                     if step == 0 { trace.move(to: point) } else { trace.addLine(to: point) }
                                 }
@@ -6318,7 +6422,7 @@ private struct RadioEnvironmentInspector: View {
                 switch tab {
                 case .channel:
                     HStack {
-                        TVRotaryParameter(name: "AWGN Floor", value: setting(\.noiseDB), range: -120...(-20), initial: -80, step: 1, unit: "dB", digits: 0)
+                        TVRotaryParameter(name: "Ambient Noise", value: setting(\.ambientNoiseDBmPerHz), range: RadioRFCalibration.ambientNoiseRangeDBmPerHz, initial: RadioRFCalibration.defaultAmbientNoiseDBmPerHz, step: 1, unit: "dBm/Hz", digits: 0)
                         TVRotaryParameter(name: "Extra Echo", value: setting(\.echoGain), range: 0...0.8, initial: 0, step: 0.01, digits: 0, percent: true)
                         RadioRotaryParameter(name: "Echo Delay", value: setting(\.echoDelayMicroseconds), range: 0...1000, initial: 30, step: 1, unit: "µs", digits: 0)
                     }
@@ -6734,7 +6838,7 @@ private struct RadioSceneModeParameters: View {
                     RadioRotaryParameter(name: "Peak Deviation", value: $parameters.nbfm.deviationHz, range: 1000...8000, initial: 5000, scale: 1000, step: 0.1, unit: "kHz", digits: 1)
                     RadioRotaryParameter(name: "Voice BW", value: $parameters.nbfm.audioBandwidthHz, range: 1500...4500, initial: 3000, scale: 1000, step: 0.1, unit: "kHz", digits: 1)
                     if receiver {
-                        TVRotaryParameter(name: "Squelch", value: $parameters.nbfm.squelchDB, range: -100...(-10), initial: -100, step: 1, unit: "dB", digits: 0)
+                        TVRotaryParameter(name: "Squelch", value: $parameters.nbfm.squelchDB, range: -130...(-10), initial: -130, step: 1, unit: "dBm", digits: 0)
                     }
                 }
                 RadioDarkTabStrip(

@@ -483,14 +483,16 @@ struct RadioScenePropagationView: View {
             frequencyHz: tx.carrierHz, settings: prop
         )
         let antennaGain = RadioPropagationModel.antennaGainDB(tx: tx, rx: rx, path: report)
+        let rxPowerDBm = Double(tx.powerDBm) + report.pathGainDB + antennaGain
         let hasAntenna = tx.antenna != .init() || rx.antenna != .init()
         let antenna = hasAntenna ? String(format: " · ANT %+.1fdB", antennaGain) : ""
+        let rxStr = String(format: " · RX %.1fdBm", rxPowerDBm)
         if prop.weather.enabled {
             return String(format: "%.1fkm · %.0f/%.1f/%.1fdB",
-                          report.distanceM / 1000, report.spaceLossDB, report.diffractionLossDB, report.weatherLossDB) + antenna
+                          report.distanceM / 1000, report.spaceLossDB, report.diffractionLossDB, report.weatherLossDB) + antenna + rxStr
         }
         return String(format: "%.1fkm · FSPL %.0fdB · r₁ %.0fm",
-                      report.distanceM / 1000, report.spaceLossDB, report.fresnelRadiusM) + antenna
+                      report.distanceM / 1000, report.spaceLossDB, report.fresnelRadiusM) + antenna + rxStr
     }
 
     private func dragReadout(for target: DragTarget) -> String? {

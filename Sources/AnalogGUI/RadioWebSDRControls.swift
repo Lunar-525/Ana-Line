@@ -14,6 +14,7 @@ private func openAnaLineSettingsWindow() {
 struct RadioEnvironmentModeButton: View {
     @ObservedObject var model: RadioSceneModel
     @ObservedObject var webSDRState: RadioWebSDRSlotState
+    @ObservedObject var dawManager: RadioDAWManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
@@ -22,58 +23,109 @@ struct RadioEnvironmentModeButton: View {
     init(model: RadioSceneModel) {
         self.model = model
         self.webSDRState = model.webSDR.environmentState
+        self.dawManager = model.daw
     }
 
-    private var isWebSDR: Bool { model.environmentMode == .webSDR }
+    private var mode: RadioEnvironmentMode { model.environmentMode }
 
     private var statusColor: Color {
-        guard isWebSDR else { return accent }
-        switch webSDRState.status {
-        case .local: return Color.cyan
-        case .connecting: return Color.orange
-        case .streaming: return Color.green
-        case .error: return Color.red
+        switch mode {
+        case .local:
+            return accent
+        case .webSDR:
+            switch webSDRState.status {
+            case .local: return Color.cyan
+            case .connecting: return Color.orange
+            case .streaming: return Color.green
+            case .error: return Color.red
+            }
+        case .daw:
+            return dawManager.totalConnectedCount > 0 ? Color.green : Color(red: 0.96, green: 0.68, blue: 0.22)
+        }
+    }
+
+    private var iconName: String {
+        switch mode {
+        case .local: return "dot.radiowaves.left.and.right"
+        case .webSDR: return "globe"
+        case .daw: return "waveform.path.ecg.rectangle"
         }
     }
 
     private var titleText: String {
-        isWebSDR ? L("WebSDR") : L("Local RF")
+        switch mode {
+        case .local: return L("Local RF")
+        case .webSDR: return L("WebSDR")
+        case .daw: return L("DAW Mode")
+        }
     }
 
     private var subtitleText: String {
-        if !isWebSDR { return L("Simulated") }
-        switch webSDRState.status {
+        switch mode {
         case .local:
-            return L("Select SDR")
-        case .connecting:
-            return L("Connecting…")
-        case .streaming:
-            let khz = webSDRState.sampleRateHz / 1_000.0
-            return String(format: "%.1f kS/s", khz)
-        case .error:
-            return L("Error")
+            return L("Simulated")
+        case .webSDR:
+            switch webSDRState.status {
+            case .local:
+                return L("Select SDR")
+            case .connecting:
+                return L("Connecting…")
+            case .streaming:
+                let khz = webSDRState.sampleRateHz / 1_000.0
+                return String(format: "%.1f kS/s", khz)
+            case .error:
+                return L("Error")
+            }
+        case .daw:
+            if dawManager.offlineBouncing {
+                return L("BOUNCING…")
+            }
+            let txCount = dawManager.connectedTXSlots.count
+            let rxCount = dawManager.connectedRXSlots.count
+            if txCount == 0 && rxCount == 0 {
+                return L("Waiting VST…")
+            }
+            return "\(txCount) TX · \(rxCount) RX"
         }
     }
 
     private var helpText: String {
-        if isWebSDR {
+        switch mode {
+        case .local:
+            return L("Local RF simulation active · Click to switch between Local RF, WebSDR, and DAW Mode")
+        case .webSDR:
             if let server = webSDRState.server {
-                return String(format: L("Active WebSDR environment: %@ · Click to switch entire environment back to Local RF simulation"), server.name)
+                return String(format: L("Active WebSDR environment: %@ · Click to switch environment mode"), server.name)
             }
-            return L("WebSDR electromagnetic environment active · Click to switch back to Local RF simulation")
+            return L("WebSDR electromagnetic environment active · Click to switch environment mode")
+        case .daw:
+            return L("DAW Mode active · Bridges 16 TX & 4 RX slots with AnaLine Radio TX/RX VST3/AU plugins via lock-free shared memory")
         }
-        return L("Local RF simulation active · Click to switch entire electromagnetic environment to Online WebSDR IQ")
     }
 
     var body: some View {
-        Button {
-            model.toggleEnvironmentMode()
+        Menu {
+            Button {
+                model.setEnvironmentMode(.local)
+            } label: {
+                Label(L("Local RF (Simulated)"), systemImage: mode == .local ? "checkmark.circle.fill" : "dot.radiowaves.left.and.right")
+            }
+            Button {
+                model.setEnvironmentMode(.webSDR)
+            } label: {
+                Label(L("WebSDR (Online IQ)"), systemImage: mode == .webSDR ? "checkmark.circle.fill" : "globe")
+            }
+            Button {
+                model.setEnvironmentMode(.daw)
+            } label: {
+                Label(L("DAW Mode (VST3 / AU Bridge)"), systemImage: mode == .daw ? "checkmark.circle.fill" : "waveform.path.ecg.rectangle")
+            }
         } label: {
             HStack(spacing: 6) {
                 ZStack {
-                    Image(systemName: isWebSDR ? "globe" : "dot.radiowaves.left.and.right")
+                    Image(systemName: iconName)
                         .font(.system(size: 11.5, weight: .bold))
-                        .foregroundStyle(isWebSDR ? statusColor : accent)
+                        .foregroundStyle(mode == .local ? accent : statusColor)
                         .scaleEffect(hovered && !reduceMotion ? 1.1 : 1)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovered)
                 }
@@ -81,7 +133,7 @@ struct RadioEnvironmentModeButton: View {
 
                 VStack(alignment: .leading, spacing: 0.5) {
                     HStack(spacing: 4) {
-                        if isWebSDR {
+                        if mode != .local {
                             Circle()
                                 .fill(statusColor)
                                 .frame(width: 5.5, height: 5.5)
@@ -94,28 +146,29 @@ struct RadioEnvironmentModeButton: View {
                     }
                     Text(subtitleText)
                         .font(.system(size: 7.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isWebSDR ? statusColor.opacity(0.95) : TVPropagationPalette.muted)
+                        .foregroundStyle(mode != .local ? statusColor.opacity(0.95) : TVPropagationPalette.muted)
                         .lineLimit(1)
                 }
 
                 Spacer(minLength: 2)
 
-                Image(systemName: "arrow.left.arrow.right")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(isWebSDR ? statusColor.opacity(0.85) : TVPropagationPalette.muted)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 7.5, weight: .bold))
+                    .foregroundStyle(mode != .local ? statusColor.opacity(0.85) : TVPropagationPalette.muted)
             }
             .padding(.horizontal, 9)
             .frame(maxWidth: .infinity)
             .frame(height: 36)
-            .background(isWebSDR ? statusColor.opacity(0.16) : TVPropagationPalette.panel)
+            .background(mode != .local ? statusColor.opacity(0.16) : TVPropagationPalette.panel)
             .overlay(
                 Rectangle()
-                    .stroke(isWebSDR ? statusColor.opacity(0.75) : (hovered ? accent.opacity(0.6) : .white.opacity(0.16)),
-                            lineWidth: isWebSDR ? 1.0 : 0.75)
+                    .stroke(mode != .local ? statusColor.opacity(0.75) : (hovered ? accent.opacity(0.6) : .white.opacity(0.16)),
+                            lineWidth: mode != .local ? 1.0 : 0.75)
             )
             .shadow(color: .black.opacity(0.28), radius: 3, y: 1.5)
         }
-        .buttonStyle(.plain)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .onHover { hovered = $0 }
         .help(helpText)
         .accessibilityLabel(L("Switch Electromagnetic Environment"))

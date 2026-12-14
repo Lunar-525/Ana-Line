@@ -134,7 +134,7 @@ struct RadioSceneEnvironmentPanel: View {
     }
 
     private var showingLocalWideband: Bool {
-        model.environmentMode == .local && localWidebandSpanHz > RadioLocalWidebandViewport.iqSpanHz + 1
+        model.environmentMode.usesLocalRF && localWidebandSpanHz > RadioLocalWidebandViewport.iqSpanHz + 1
     }
 
     private var currentLocalAnchorHz: Double {
@@ -165,7 +165,7 @@ struct RadioSceneEnvironmentPanel: View {
 
     private var span: Double {
         if showingWebSDRWideband {
-            return max(1_000, model.webSDR.widebandHistory.spectrum?.sampleRate ?? webSDRState.widebandSpanHz)
+            return max(1_000, model.webSDR.widebandViewport.spanHz)
         }
         if showingLocalWideband {
             return localWidebandSpanHz
@@ -507,71 +507,9 @@ struct RadioSceneEnvironmentPanel: View {
 
     private var webSDRWidebandControls: some View {
         let accent = EditingTool.radio.logoAccentColor
-        let maxZ = max(1, webSDRState.widebandMaxZoom)
-        let zoomBinding = Binding<Double>(
-            get: { Double(webSDRState.widebandZoom) },
-            set: { next in
-                let targetZoom = Int(next.rounded())
-                let anchor = model.settings.receivers.first?.tuningHz ?? webSDRState.widebandCenterHz
-                let center = targetZoom == 0 ? webSDRState.widebandMaxBandwidthHz / 2.0 : (webSDRState.widebandZoom == 0 ? anchor : webSDRState.widebandCenterHz)
-                model.webSDR.setWidebandView(centerHz: center, zoom: targetZoom, force: true)
-            }
-        )
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
-                Button {
-                    let next = max(0, webSDRState.widebandZoom - 1)
-                    let center = next == 0 ? webSDRState.widebandMaxBandwidthHz / 2.0 : webSDRState.widebandCenterHz
-                    model.webSDR.setWidebandView(centerHz: center, zoom: next, force: true)
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(webSDRState.widebandZoom > 0 ? TVPropagationPalette.ink : TVPropagationPalette.muted.opacity(0.45))
-                        .frame(width: 17, height: 17)
-                        .background(Color.black.opacity(0.5))
-                        .overlay(Rectangle().stroke(.white.opacity(0.12), lineWidth: 0.5))
-                }
-                .buttonStyle(.plain)
-                .disabled(webSDRState.widebandZoom <= 0)
-                .help(L("Zoom out server waterfall toward full band"))
-
-                Slider(value: zoomBinding, in: 0...Double(maxZ), step: 1)
-                    .controlSize(.mini)
-                    .tint(Color.green)
-                    .frame(minWidth: 50, maxWidth: 110)
-                    .help(L("Hardware server waterfall zoom (Z0 full band to Z14 detail)"))
-
-                Button {
-                    let next = min(maxZ, webSDRState.widebandZoom + 1)
-                    let center = webSDRState.widebandZoom == 0
-                        ? (model.settings.receivers.first?.tuningHz ?? webSDRState.widebandCenterHz)
-                        : webSDRState.widebandCenterHz
-                    model.webSDR.setWidebandView(centerHz: center, zoom: next, force: true)
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 8, weight: .bold))
-                        .foregroundStyle(webSDRState.widebandZoom < maxZ ? TVPropagationPalette.ink : TVPropagationPalette.muted.opacity(0.45))
-                        .frame(width: 17, height: 17)
-                        .background(Color.black.opacity(0.5))
-                        .overlay(Rectangle().stroke(.white.opacity(0.12), lineWidth: 0.5))
-                }
-                .buttonStyle(.plain)
-                .disabled(webSDRState.widebandZoom >= maxZ)
-                .help(L("Zoom in server waterfall"))
-
-                Button {
-                    model.webSDR.setWidebandView(centerHz: webSDRState.widebandMaxBandwidthHz / 2.0, zoom: 0, force: true)
-                } label: {
-                    Text("Z\(webSDRState.widebandZoom)")
-                        .font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .foregroundStyle(webSDRState.widebandZoom > 0 ? Color.green : TVPropagationPalette.ink)
-                        .padding(.horizontal, 5)
-                        .frame(height: 17)
-                        .background(webSDRState.widebandZoom > 0 ? Color.green.opacity(0.18) : Color.black.opacity(0.5))
-                        .overlay(Rectangle().stroke(webSDRState.widebandZoom > 0 ? Color.green.opacity(0.65) : .white.opacity(0.12), lineWidth: 0.6))
-                }
-                .buttonStyle(.plain)
-                .help(L("Click to reset to full-band Z0 overview"))
+                RadioWebSDRZoomStrip(model: model, viewport: model.webSDR.widebandViewport)
 
                 Spacer(minLength: 2)
 
@@ -653,7 +591,8 @@ struct RadioSceneEnvironmentPanel: View {
                 RadioWebSDRWidebandWaterfall(
                     model: model,
                     history: model.webSDR.widebandHistory,
-                    webSDRState: webSDRState
+                    webSDRState: webSDRState,
+                    viewport: model.webSDR.widebandViewport
                 )
                 .frame(maxHeight: .infinity)
             } else if showingLocalWideband {
@@ -669,7 +608,7 @@ struct RadioSceneEnvironmentPanel: View {
                 )
                 .frame(maxHeight: .infinity)
             } else {
-                if model.environmentMode == .local {
+                if model.environmentMode.usesLocalRF {
                     localUnifiedZoomControls
                 } else {
                     zoomControls
@@ -688,7 +627,7 @@ struct RadioSceneEnvironmentPanel: View {
                         span: span,
                         zoom: $zoom,
                         panOffsetHz: $panOffsetHz,
-                        onZoomOutPastIQ: model.environmentMode == .local ? { factor, anchorFrac in
+                        onZoomOutPastIQ: model.environmentMode.usesLocalRF ? { factor, anchorFrac in
                             let currentCenter = model.settings.panoramaProbe.centerHz
                             let next = RadioLocalWidebandViewport.zoomAnchored(
                                 currentCenterHz: currentCenter,
@@ -709,7 +648,7 @@ struct RadioSceneEnvironmentPanel: View {
                         span: span,
                         zoom: $zoom,
                         panOffsetHz: $panOffsetHz,
-                        onZoomOutPastIQ: model.environmentMode == .local ? { factor, anchorFrac in
+                        onZoomOutPastIQ: model.environmentMode.usesLocalRF ? { factor, anchorFrac in
                             let currentCenter = model.settings.receivers.first(where: { $0.id == id })?.tuningHz ?? RadioSceneSettings.defaultFrequencyHz
                             let next = RadioLocalWidebandViewport.zoomAnchored(
                                 currentCenterHz: currentCenter,
@@ -725,7 +664,7 @@ struct RadioSceneEnvironmentPanel: View {
             }
 
             HStack(spacing: 6) {
-                if model.environmentMode == .local {
+                if model.environmentMode.usesLocalRF {
                     Text(model.settings.receivers.count == 4 ? "T1–T16" : L("T1–T16 Carriers"))
                         .foregroundStyle(TVInstrumentPalette.muted)
                     if !model.settings.interferers.isEmpty {
@@ -1021,10 +960,12 @@ private struct RadioFreePanoramaWaterfall: View {
                                 let high = Int((range.upperBound * Double(trace.count)).rounded(.up))
                                 let columns = max(2, Int(size.width))
                                 var path = Path()
+                                let floorDB = display.history.floorDB
+                                let spanDB = max(1, display.history.ceilingDB - floorDB)
                                 for column in 0..<columns {
                                     let index = min(trace.count - 1, max(0, low + (high - low) * column / (columns - 1)))
                                     let point = CGPoint(x: size.width * CGFloat(column) / CGFloat(columns - 1),
-                                                        y: traceHeight * (1 - CGFloat(min(0, max(-100, trace[index])) + 100) / 100))
+                                                        y: traceHeight * (1 - CGFloat(min(display.history.ceilingDB, max(floorDB, trace[index])) - floorDB) / CGFloat(spanDB)))
                                     if column == 0 { path.move(to: point) } else { path.addLine(to: point) }
                                 }
                                 context.stroke(path, with: .color(probeAccent), lineWidth: 1.75)
@@ -1307,7 +1248,7 @@ private struct RadioFreePanoramaWaterfall: View {
     }
 
     private func nearestSource(atX x: CGFloat, width: CGFloat, lowerAbs: Double, upperAbs: Double) -> (UUID, Double)? {
-        guard model.environmentMode == .local else { return nil }
+        guard model.environmentMode.usesLocalRF else { return nil }
         let spanHz = max(1, upperAbs - lowerAbs)
         var best: (UUID, Double, CGFloat)?
         for tx in model.settings.transmitters where tx.carrierHz >= lowerAbs && tx.carrierHz <= upperAbs {
@@ -1340,12 +1281,12 @@ private struct RadioEnvironmentSubheader: View {
             let center = (model.rxDisplay(rxID).environmentHistory.spectrum?.centerHz ?? rx.tuningHz) + panOffsetHz
             let lower = center - span / 2
             let upper = center + span / 2
-            let lowerStations = model.environmentMode == .local
+            let lowerStations = model.environmentMode.usesLocalRF
                 ? model.settings.transmitters.enumerated().filter { _, tx in
                     model.isEffectivelyOnAir(tx) && tx.carrierHz < lower
                 }
                 : []
-            let higherStations = model.environmentMode == .local
+            let higherStations = model.environmentMode.usesLocalRF
                 ? model.settings.transmitters.enumerated().filter { _, tx in
                     model.isEffectivelyOnAir(tx) && tx.carrierHz > upper
                 }
@@ -1479,10 +1420,12 @@ private struct RadioEnvironmentWaterfall: View {
                                 let high = Int((range.upperBound * Double(trace.count)).rounded(.up))
                                 let columns = max(2, Int(size.width))
                                 var path = Path()
+                                let floorDB = display.environmentHistory.floorDB
+                                let spanDB = max(1, display.environmentHistory.ceilingDB - floorDB)
                                 for column in 0..<columns {
                                     let index = min(trace.count - 1, max(0, low + (high - low) * column / (columns - 1)))
                                     let point = CGPoint(x: size.width * CGFloat(column) / CGFloat(columns - 1),
-                                                        y: traceHeight * (1 - CGFloat(min(0, max(-100, trace[index])) + 100) / 100))
+                                                        y: traceHeight * (1 - CGFloat(min(display.environmentHistory.ceilingDB, max(floorDB, trace[index])) - floorDB) / CGFloat(spanDB)))
                                     if column == 0 { path.move(to: point) } else { path.addLine(to: point) }
                                 }
                                 context.stroke(path, with: .color(accent), lineWidth: 1.75)
@@ -1858,32 +1801,117 @@ private struct RadioEnvironmentTrackpadOverlay: NSViewRepresentable {
 // MARK: - Live Wideband Server Waterfall (KiwiSDR `/W/F` 0–30 MHz & SpyServer FFT)
 
 @MainActor
+private struct RadioWebSDRZoomStrip: View {
+    let model: RadioSceneModel
+    @ObservedObject var viewport: RadioWebSDRViewport
+
+    var body: some View {
+        let maxZ = max(1, viewport.maxZoom)
+        let maxBW = max(12_000, viewport.maxBandwidthHz)
+        let curLogZoom = viewport.logZoom
+        let serverZ = viewport.serverZoom
+        let isZoomed = viewport.isZoomed
+        let zoomBinding = Binding<Double>(
+            get: { curLogZoom },
+            set: { next in
+                let nextSpan = maxBW / pow(2.0, min(Double(maxZ), max(0, next)))
+                let anchor = model.settings.receivers.first?.tuningHz ?? viewport.centerHz
+                let center = next <= 0.01 ? maxBW / 2.0 : (!isZoomed ? anchor : viewport.centerHz)
+                model.webSDR.setWidebandViewport(centerHz: center, spanHz: nextSpan)
+            }
+        )
+        HStack(spacing: 4) {
+            Button {
+                let next = max(0, Int(ceil(curLogZoom)) - 1)
+                let center = next == 0 ? maxBW / 2.0 : viewport.centerHz
+                model.webSDR.setWidebandView(centerHz: center, zoom: next, force: true)
+            } label: {
+                Image(systemName: "minus")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(isZoomed ? TVPropagationPalette.ink : TVPropagationPalette.muted.opacity(0.45))
+                    .frame(width: 17, height: 17)
+                    .background(Color.black.opacity(0.5))
+                    .overlay(Rectangle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+            .disabled(!isZoomed)
+            .help(L("Zoom out server waterfall toward full band"))
+
+            Slider(value: zoomBinding, in: 0...Double(maxZ))
+                .controlSize(.mini)
+                .tint(Color.green)
+                .frame(minWidth: 50, maxWidth: 110)
+                .help(L("Hardware server waterfall zoom (Z0 full band to Z14 detail)"))
+
+            Button {
+                let next = min(maxZ, Int(floor(curLogZoom)) + 1)
+                let center = !isZoomed
+                    ? (model.settings.receivers.first?.tuningHz ?? viewport.centerHz)
+                    : viewport.centerHz
+                model.webSDR.setWidebandView(centerHz: center, zoom: next, force: true)
+            } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 8, weight: .bold))
+                    .foregroundStyle(curLogZoom < Double(maxZ) - 0.05 ? TVPropagationPalette.ink : TVPropagationPalette.muted.opacity(0.45))
+                    .frame(width: 17, height: 17)
+                    .background(Color.black.opacity(0.5))
+                    .overlay(Rectangle().stroke(.white.opacity(0.12), lineWidth: 0.5))
+            }
+            .buttonStyle(.plain)
+            .disabled(curLogZoom >= Double(maxZ) - 0.05)
+            .help(L("Zoom in server waterfall"))
+
+            Button {
+                model.webSDR.setWidebandView(centerHz: maxBW / 2.0, zoom: 0, force: true)
+            } label: {
+                Text("Z\(serverZ)")
+                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .foregroundStyle(isZoomed ? Color.green : TVPropagationPalette.ink)
+                    .padding(.horizontal, 5)
+                    .frame(height: 17)
+                    .background(isZoomed ? Color.green.opacity(0.18) : Color.black.opacity(0.5))
+                    .overlay(Rectangle().stroke(isZoomed ? Color.green.opacity(0.65) : .white.opacity(0.12), lineWidth: 0.6))
+            }
+            .buttonStyle(.plain)
+            .help(L("Click to reset to full-band Z0 overview"))
+        }
+    }
+}
+
+@MainActor
 private struct RadioWebSDRWidebandWaterfall: View {
     @ObservedObject var model: RadioSceneModel
     @ObservedObject var history: TVSpectrumHistory
     @ObservedObject var webSDRState: RadioWebSDRSlotState
+    @ObservedObject var viewport: RadioWebSDRViewport
     @State private var dragStartCenterHz: Double?
     @State private var didDrag = false
-    @State private var pinchLogZoom: Double = 0
-    @State private var lastZoomSeen: Int = -1
 
     private let accent = Color.green
 
     var body: some View {
         let spec = history.spectrum
-        let maxBW = max(12_000, webSDRState.widebandMaxBandwidthHz)
-        let spanHz = max(1_000, spec?.sampleRate ?? webSDRState.widebandSpanHz)
-        let centerHz = spec?.centerHz ?? webSDRState.widebandCenterHz
+        let maxBW = max(12_000, viewport.maxBandwidthHz)
+        let spanHz = max(1_000, viewport.spanHz)
+        let centerHz = viewport.centerHz
         let lowerAbs = centerHz - spanHz / 2.0
-        let zoomLevel = webSDRState.widebandZoom
-        let maxZ = max(1, webSDRState.widebandMaxZoom)
-        let isZoomed = zoomLevel > 0
+        let isZoomed = viewport.isZoomed
+        let maxZ = max(1, viewport.maxZoom)
+
+        let hasServerTile = (history.image != nil && spec != nil && (spec?.sampleRate ?? 0) > 0)
+        let imgSpanHz = max(1_000, spec?.sampleRate ?? spanHz)
+        let imgCenterHz = spec?.centerHz ?? centerHz
+        let gpuScaleX = imgSpanHz / spanHz
+        let tileOverlapsView = hasServerTile
+            && (imgCenterHz + imgSpanHz * 0.5 > lowerAbs)
+            && (imgCenterHz - imgSpanHz * 0.5 < lowerAbs + spanHz)
+            && gpuScaleX >= 0.02 && gpuScaleX <= 64.0
 
         let panBinding = Binding<Double>(
             get: { centerHz - maxBW / 2.0 },
             set: { nextOffset in
                 let targetCenter = maxBW / 2.0 + nextOffset
-                model.webSDR.setWidebandView(centerHz: targetCenter, zoom: zoomLevel)
+                model.webSDR.setWidebandViewport(centerHz: targetCenter, spanHz: spanHz)
             }
         )
 
@@ -1893,13 +1921,15 @@ private struct RadioWebSDRWidebandWaterfall: View {
                 GeometryReader { geometry in
                     let traceHeight: CGFloat = 30
                     let width = max(1, geometry.size.width)
+                    let gpuOffsetX = ((imgCenterHz - centerHz) / spanHz) * Double(width)
 
                     ZStack(alignment: .topLeading) {
                         TVInstrumentPalette.screen
-                        if let image = history.image {
+                        if tileOverlapsView, let image = history.image {
                             Image(decorative: image, scale: 1).resizable().interpolation(.none)
                                 .frame(width: geometry.size.width, height: max(1, geometry.size.height - traceHeight))
-                                .offset(y: traceHeight)
+                                .scaleEffect(x: CGFloat(gpuScaleX), y: 1.0, anchor: .center)
+                                .offset(x: CGFloat(gpuOffsetX), y: traceHeight)
                         }
 
                         Canvas { context, size in
@@ -1911,16 +1941,23 @@ private struct RadioWebSDRWidebandWaterfall: View {
                                 context.stroke(grid, with: .color(.white.opacity(0.11)), lineWidth: 0.5)
                             }
                             let trace = history.trace
-                            if trace.count > 1 {
+                            if tileOverlapsView, trace.count > 1 {
                                 let columns = max(2, Int(size.width))
                                 var path = Path()
+                                let floorDB = history.floorDB
+                                let spanDB = max(1, history.ceilingDB - floorDB)
+                                let midX = Double(size.width) * 0.5
+                                var started = false
                                 for column in 0..<columns {
                                     let index = min(trace.count - 1, max(0, column * (trace.count - 1) / (columns - 1)))
+                                    let rawX = Double(size.width) * Double(column) / Double(columns - 1)
+                                    let mappedX = midX + (rawX - midX) * gpuScaleX + gpuOffsetX
+                                    if mappedX < -4 || mappedX > Double(size.width) + 4 { continue }
                                     let point = CGPoint(
-                                        x: size.width * CGFloat(column) / CGFloat(columns - 1),
-                                        y: traceHeight * (1 - CGFloat(min(0, max(-100, trace[index])) + 100) / 100)
+                                        x: CGFloat(mappedX),
+                                        y: traceHeight * (1 - CGFloat(min(history.ceilingDB, max(floorDB, trace[index])) - floorDB) / CGFloat(spanDB))
                                     )
-                                    if column == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                                    if !started { path.move(to: point); started = true } else { path.addLine(to: point) }
                                 }
                                 context.stroke(path, with: .color(accent), lineWidth: 1.5)
                             }
@@ -1987,27 +2024,21 @@ private struct RadioWebSDRWidebandWaterfall: View {
                         .offset(y: traceHeight)
                         .allowsHitTesting(false)
 
-                        // Trackpad pinch (hardware W/F zoom 0..14) + two-finger pan across 0–30 MHz
+                        // Trackpad pinch (continuous local UI zoom; server streams matching tile asynchronously) + two-finger pan
                         RadioEnvironmentTrackpadOverlay(
                             onMagnify: { factor, anchorFraction in
-                                if lastZoomSeen != zoomLevel {
-                                    pinchLogZoom = Double(zoomLevel)
-                                    lastZoomSeen = zoomLevel
-                                }
-                                let nextFloat = min(Double(maxZ), max(0, pinchLogZoom + log2(max(0.2, factor))))
-                                pinchLogZoom = nextFloat
-                                let nextZoom = Int(nextFloat.rounded())
-                                if nextZoom != zoomLevel {
-                                    let anchorHz = lowerAbs + anchorFraction * spanHz
-                                    let newSpan = maxBW / Double(1 << nextZoom)
-                                    let newCenter = nextZoom == 0 ? maxBW / 2.0 : anchorHz - (anchorFraction - 0.5) * newSpan
-                                    lastZoomSeen = nextZoom
-                                    model.webSDR.setWidebandView(centerHz: newCenter, zoom: nextZoom, force: true)
-                                }
+                                let curSpan = max(1_000, viewport.spanHz)
+                                let curCenter = viewport.centerHz
+                                let anchorHz = (curCenter - curSpan * 0.5) + anchorFraction * curSpan
+                                let nextSpan = min(maxBW, max(viewport.minSpanHz, curSpan / max(0.2, factor)))
+                                let nextCenter = nextSpan >= maxBW * 0.999
+                                    ? maxBW * 0.5
+                                    : anchorHz - (anchorFraction - 0.5) * nextSpan
+                                model.webSDR.setWidebandViewport(centerHz: nextCenter, spanHz: nextSpan)
                             },
                             onSmartMagnify: { anchorFraction in
                                 let anchorHz = lowerAbs + anchorFraction * spanHz
-                                if zoomLevel > 0 {
+                                if isZoomed {
                                     model.webSDR.setWidebandView(centerHz: maxBW / 2.0, zoom: 0, force: true)
                                 } else {
                                     let targetZoom = min(maxZ, 6)
@@ -2015,9 +2046,10 @@ private struct RadioWebSDRWidebandWaterfall: View {
                                 }
                             },
                             onHorizontalScroll: { deltaX, viewWidth, _ in
-                                guard zoomLevel > 0 else { return }
-                                let nextCenter = centerHz - (deltaX / max(1, viewWidth)) * spanHz
-                                model.webSDR.setWidebandView(centerHz: nextCenter, zoom: zoomLevel)
+                                guard viewport.isZoomed else { return }
+                                let curSpan = max(1_000, viewport.spanHz)
+                                let nextCenter = viewport.centerHz - (deltaX / max(1, viewWidth)) * curSpan
+                                model.webSDR.setWidebandViewport(centerHz: nextCenter, spanHz: curSpan)
                             }
                         )
                     }
@@ -2030,18 +2062,26 @@ private struct RadioWebSDRWidebandWaterfall: View {
                             .onChanged { value in
                                 let travel = hypot(value.translation.width, value.translation.height)
                                 if travel > 3 { didDrag = true }
-                                if didDrag && zoomLevel > 0 {
-                                    if dragStartCenterHz == nil { dragStartCenterHz = centerHz }
-                                    let nextCenter = (dragStartCenterHz ?? centerHz) - Double(value.translation.width / width) * spanHz
-                                    model.webSDR.setWidebandView(centerHz: nextCenter, zoom: zoomLevel)
+                                if didDrag && viewport.isZoomed {
+                                    if dragStartCenterHz == nil { dragStartCenterHz = viewport.centerHz }
+                                    let curSpan = max(1_000, viewport.spanHz)
+                                    let nextCenter = (dragStartCenterHz ?? viewport.centerHz) - Double(value.translation.width / width) * curSpan
+                                    model.webSDR.setWidebandViewport(centerHz: nextCenter, spanHz: curSpan)
                                 }
                             }
                             .onEnded { value in
-                                defer {
-                                    dragStartCenterHz = nil
-                                    didDrag = false
+                                let wasDrag = didDrag
+                                let startCenter = dragStartCenterHz
+                                dragStartCenterHz = nil
+                                didDrag = false
+                                if wasDrag {
+                                    if viewport.isZoomed, let startCenter {
+                                        let curSpan = max(1_000, viewport.spanHz)
+                                        let finalCenter = startCenter - Double(value.translation.width / width) * curSpan
+                                        model.webSDR.setWidebandViewport(centerHz: finalCenter, spanHz: curSpan, force: true)
+                                    }
+                                    return
                                 }
-                                guard !didDrag else { return }
                                 // Click directly tunes primary RX1 onto the clicked carrier frequency!
                                 let frac = min(1, max(0, Double(value.location.x / width)))
                                 let clickedHz = RadioFrequencyFormat.clamped(lowerAbs + frac * spanHz)
@@ -2051,7 +2091,7 @@ private struct RadioWebSDRWidebandWaterfall: View {
                             }
                     )
                     .onTapGesture(count: 2) {
-                        if zoomLevel > 0 {
+                        if isZoomed {
                             model.webSDR.setWidebandView(centerHz: maxBW / 2.0, zoom: 0, force: true)
                         }
                     }
@@ -2059,7 +2099,7 @@ private struct RadioWebSDRWidebandWaterfall: View {
 
                 if isZoomed {
                     RadioPanoramaViewportBar(
-                        zoom: Double(1 << min(14, zoomLevel)),
+                        zoom: max(1.0, maxBW / spanHz),
                         panOffsetHz: panBinding,
                         fullSpanHz: maxBW,
                         accent: accent
@@ -2275,11 +2315,13 @@ private struct RadioLocalWidebandWaterfall: View {
                             if trace.count > 1 {
                                 let columns = max(2, Int(size.width))
                                 var path = Path()
+                                let floorDB = history.floorDB
+                                let spanDB = max(1, history.ceilingDB - floorDB)
                                 for column in 0..<columns {
                                     let index = min(trace.count - 1, max(0, column * (trace.count - 1) / (columns - 1)))
                                     let point = CGPoint(
                                         x: size.width * CGFloat(column) / CGFloat(columns - 1),
-                                        y: traceHeight * (1 - CGFloat(min(0, max(-100, trace[index])) + 100) / 100)
+                                        y: traceHeight * (1 - CGFloat(min(history.ceilingDB, max(floorDB, trace[index])) - floorDB) / CGFloat(spanDB))
                                     )
                                     if column == 0 { path.move(to: point) } else { path.addLine(to: point) }
                                 }

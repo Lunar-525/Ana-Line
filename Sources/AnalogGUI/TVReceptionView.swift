@@ -15,6 +15,8 @@ final class TVSpectrumHistory: ObservableObject, @unchecked Sendable {
     let width: Int, height: Int
     let preserveOnRetune: Bool
     let fillScrollGaps: Bool
+    let floorDB: Float
+    let ceilingDB: Float
     private let lock = NSLock()
     private var pixels: [UInt8]
     private var _image: CGImage?
@@ -49,12 +51,16 @@ final class TVSpectrumHistory: ObservableObject, @unchecked Sendable {
         height: Int = TVSpectrumHistory.height,
         rowsPerSecond: Double = 10.0,
         preserveOnRetune: Bool = false,
-        fillScrollGaps: Bool = false
+        fillScrollGaps: Bool = false,
+        floorDB: Float = -100,
+        ceilingDB: Float = 0
     ) {
         precondition(width > 0 && height > 0)
         self.width = width; self.height = height
         self.preserveOnRetune = preserveOnRetune
         self.fillScrollGaps = fillScrollGaps
+        self.floorDB = floorDB
+        self.ceilingDB = max(floorDB + 1, ceilingDB)
         self._rowsPerSecond = min(600.0, max(1.0, rowsPerSecond))
         pixels = [UInt8](repeating: 0, count: width*height*4)
     }
@@ -170,8 +176,10 @@ final class TVSpectrumHistory: ObservableObject, @unchecked Sendable {
             let hi = max(lo + 1, (x + 1) * measurement.powerDB.count / width)
             return measurement.powerDB[lo..<min(hi, measurement.powerDB.count)].max() ?? -120
         }
+        let spanDB = ceilingDB - floorDB
         for x in rows.indices {
-            let color = Self.palette[Int(min(255, max(0, (rows[x] + 100) * 2.55)))]
+            let norm = (rows[x] - floorDB) / spanDB
+            let color = Self.palette[Int(min(255, max(0, norm * 255)))]
             let o = x * 4
             pixels[o] = color[0]; pixels[o + 1] = color[1]; pixels[o + 2] = color[2]; pixels[o + 3] = color[3]
         }

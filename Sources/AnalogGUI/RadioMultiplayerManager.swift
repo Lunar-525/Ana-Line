@@ -667,7 +667,7 @@ final class RadioMultiplayerManager: ObservableObject {
         tx.enabled = true
         tx.mode = mode
         tx.carrierHz = carrierHz ?? model.settings.receivers.first?.tuningHz ?? RadioSceneSettings.defaultFrequencyHz
-        tx.powerDB = 0
+        tx.powerDBm = RadioRFCalibration.defaultTXPowerDBm
         tx.toneHz = 440 + Double(roomTransmitters.count * 110)
 
         let source = RadioMultiplayerTxSourceDescriptor(

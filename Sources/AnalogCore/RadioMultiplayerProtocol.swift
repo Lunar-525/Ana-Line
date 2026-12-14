@@ -85,20 +85,20 @@ public struct RadioMultiplayerLimits: Codable, Equatable, Sendable {
 }
 
 public struct RadioMultiplayerEnvironmentState: Codable, Equatable, Sendable {
-    public var noiseDB: Float
+    public var ambientNoiseDBmPerHz: Float
     public var echoGain: Float
     public var echoDelayMicroseconds: Double
     public var seed: UInt64
     public var propagation: RadioPropagationSettings
 
     public init(
-        noiseDB: Float = -80,
+        ambientNoiseDBmPerHz: Float = RadioRFCalibration.defaultAmbientNoiseDBmPerHz,
         echoGain: Float = 0,
         echoDelayMicroseconds: Double = 30.0,
         seed: UInt64 = 42,
         propagation: RadioPropagationSettings = RadioPropagationSettings()
     ) {
-        self.noiseDB = noiseDB
+        self.ambientNoiseDBmPerHz = ambientNoiseDBmPerHz
         self.echoGain = echoGain
         self.echoDelayMicroseconds = echoDelayMicroseconds
         self.seed = seed
@@ -106,7 +106,7 @@ public struct RadioMultiplayerEnvironmentState: Codable, Equatable, Sendable {
     }
 
     public init(from settings: RadioSceneSettings) {
-        self.noiseDB = settings.noiseDB
+        self.ambientNoiseDBmPerHz = settings.ambientNoiseDBmPerHz
         self.echoGain = settings.echoGain
         self.echoDelayMicroseconds = settings.echoDelayMicroseconds
         self.seed = settings.seed
@@ -115,15 +115,36 @@ public struct RadioMultiplayerEnvironmentState: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        noiseDB = try c.decodeIfPresent(Float.self, forKey: .noiseDB) ?? -80
+        if let psd = try c.decodeIfPresent(Float.self, forKey: .ambientNoiseDBmPerHz) {
+            ambientNoiseDBmPerHz = psd
+        } else if let legacyNoiseDB = try c.decodeIfPresent(Float.self, forKey: .legacyNoiseDB) {
+            ambientNoiseDBmPerHz = min(RadioRFCalibration.ambientNoiseRangeDBmPerHz.upperBound,
+                                       max(RadioRFCalibration.ambientNoiseRangeDBmPerHz.lowerBound, legacyNoiseDB - 84.0))
+        } else {
+            ambientNoiseDBmPerHz = RadioRFCalibration.defaultAmbientNoiseDBmPerHz
+        }
         echoGain = try c.decodeIfPresent(Float.self, forKey: .echoGain) ?? 0
         echoDelayMicroseconds = try c.decodeIfPresent(Double.self, forKey: .echoDelayMicroseconds) ?? 30.0
         seed = try c.decodeIfPresent(UInt64.self, forKey: .seed) ?? 42
         propagation = try c.decodeIfPresent(RadioPropagationSettings.self, forKey: .propagation) ?? RadioPropagationSettings()
     }
 
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(ambientNoiseDBmPerHz, forKey: .ambientNoiseDBmPerHz)
+        try c.encode(echoGain, forKey: .echoGain)
+        try c.encode(echoDelayMicroseconds, forKey: .echoDelayMicroseconds)
+        try c.encode(seed, forKey: .seed)
+        try c.encode(propagation, forKey: .propagation)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case ambientNoiseDBmPerHz, echoGain, echoDelayMicroseconds, seed, propagation
+        case legacyNoiseDB = "noiseDB"
+    }
+
     public func apply(to settings: inout RadioSceneSettings) {
-        settings.noiseDB = noiseDB
+        settings.ambientNoiseDBmPerHz = ambientNoiseDBmPerHz
         settings.echoGain = echoGain
         settings.echoDelayMicroseconds = echoDelayMicroseconds
         settings.seed = seed
@@ -131,7 +152,7 @@ public struct RadioMultiplayerEnvironmentState: Codable, Equatable, Sendable {
     }
 
     public func validate() throws {
-        guard noiseDB.isFinite, (-140...0).contains(noiseDB),
+        guard ambientNoiseDBmPerHz.isFinite, RadioRFCalibration.ambientNoiseRangeDBmPerHz.contains(ambientNoiseDBmPerHz),
               echoGain.isFinite, (0...0.8).contains(echoGain),
               echoDelayMicroseconds.isFinite, (0...2000).contains(echoDelayMicroseconds) else {
             throw FMError.invalidSettings
@@ -442,7 +463,7 @@ public struct RadioMultiplayerTxFieldsPatch: Codable, Equatable, Sendable {
     public var enabled: Bool?
     public var mode: RadioSceneMode?
     public var carrierHz: Double?
-    public var powerDB: Float?
+    public var powerDBm: Float?
     public var positionKm: Double?
     public var positionYKm: Double?
     public var heightM: Double?
@@ -457,7 +478,7 @@ public struct RadioMultiplayerTxFieldsPatch: Codable, Equatable, Sendable {
         enabled: Bool? = nil,
         mode: RadioSceneMode? = nil,
         carrierHz: Double? = nil,
-        powerDB: Float? = nil,
+        powerDBm: Float? = nil,
         positionKm: Double? = nil,
         positionYKm: Double? = nil,
         heightM: Double? = nil,
@@ -471,7 +492,7 @@ public struct RadioMultiplayerTxFieldsPatch: Codable, Equatable, Sendable {
         self.enabled = enabled
         self.mode = mode
         self.carrierHz = carrierHz
-        self.powerDB = powerDB
+        self.powerDBm = powerDBm
         self.positionKm = positionKm
         self.positionYKm = positionYKm
         self.heightM = heightM
@@ -487,7 +508,7 @@ public struct RadioMultiplayerTxFieldsPatch: Codable, Equatable, Sendable {
         if let enabled { tx.enabled = enabled }
         if let mode { tx.mode = mode }
         if let carrierHz { tx.carrierHz = carrierHz }
-        if let powerDB { tx.powerDB = powerDB }
+        if let powerDBm { tx.powerDBm = powerDBm }
         if let positionKm { tx.positionKm = positionKm }
         if let positionYKm { tx.positionYKm = positionYKm }
         if let heightM { tx.heightM = heightM }
@@ -796,8 +817,8 @@ public enum RadioMultiplayerSlotMapper {
                 let dx = desc.tx.positionKm - rx.positionKm
                 let dy = desc.tx.positionYKm - rx.positionYKm
                 let dist = max(0.25, hypot(dx, dy))
-                return Double(desc.tx.powerDB) - 20.0 * log10(dist)
-            }.max() ?? Double(desc.tx.powerDB)
+                return Double(desc.tx.powerDBm) - 20.0 * log10(dist)
+            }.max() ?? Double(desc.tx.powerDBm)
             return (isInBand ? 1 : 0, desc.tx.enabled ? 1 : 0, bestDB)
         }
 

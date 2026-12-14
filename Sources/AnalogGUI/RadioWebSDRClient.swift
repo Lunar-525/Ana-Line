@@ -661,6 +661,51 @@ enum RadioWebSDRConnectionStatus: Equatable, Sendable {
 }
 
 @MainActor
+final class RadioWebSDRViewport: ObservableObject {
+    @Published var centerHz: Double = 15_000_000
+    @Published var spanHz: Double = 30_000_000
+    @Published var maxBandwidthHz: Double = 30_000_000
+    @Published var maxZoom: Int = 14
+    var isSpyServer: Bool = false
+
+    var minSpanHz: Double {
+        max(1_000, maxBandwidthHz / Double(1 << max(0, maxZoom)))
+    }
+
+    var logZoom: Double {
+        let bw = max(12_000, maxBandwidthHz)
+        let s = min(bw, max(minSpanHz, spanHz))
+        return min(Double(maxZoom), max(0, log2(bw / s)))
+    }
+
+    /// Integer server zoom level whose span covers the current continuous UI viewport.
+    var serverZoom: Int {
+        min(maxZoom, max(0, Int(floor(logZoom + 1e-6))))
+    }
+
+    var isZoomed: Bool {
+        spanHz < maxBandwidthHz * 0.995
+    }
+
+    func clampedCenter(_ raw: Double, forSpan s: Double) -> Double {
+        if isSpyServer {
+            return RadioFrequencyFormat.clamped(raw)
+        }
+        let bw = max(12_000, maxBandwidthHz)
+        let half = min(bw, max(1_000, s)) * 0.5
+        return min(max(half, raw), max(half, bw - half))
+    }
+
+    func reset(maxBandwidthHz bw: Double, maxZoom z: Int, centerHz c: Double, isSpyServer spy: Bool) {
+        self.isSpyServer = spy
+        self.maxBandwidthHz = max(12_000, bw)
+        self.maxZoom = max(1, z)
+        self.spanHz = self.maxBandwidthHz
+        self.centerHz = clampedCenter(c, forSpan: self.spanHz)
+    }
+}
+
+@MainActor
 final class RadioWebSDRSlotState: ObservableObject {
     @Published var server: RadioWebSDRServer?
     @Published var status: RadioWebSDRConnectionStatus = .local
@@ -668,10 +713,7 @@ final class RadioWebSDRSlotState: ObservableObject {
     @Published var sMeterDBm: Float?
     @Published var bufferedMilliseconds: Double = 0
     @Published var widebandAvailable = false
-    @Published var widebandZoom: Int = 0
     @Published var widebandMaxZoom: Int = 14
-    @Published var widebandCenterHz: Double = 15_000_000
-    @Published var widebandSpanHz: Double = 30_000_000
     @Published var widebandMaxBandwidthHz: Double = 30_000_000
 }
 
@@ -690,6 +732,7 @@ private final class ActiveWebSDRStream: @unchecked Sendable {
     private var spyMaxSampleRate: Double = 2_500_000
     private var spyMaxDecimation: Int = 6
     private var task: Task<Void, Never>?
+    private var pendingWFTask: Task<Void, Never>?
     private var wsTask: URLSessionWebSocketTask?
     private var wfTask: URLSessionWebSocketTask?
     private var wsSession: URLSession?
@@ -723,7 +766,7 @@ private final class ActiveWebSDRStream: @unchecked Sendable {
 
     func setWidebandView(centerHz: Double, zoom: Int, force: Bool = false) {
         let now = ContinuousClock.now
-        let (ws, tcp, clampedZoom, clampedCenter, maxBW, maxDec): (URLSessionWebSocketTask?, ProxiedTCPStream?, Int, Double, Double, Int) = lock.withLock {
+        let (ws, tcp, clampedZoom, clampedCenter, maxBW, maxDec, shouldScheduleTrailing): (URLSessionWebSocketTask?, ProxiedTCPStream?, Int, Double, Double, Int, Bool) = lock.withLock {
             let maxZ = server.platform == .spyServer ? spyMaxDecimation : wfMaxZoom
             let z = min(max(0, maxZ), max(0, zoom))
             let bw = server.platform == .spyServer ? spyMaxSampleRate : wfMaxBandwidthHz
@@ -735,14 +778,33 @@ private final class ActiveWebSDRStream: @unchecked Sendable {
                 let half = span / 2.0
                 c = min(max(half, centerHz), max(half, bw - half))
             }
-            let changed = (z != wfZoom) || abs(c - wfCenterHz) >= max(50, span * 0.002)
+            let changed = (z != wfZoom) || abs(c - wfCenterHz) >= max(50, span * 0.001)
             wfZoom = z
             wfCenterHz = c
-            guard force || (changed && (now - lastWFCommandTime >= .milliseconds(30))) else {
-                return (nil, nil, z, c, bw, maxZ)
+            if force || (changed && (now - lastWFCommandTime >= .milliseconds(50))) {
+                lastWFCommandTime = now
+                pendingWFTask?.cancel()
+                pendingWFTask = nil
+                return (wfTask, tcpStream, z, c, bw, maxZ, false)
             }
-            lastWFCommandTime = now
-            return (wfTask, tcpStream, z, c, bw, maxZ)
+            let needTrailing = changed && pendingWFTask == nil
+            return (nil, nil, z, c, bw, maxZ, needTrailing)
+        }
+
+        if shouldScheduleTrailing {
+            let task = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(55))
+                guard !Task.isCancelled, let self else { return }
+                let target: (Double, Int) = self.lock.withLock {
+                    self.pendingWFTask = nil
+                    return (self.wfCenterHz, self.wfZoom)
+                }
+                self.setWidebandView(centerHz: target.0, zoom: target.1, force: true)
+            }
+            lock.withLock {
+                if pendingWFTask == nil { pendingWFTask = task } else { task.cancel() }
+            }
+            return
         }
 
         switch server.platform {
@@ -812,11 +874,13 @@ private final class ActiveWebSDRStream: @unchecked Sendable {
         task?.cancel()
         task = nil
         lock.lock()
+        let pendingWF = pendingWFTask; pendingWFTask = nil
         let ws = wsTask; wsTask = nil
         let wf = wfTask; wfTask = nil
         let sess = wsSession; wsSession = nil
         let tcp = tcpStream; tcpStream = nil
         lock.unlock()
+        pendingWF?.cancel()
         ws?.cancel(with: .normalClosure, reason: nil)
         wf?.cancel(with: .normalClosure, reason: nil)
         sess?.invalidateAndCancel()
@@ -1185,15 +1249,17 @@ final class RadioWebSDRManager: @unchecked Sendable {
     private var activeStream: ActiveWebSDRStream?
     private var widebandOrigin = ContinuousClock.now
     @MainActor let environmentState: RadioWebSDRSlotState
+    @MainActor let widebandViewport: RadioWebSDRViewport
     let widebandHistory: TVSpectrumHistory
 
     @MainActor init() {
         self.environmentState = RadioWebSDRSlotState()
+        self.widebandViewport = RadioWebSDRViewport()
         self.widebandHistory = TVSpectrumHistory(
             width: 512,
             height: RadioWaterfallSpeedState.waterfallHeight,
             rowsPerSecond: RadioWaterfallSpeedState.defaultRowsPerSecond,
-            preserveOnRetune: true,
+            preserveOnRetune: false,
             fillScrollGaps: true
         )
     }
@@ -1230,13 +1296,22 @@ final class RadioWebSDRManager: @unchecked Sendable {
         environmentState.status = .connecting
         environmentState.sMeterDBm = nil
         environmentState.widebandAvailable = false
-        environmentState.widebandZoom = 0
-        environmentState.widebandCenterHz = server.platform == .spyServer ? tuningHz : 15_000_000
-        environmentState.widebandSpanHz = server.platform == .spyServer ? 2_500_000 : 30_000_000
-        environmentState.widebandMaxBandwidthHz = server.platform == .spyServer ? 2_500_000 : 30_000_000
+        let isSpy = server.platform == .spyServer
+        let initBW = isSpy ? 2_500_000.0 : 30_000_000.0
+        let initMaxZ = isSpy ? 6 : 14
+        environmentState.widebandMaxBandwidthHz = initBW
+        environmentState.widebandMaxZoom = initMaxZ
+        widebandViewport.reset(
+            maxBandwidthHz: initBW,
+            maxZoom: initMaxZ,
+            centerHz: isSpy ? tuningHz : initBW * 0.5,
+            isSpyServer: isSpy
+        )
         widebandHistory.rowsPerSecond = waterfallRowsPerSecond
         widebandHistory.reset()
-        lock.withLock { widebandOrigin = ContinuousClock.now }
+        lock.withLock {
+            widebandOrigin = ContinuousClock.now
+        }
         let netConfig = RadioNetworkPreferences.shared.snapshot
 
         let stream = ActiveWebSDRStream(
@@ -1247,24 +1322,47 @@ final class RadioWebSDRManager: @unchecked Sendable {
             onStatus: { [weak self] status, rate, sMeter in
                 Task { @MainActor [weak self] in
                     guard let self, self.environmentState.server?.id == server.id else { return }
-                    self.environmentState.status = status
-                    if let rate { self.environmentState.sampleRateHz = rate }
-                    if let sMeter { self.environmentState.sMeterDBm = sMeter }
+                    if self.environmentState.status != status {
+                        self.environmentState.status = status
+                    }
+                    if let rate, abs(self.environmentState.sampleRateHz - rate) > 0.5 {
+                        self.environmentState.sampleRateHz = rate
+                    }
+                    if let sMeter {
+                        let prev = self.environmentState.sMeterDBm
+                        if prev == nil || abs(sMeter - prev!) >= 0.4 {
+                            self.environmentState.sMeterDBm = sMeter
+                        }
+                    }
                 }
             },
             onWidebandSpectrum: { [weak self] spectrum, maxBW, maxZ in
                 guard let self else { return }
+                let now = ContinuousClock.now
                 let origin = self.lock.withLock { self.widebandOrigin }
-                let d = origin.duration(to: .now).components
+                let d = origin.duration(to: now).components
                 let elapsed = max(0.001, Double(d.seconds) + Double(d.attoseconds) / 1e18)
                 self.widebandHistory.render(spectrum, time: elapsed)
                 Task { @MainActor [weak self] in
                     guard let self, self.environmentState.server?.id == server.id else { return }
-                    self.environmentState.widebandAvailable = true
-                    self.environmentState.widebandCenterHz = spectrum.centerHz
-                    self.environmentState.widebandSpanHz = spectrum.sampleRate
-                    self.environmentState.widebandMaxBandwidthHz = maxBW
-                    self.environmentState.widebandMaxZoom = maxZ
+                    if !self.environmentState.widebandAvailable {
+                        self.environmentState.widebandAvailable = true
+                    }
+                    if abs(self.environmentState.widebandMaxBandwidthHz - maxBW) > 1.0 {
+                        self.environmentState.widebandMaxBandwidthHz = maxBW
+                        self.widebandViewport.maxBandwidthHz = max(12_000, maxBW)
+                        if self.widebandViewport.spanHz > self.widebandViewport.maxBandwidthHz {
+                            self.widebandViewport.spanHz = self.widebandViewport.maxBandwidthHz
+                            self.widebandViewport.centerHz = self.widebandViewport.clampedCenter(
+                                self.widebandViewport.centerHz,
+                                forSpan: self.widebandViewport.spanHz
+                            )
+                        }
+                    }
+                    if self.environmentState.widebandMaxZoom != maxZ {
+                        self.environmentState.widebandMaxZoom = maxZ
+                        self.widebandViewport.maxZoom = max(1, maxZ)
+                    }
                     self.widebandHistory.publishIfDirty()
                 }
             }
@@ -1287,27 +1385,31 @@ final class RadioWebSDRManager: @unchecked Sendable {
         environmentState.sMeterDBm = nil
         environmentState.bufferedMilliseconds = 0
         environmentState.widebandAvailable = false
-        environmentState.widebandZoom = 0
+        widebandViewport.reset(maxBandwidthHz: 30_000_000, maxZoom: 14, centerHz: 15_000_000, isSpyServer: false)
+    }
+
+    /// Updates the continuous UI wideband viewport immediately (0 ms lag, never overwritten by server)
+    /// and asynchronously asks the remote server for the matching integer zoom tile.
+    @MainActor func setWidebandViewport(centerHz: Double, spanHz: Double, force: Bool = false) {
+        let maxBW = max(12_000, widebandViewport.maxBandwidthHz)
+        let clampedSpan = min(maxBW, max(widebandViewport.minSpanHz, spanHz))
+        let clampedCenter = widebandViewport.clampedCenter(centerHz, forSpan: clampedSpan)
+        if abs(widebandViewport.spanHz - clampedSpan) > 0.5 {
+            widebandViewport.spanHz = clampedSpan
+        }
+        if abs(widebandViewport.centerHz - clampedCenter) > 0.5 {
+            widebandViewport.centerHz = clampedCenter
+        }
+        let serverZoom = widebandViewport.serverZoom
+        let stream = lock.withLock { activeStream }
+        stream?.setWidebandView(centerHz: clampedCenter, zoom: serverZoom, force: force)
     }
 
     @MainActor func setWidebandView(centerHz: Double, zoom: Int, force: Bool = false) {
-        let clampedZoom = min(max(0, environmentState.widebandMaxZoom), max(0, zoom))
-        let maxBW = max(12_000, environmentState.widebandMaxBandwidthHz)
+        let clampedZoom = min(max(0, widebandViewport.maxZoom), max(0, zoom))
+        let maxBW = max(12_000, widebandViewport.maxBandwidthHz)
         let span = maxBW / Double(1 << clampedZoom)
-        let clampedCenter: Double
-        if environmentState.server?.platform == .spyServer {
-            clampedCenter = RadioFrequencyFormat.clamped(centerHz)
-        } else {
-            let half = span / 2.0
-            clampedCenter = min(max(half, centerHz), max(half, maxBW - half))
-        }
-        environmentState.widebandZoom = clampedZoom
-        environmentState.widebandCenterHz = clampedCenter
-        environmentState.widebandSpanHz = span
-        // Instantly shift/rescale existing wideband waterfall pixels on screen (0 ms lag).
-        widebandHistory.reproject(centerHz: clampedCenter, sampleRate: span)
-        let stream = lock.withLock { activeStream }
-        stream?.setWidebandView(centerHz: clampedCenter, zoom: clampedZoom, force: force)
+        setWidebandViewport(centerHz: centerHz, spanHz: span, force: force)
     }
 
     func retune(frequencyHz: Double) {

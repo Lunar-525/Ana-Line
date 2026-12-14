@@ -35,7 +35,7 @@ public struct RadioSceneTVChannelPreset: Identifiable, Equatable, Sendable {
 /// Dedicated wideband terrestrial analog television transmitter (PAL-D/K 8 MHz or NTSC-M 6 MHz)
 /// sharing the Radio Scene's 1.8–3000 MHz propagation field, antennas, weather, and waterfall.
 public struct RadioSceneTVTX: Identifiable, Codable, Equatable, Sendable {
-    public static let powerRange: ClosedRange<Float> = -60...12
+    public static let powerRangeDBm: ClosedRange<Float> = RadioRFCalibration.tvTXPowerRangeDBm
     public static let toneRange: ClosedRange<Double> = 100...5_000
 
     public var id: UUID
@@ -44,8 +44,16 @@ public struct RadioSceneTVTX: Identifiable, Codable, Equatable, Sendable {
     public var customName: String = ""
     /// Vision carrier frequency in Hz (1.8 MHz – 3000 MHz).
     public var carrierHz: Double = 495_250_000
-    /// Relative transmitter drive (-60...+12 dB before propagation).
-    public var powerDB: Float = 0
+    /// Physical transmitter ERP/output power in dBm (30...80 dBm = 1 W – 100 kW, default 60 dBm = 1 kW).
+    public var powerDBm: Float = RadioRFCalibration.defaultTVTXPowerDBm
+    /// Convenience view of `powerDBm` in Watts (clamped to 1 W – 100 kW).
+    public var powerWatts: Double {
+        get { RadioRFCalibration.dBmToWatts(Double(powerDBm)) }
+        set {
+            let dbm = Float(RadioRFCalibration.wattsToDBm(newValue))
+            powerDBm = min(Self.powerRangeDBm.upperBound, max(Self.powerRangeDBm.lowerBound, dbm))
+        }
+    }
     /// Horizontal X position in km (-10...10).
     public var positionKm: Double = 2.0
     /// Horizontal Y position in km (-10...10).
@@ -72,7 +80,13 @@ public struct RadioSceneTVTX: Identifiable, Codable, Equatable, Sendable {
         system = try c.decodeIfPresent(TerrestrialSystem.self, forKey: .system) ?? .palDK
         customName = try c.decodeIfPresent(String.self, forKey: .customName) ?? ""
         carrierHz = try c.decodeIfPresent(Double.self, forKey: .carrierHz) ?? 495_250_000
-        powerDB = try c.decodeIfPresent(Float.self, forKey: .powerDB) ?? 0
+        if let dbm = try c.decodeIfPresent(Float.self, forKey: .powerDBm) {
+            powerDBm = dbm
+        } else if let legacyDB = try c.decodeIfPresent(Float.self, forKey: .legacyPowerDB) {
+            powerDBm = min(Self.powerRangeDBm.upperBound, max(Self.powerRangeDBm.lowerBound, legacyDB + RadioRFCalibration.defaultTVTXPowerDBm))
+        } else {
+            powerDBm = RadioRFCalibration.defaultTVTXPowerDBm
+        }
         positionKm = try c.decodeIfPresent(Double.self, forKey: .positionKm) ?? 2.0
         positionYKm = try c.decodeIfPresent(Double.self, forKey: .positionYKm) ?? 0.0
         heightM = try c.decodeIfPresent(Double.self, forKey: .heightM) ?? 120.0
@@ -80,6 +94,23 @@ public struct RadioSceneTVTX: Identifiable, Codable, Equatable, Sendable {
         toneHz = try c.decodeIfPresent(Double.self, forKey: .toneHz) ?? 1_000.0
         transmitter = try c.decodeIfPresent(TVTransmitterSettings.self, forKey: .transmitter) ?? TVTransmitterSettings()
         antennaConfiguration = try c.decodeIfPresent(RadioAntennaSettings.self, forKey: .antennaConfiguration)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(system, forKey: .system)
+        try c.encode(customName, forKey: .customName)
+        try c.encode(carrierHz, forKey: .carrierHz)
+        try c.encode(powerDBm, forKey: .powerDBm)
+        try c.encode(positionKm, forKey: .positionKm)
+        try c.encode(positionYKm, forKey: .positionYKm)
+        try c.encode(heightM, forKey: .heightM)
+        try c.encode(sourceKind, forKey: .sourceKind)
+        try c.encode(toneHz, forKey: .toneHz)
+        try c.encode(transmitter, forKey: .transmitter)
+        try c.encodeIfPresent(antennaConfiguration, forKey: .antennaConfiguration)
     }
 
     public var soundCarrierHz: Double { carrierHz + system.soundCarrierHz }
@@ -93,7 +124,7 @@ public struct RadioSceneTVTX: Identifiable, Codable, Equatable, Sendable {
         try antennaConfiguration?.validate()
         guard carrierHz.isFinite,
               (RadioSceneSettings.minFrequencyHz...RadioSceneSettings.maxFrequencyHz).contains(carrierHz),
-              powerDB.isFinite, Self.powerRange.contains(powerDB),
+              powerDBm.isFinite, Self.powerRangeDBm.contains(powerDBm),
               positionKm.isFinite, (-10...10).contains(positionKm),
               positionYKm.isFinite, (-10...10).contains(positionYKm),
               heightM.isFinite, (2...300).contains(heightM),
@@ -104,9 +135,10 @@ public struct RadioSceneTVTX: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, enabled, system, customName, carrierHz, powerDB
+        case id, enabled, system, customName, carrierHz, powerDBm
         case positionKm, positionYKm, heightM, sourceKind, toneHz, transmitter
         case antennaConfiguration = "antenna"
+        case legacyPowerDB = "powerDB"
     }
 }
 
@@ -123,6 +155,8 @@ public struct RadioSceneTVRX: Identifiable, Codable, Equatable, Sendable {
     public var tuningHz: Double = 495_250_000
     /// Front-end preamplifier / attenuator gain (-24...+24 dB).
     public var gainDB: Float = 0
+    /// Tuner noise figure in dB (0...30 dB, default 6 dB).
+    public var noiseFigureDB: Float = RadioRFCalibration.defaultRXNoiseFigureDB
     /// Horizontal X position in km (-10...10).
     public var positionKm: Double = 0.0
     /// Horizontal Y position in km (-10...10).
@@ -152,6 +186,7 @@ public struct RadioSceneTVRX: Identifiable, Codable, Equatable, Sendable {
         system = try c.decodeIfPresent(TerrestrialSystem.self, forKey: .system) ?? .palDK
         tuningHz = try c.decodeIfPresent(Double.self, forKey: .tuningHz) ?? 495_250_000
         gainDB = try c.decodeIfPresent(Float.self, forKey: .gainDB) ?? 0
+        noiseFigureDB = try c.decodeIfPresent(Float.self, forKey: .noiseFigureDB) ?? RadioRFCalibration.defaultRXNoiseFigureDB
         positionKm = try c.decodeIfPresent(Double.self, forKey: .positionKm) ?? 0.0
         positionYKm = try c.decodeIfPresent(Double.self, forKey: .positionYKm) ?? 0.0
         heightM = try c.decodeIfPresent(Double.self, forKey: .heightM) ?? 15.0
@@ -179,6 +214,7 @@ public struct RadioSceneTVRX: Identifiable, Codable, Equatable, Sendable {
         guard tuningHz.isFinite,
               (RadioSceneSettings.minFrequencyHz...RadioSceneSettings.maxFrequencyHz).contains(tuningHz),
               gainDB.isFinite, Self.gainRange.contains(gainDB),
+              noiseFigureDB.isFinite, RadioRFCalibration.rxNoiseFigureRangeDB.contains(noiseFigureDB),
               positionKm.isFinite, (-10...10).contains(positionKm),
               positionYKm.isFinite, (-10...10).contains(positionYKm),
               heightM.isFinite, (2...150).contains(heightM),
@@ -189,7 +225,7 @@ public struct RadioSceneTVRX: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, enabled, system, tuningHz, gainDB, positionKm, positionYKm, heightM
+        case id, enabled, system, tuningHz, gainDB, noiseFigureDB, positionKm, positionYKm, heightM
         case automaticFineTuning, automaticGain, manualGainDB, rfBandwidthMHz
         case decoder, receiverDamage, frontEnd, performance
         case antennaConfiguration = "antenna"
@@ -263,22 +299,28 @@ public enum RadioTVLinkEvaluator {
                 rxAntenna: rx.antenna, rxHeightM: rx.heightM,
                 frequencyHz: tx.carrierHz, path: report
             )
-            // Broadcast TV receiver reference: 1 km LOS at 0 dB TX power gives ~0 dB nominal input.
-            let rxLevelDB = Double(tx.powerDB) + report.relativeGainDB + antGain + Double(rx.gainDB)
+            // True physical received power at RX antenna port in dBm (before tuner gain).
+            let rxLevelDB = Double(tx.powerDBm) + report.pathGainDB + antGain
             if bestMatch == nil || rxLevelDB > bestMatch!.rxLevelDB {
                 bestMatch = (idx, tx, rxLevelDB, report, antGain)
             }
         }
 
-        // 2. Accumulate external AWGN + in-channel interference from TX1–16, JAM1–8, and competing TV TXs.
-        let extNoiseFactor = RadioPropagationModel.externalNoiseFactor(frequencyHz: rx.tuningHz)
-        // TV channel bandwidth is ~8x wider than 768 kHz narrowband window (+9 dB thermal noise),
-        // referenced against the same scene AWGN floor.
-        let awgnDB = Double(scene.noiseDB) + 20.0 * log10(max(1e-3, Double(extNoiseFactor))) + 16.0
+        // 2. Accumulate physical external AWGN + thermal k*T*B*NF + in-channel interference
+        // from TX1–16, JAM1–8, and competing TV TXs, all referenced to the antenna port in dBm.
+        let channelBW = Double(rx.system.channelMHz) * 1_000_000.0
+        let tempC: Double? = scene.propagation.weather.enabled ? Double(scene.propagation.weather.temperatureC) : nil
+        let awgnDB = RadioRFCalibration.totalNoisePowerDBm(
+            ambientPSDDBmPerHz: Double(scene.ambientNoiseDBmPerHz),
+            frequencyHz: rx.tuningHz,
+            bandwidthHz: channelBW,
+            temperatureC: tempC,
+            noiseFigureDB: Double(rx.noiseFigureDB)
+        )
         var interferenceLin = pow(10.0, awgnDB / 10.0)
         var coChannelLin = 0.0
         let chLo = rx.tuningHz - 1_500_000.0
-        let chHi = rx.tuningHz + Double(rx.system.channelMHz) * 1_000_000.0
+        let chHi = rx.tuningHz + channelBW
 
         for tx in scene.transmitters {
             let onAir = soloedTX.isEmpty ? tx.enabled : soloedTX.contains(tx.id)
@@ -293,7 +335,7 @@ public enum RadioTVLinkEvaluator {
                 rxAntenna: rx.antenna, rxHeightM: rx.heightM,
                 frequencyHz: tx.carrierHz, path: r
             )
-            let pDB = Double(tx.powerDB) + r.relativeGainDB + ag + Double(rx.gainDB)
+            let pDB = Double(tx.powerDBm) + r.pathGainDB + ag
             let lin = pow(10.0, pDB / 10.0)
             interferenceLin += lin
             coChannelLin += lin
@@ -312,7 +354,7 @@ public enum RadioTVLinkEvaluator {
                 rxAntenna: rx.antenna, rxHeightM: rx.heightM,
                 frequencyHz: jam.carrierHz, path: r
             )
-            let pDB = Double(jam.powerDB) + r.relativeGainDB + ag + Double(rx.gainDB)
+            let pDB = Double(jam.powerDBm) + r.pathGainDB + ag
             let lin = pow(10.0, pDB / 10.0)
             interferenceLin += lin
             coChannelLin += lin
@@ -330,14 +372,14 @@ public enum RadioTVLinkEvaluator {
                 rxAntenna: rx.antenna, rxHeightM: rx.heightM,
                 frequencyHz: otherTV.carrierHz, path: r
             )
-            let pDB = Double(otherTV.powerDB) + r.relativeGainDB + ag + Double(rx.gainDB)
+            let pDB = Double(otherTV.powerDBm) + r.pathGainDB + ag
             let lin = pow(10.0, pDB / 10.0)
             interferenceLin += lin
             coChannelLin += lin
         }
 
-        let totalNoiseDB = 10.0 * log10(max(1e-12, includeCoChannelAsAWGN ? interferenceLin : pow(10.0, awgnDB / 10.0)))
-        let coChannelDB = coChannelLin > 0 ? 10.0 * log10(coChannelLin) : -120.0
+        let totalNoiseDB = 10.0 * log10(max(1e-24, includeCoChannelAsAWGN ? interferenceLin : pow(10.0, awgnDB / 10.0)))
+        let coChannelDB = coChannelLin > 0 ? 10.0 * log10(coChannelLin) : -140.0
 
         guard rx.enabled, let match = bestMatch else {
             // No matching TV broadcast on this frequency -> authentic analog snow & unlocked sync.
@@ -349,9 +391,9 @@ public enum RadioTVLinkEvaluator {
                 matchedTXIndex: nil,
                 systemMismatch: false,
                 distanceKm: 0,
-                pathGainDB: -120,
+                pathGainDB: -140,
                 antennaGainDB: 0,
-                receivedSignalDB: -120,
+                receivedSignalDB: -140,
                 interferenceDB: coChannelDB,
                 carrierToNoiseDB: 0,
                 tuningOffsetKHz: 0,
@@ -362,7 +404,8 @@ public enum RadioTVLinkEvaluator {
         let systemMismatch = match.tx.system != rx.system
         let tuningOffsetKHz = Float(min(2_000.0, max(-2_000.0, (rx.tuningHz - match.tx.carrierHz) / 1_000.0)))
         let cnDB = min(70.0, max(0.0, match.rxLevelDB - totalNoiseDB))
-        let clampedSigDB = Float(min(20.0, max(-80.0, match.rxLevelDB)))
+        // Broadcast TV tuner nominal 0 dB input reference = -50 dBm (~1 mVrms into 75 Ω).
+        let clampedSigDB = Float(min(20.0, max(-80.0, match.rxLevelDB + Double(rx.gainDB) + 50.0)))
 
         tvSettings.transmitter = match.tx.transmitter
         tvSettings.signalDB = clampedSigDB
@@ -386,7 +429,7 @@ public enum RadioTVLinkEvaluator {
             matchedTXIndex: match.index,
             systemMismatch: systemMismatch,
             distanceKm: match.report.distanceM / 1_000.0,
-            pathGainDB: match.report.relativeGainDB,
+            pathGainDB: match.report.pathGainDB,
             antennaGainDB: match.antGainDB,
             receivedSignalDB: match.rxLevelDB,
             interferenceDB: coChannelDB,
@@ -499,9 +542,9 @@ public final class RadioTVCoChannelInjector: @unchecked Sendable {
                 rxAntenna: rx.antenna, rxHeightM: rx.heightM,
                 frequencyHz: jam.carrierHz, path: report
             )
-            // SceneInterfererState already applies jam.powerDB; scale by path + antenna + RX gain
-            // referenced to TVChannelIQ's 0.7375 nominal vision carrier amplitude.
-            let pathScale = Float(0.7375 * pow(10.0, (report.relativeGainDB + antGain + Double(rx.gainDB)) / 20.0))
+            // SceneInterfererState already applies jam.powerDBm; scale by path + antenna + RX gain
+            // referenced to TVChannelIQ's 0.7375 nominal vision carrier amplitude (-50 dBm = 0 dB).
+            let pathScale = Float(0.7375 * pow(10.0, (report.pathGainDB + antGain + Double(rx.gainDB) + 50.0) / 20.0))
             guard pathScale.isFinite && pathScale > 1e-6 else { continue }
 
             var state = interfererStates[jam.id] ?? SceneInterfererState(
@@ -541,7 +584,7 @@ public final class RadioTVCoChannelInjector: @unchecked Sendable {
                 rxAntenna: rx.antenna, rxHeightM: rx.heightM,
                 frequencyHz: tx.carrierHz, path: report
             )
-            let rxLevelDB = Double(tx.powerDB) + report.relativeGainDB + antGain + Double(rx.gainDB)
+            let rxLevelDB = Double(tx.powerDBm) + report.pathGainDB + antGain + Double(rx.gainDB) + 50.0
             let ampScale = Float(0.7375 * pow(10.0, rxLevelDB / 20.0))
             guard ampScale.isFinite && ampScale > 1e-6 else { continue }
 
@@ -574,7 +617,7 @@ public final class RadioTVCoChannelInjector: @unchecked Sendable {
                 rxAntenna: rx.antenna, rxHeightM: rx.heightM,
                 frequencyHz: other.carrierHz, path: report
             )
-            let rxLevelDB = Double(other.powerDB) + report.relativeGainDB + antGain + Double(rx.gainDB)
+            let rxLevelDB = Double(other.powerDBm) + report.pathGainDB + antGain + Double(rx.gainDB) + 50.0
             let ampScale = Float(0.7375 * pow(10.0, rxLevelDB / 20.0))
             guard ampScale.isFinite && ampScale > 1e-6 else { continue }
 

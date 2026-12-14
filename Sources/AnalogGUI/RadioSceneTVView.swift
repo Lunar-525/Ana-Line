@@ -167,7 +167,7 @@ struct RadioSceneTVTXCard: View {
                 let hasVideoTimeline = tv.sourceKind == .video && preview.videoDuration > 0.05
                 let faderHeight: CGFloat = hasVideoTimeline ? 104 : 118
                 HStack(spacing: 4) {
-                    RadioMixerFader(value: $tv.powerDB, range: RadioSceneTVTX.powerRange, color: color, enabled: active)
+                    RadioMixerFader(value: $tv.powerDBm, range: RadioSceneTVTX.powerRangeDBm, defaultValue: RadioRFCalibration.defaultTVTXPowerDBm, color: color, enabled: active)
                         .frame(width: 36, height: faderHeight)
                     RadioTVTXSpectrumProfile(tv: tv, color: color, active: active)
                         .frame(maxWidth: .infinity).frame(height: faderHeight)
@@ -265,7 +265,7 @@ struct RadioSceneTVTXCard: View {
                             }
                             .frame(width: 148)
                         }
-                        TVRotaryParameter(name: "TX Power", value: $tv.powerDB, range: RadioSceneTVTX.powerRange, initial: 0, step: 0.5, unit: "dB", digits: 1)
+                        RadioPowerRotaryControl(name: "TX Power", powerDBm: $tv.powerDBm, range: RadioSceneTVTX.powerRangeDBm, initial: RadioRFCalibration.defaultTVTXPowerDBm)
                         RadioRotaryParameter(name: "Test Tone", value: $tv.toneHz, range: RadioSceneTVTX.toneRange, initial: 1000, step: 50, unit: "Hz", digits: 0)
                         VStack(alignment: .trailing, spacing: 4) {
                             Text(String(format: "FM %@", RadioFrequencyFormat.mhz(tv.soundCarrierHz, digits: 2)))
@@ -501,7 +501,8 @@ private struct RadioTVTXSpectrumProfile: View {
     var body: some View {
         Canvas { context, size in
             let w = max(1, size.width), h = max(1, size.height)
-            let level = CGFloat(min(1, max(0.12, Double(tv.powerDB + 60) / 72.0)))
+            let span = max(1.0, Double(RadioSceneTVTX.powerRangeDBm.upperBound - RadioSceneTVTX.powerRangeDBm.lowerBound))
+            let level = CGFloat(min(1, max(0.12, Double(tv.powerDBm - RadioSceneTVTX.powerRangeDBm.lowerBound) / span)))
             let peakX = w * level
             // Map channel -1.2 MHz (bottom) to +7.5 MHz (top)
             let loMHz = -1.2, hiMHz = Double(tv.system.channelMHz) + 0.5
@@ -764,7 +765,7 @@ struct RadioSceneTVRXCard: View {
 
                     Divider().opacity(0.18)
 
-                    telemetryRow("SIG", String(format: "%.1f dB", link?.receivedSignalDB ?? -120))
+                    telemetryRow("SIG", String(format: "%.1f dBm", link?.receivedSignalDB ?? -140))
                     telemetryRow("C/N", String(format: "%.1f dB", link?.carrierToNoiseDB ?? 0))
                     telemetryRow("Δf", String(format: "%+.0f kHz", link?.tuningOffsetKHz ?? 0))
                     telemetryRow("AGC", String(format: "%.1f dB", rec?.agcDB ?? 0))
@@ -859,6 +860,7 @@ struct RadioSceneTVRXCard: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     TVRotaryParameter(name: "RF Gain", value: $rx.gainDB, range: RadioSceneTVRX.gainRange, initial: 0, step: 0.5, unit: "dB", digits: 1)
+                    TVRotaryParameter(name: "Noise Fig", value: $rx.noiseFigureDB, range: RadioRFCalibration.rxNoiseFigureRangeDB, initial: RadioRFCalibration.defaultRXNoiseFigureDB, step: 0.5, unit: "dB", digits: 1)
                     TVRotaryParameter(name: "IF BW", value: $rx.rfBandwidthMHz, range: RadioSceneTVRX.rfBandwidthRange, initial: rx.system.channelMHz, step: 0.25, unit: "MHz", digits: 2)
                     TVRotaryParameter(name: "Manual AGC", value: $rx.manualGainDB, range: -20...80, initial: 0, step: 1, unit: "dB", digits: 0, active: !rx.automaticGain)
                     VStack(alignment: .leading, spacing: 4) {

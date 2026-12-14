@@ -156,13 +156,23 @@ public struct RadioStationParameters: Codable, Equatable, Sendable {
 }
 
 public struct RadioSceneTX: Identifiable, Codable, Equatable, Sendable {
+    public static let powerRangeDBm: ClosedRange<Float> = RadioRFCalibration.txPowerRangeDBm
+
     public var id: UUID
     public var enabled = true
     public var mode: RadioSceneMode = .am
     /// Absolute carrier frequency in Hz (1.8 MHz – 3000 MHz).
     public var carrierHz = RadioSceneSettings.defaultFrequencyHz
-    /// Relative carrier drive; 0 dB is unit amplitude before propagation.
-    public var powerDB: Float = 0
+    /// Physical transmitter output power in dBm (0...70 dBm = 1 mW – 10 kW, default 40 dBm = 10 W).
+    public var powerDBm: Float = RadioRFCalibration.defaultTXPowerDBm
+    /// Convenience view of `powerDBm` in Watts (clamped to 1 mW – 10 kW).
+    public var powerWatts: Double {
+        get { RadioRFCalibration.dBmToWatts(Double(powerDBm)) }
+        set {
+            let dbm = Float(RadioRFCalibration.wattsToDBm(newValue))
+            powerDBm = min(Self.powerRangeDBm.upperBound, max(Self.powerRangeDBm.lowerBound, dbm))
+        }
+    }
     /// Horizontal X position in km (-10...10). Used in both 1D and 2D modes.
     public var positionKm = 1.0
     /// Horizontal Y position in km (-10...10). Used in 2D mode.
@@ -181,10 +191,54 @@ public struct RadioSceneTX: Identifiable, Codable, Equatable, Sendable {
     }
     public init(id: UUID = UUID()) { self.id = id }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        mode = try c.decodeIfPresent(RadioSceneMode.self, forKey: .mode) ?? .am
+        carrierHz = try c.decodeIfPresent(Double.self, forKey: .carrierHz) ?? RadioSceneSettings.defaultFrequencyHz
+        if let dbm = try c.decodeIfPresent(Float.self, forKey: .powerDBm) {
+            powerDBm = dbm
+        } else if let legacyDB = try c.decodeIfPresent(Float.self, forKey: .legacyPowerDB) {
+            // Migrate v1 relative powerDB (-60...+12 dB, 0 dB nominal) -> 10 W (+40 dBm) reference.
+            powerDBm = min(Self.powerRangeDBm.upperBound, max(Self.powerRangeDBm.lowerBound, legacyDB + RadioRFCalibration.defaultTXPowerDBm))
+        } else {
+            powerDBm = RadioRFCalibration.defaultTXPowerDBm
+        }
+        positionKm = try c.decodeIfPresent(Double.self, forKey: .positionKm) ?? 1.0
+        positionYKm = try c.decodeIfPresent(Double.self, forKey: .positionYKm) ?? 0.0
+        heightM = try c.decodeIfPresent(Double.self, forKey: .heightM) ?? 40.0
+        toneHz = try c.decodeIfPresent(Double.self, forKey: .toneHz) ?? 440.0
+        morseText = try c.decodeIfPresent(String.self, forKey: .morseText) ?? "CQ DE ANA LINE"
+        wordsPerMinute = try c.decodeIfPresent(Double.self, forKey: .wordsPerMinute) ?? 20.0
+        rttyText = try c.decodeIfPresent(String.self, forKey: .rttyText) ?? "RYRYRY CQ DE ANA LINE 73"
+        parameters = try c.decodeIfPresent(RadioStationParameters.self, forKey: .parameters) ?? RadioStationParameters()
+        antennaConfiguration = try c.decodeIfPresent(RadioAntennaSettings.self, forKey: .antennaConfiguration)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(mode, forKey: .mode)
+        try c.encode(carrierHz, forKey: .carrierHz)
+        try c.encode(powerDBm, forKey: .powerDBm)
+        try c.encode(positionKm, forKey: .positionKm)
+        try c.encode(positionYKm, forKey: .positionYKm)
+        try c.encode(heightM, forKey: .heightM)
+        try c.encode(toneHz, forKey: .toneHz)
+        try c.encode(morseText, forKey: .morseText)
+        try c.encode(wordsPerMinute, forKey: .wordsPerMinute)
+        try c.encode(rttyText, forKey: .rttyText)
+        try c.encode(parameters, forKey: .parameters)
+        try c.encodeIfPresent(antennaConfiguration, forKey: .antennaConfiguration)
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, enabled, mode, carrierHz, powerDB, positionKm, positionYKm, heightM
+        case id, enabled, mode, carrierHz, powerDBm, positionKm, positionYKm, heightM
         case toneHz, morseText, wordsPerMinute, rttyText, parameters
         case antennaConfiguration = "antenna"
+        case legacyPowerDB = "powerDB"
     }
 }
 
@@ -194,7 +248,10 @@ public struct RadioSceneRX: Identifiable, Codable, Equatable, Sendable {
     public var mode: RadioSceneMode = .am
     /// Absolute tuning frequency in Hz (1.8 MHz – 3000 MHz).
     public var tuningHz = RadioSceneSettings.defaultFrequencyHz
-    public var gainDB: Float = 0
+    /// Receiver RF/IF front-end gain in dB (-20...+80 dB, default +30 dB).
+    public var gainDB: Float = RadioRFCalibration.defaultRXGainDB
+    /// Receiver noise figure in dB (0...30 dB, default 6 dB).
+    public var noiseFigureDB: Float = RadioRFCalibration.defaultRXNoiseFigureDB
     /// Horizontal X position in km (-10...10). Used in both 1D and 2D modes.
     public var positionKm = 0.0
     /// Horizontal Y position in km (-10...10). Used in 2D mode.
@@ -210,8 +267,32 @@ public struct RadioSceneRX: Identifiable, Codable, Equatable, Sendable {
     }
     public init(id: UUID = UUID()) { self.id = id }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        mode = try c.decodeIfPresent(RadioSceneMode.self, forKey: .mode) ?? .am
+        tuningHz = try c.decodeIfPresent(Double.self, forKey: .tuningHz) ?? RadioSceneSettings.defaultFrequencyHz
+        if let nf = try c.decodeIfPresent(Float.self, forKey: .noiseFigureDB) {
+            noiseFigureDB = nf
+            gainDB = try c.decodeIfPresent(Float.self, forKey: .gainDB) ?? RadioRFCalibration.defaultRXGainDB
+        } else {
+            // Migrate v1 RX (uncalibrated gainDB centered at 0 dB) -> +30 dB default LNA gain.
+            noiseFigureDB = RadioRFCalibration.defaultRXNoiseFigureDB
+            let legacyGain = try c.decodeIfPresent(Float.self, forKey: .gainDB) ?? 0
+            gainDB = min(RadioRFCalibration.rxGainRangeDB.upperBound,
+                         max(RadioRFCalibration.rxGainRangeDB.lowerBound, legacyGain + RadioRFCalibration.defaultRXGainDB))
+        }
+        positionKm = try c.decodeIfPresent(Double.self, forKey: .positionKm) ?? 0.0
+        positionYKm = try c.decodeIfPresent(Double.self, forKey: .positionYKm) ?? 0.0
+        heightM = try c.decodeIfPresent(Double.self, forKey: .heightM) ?? 15.0
+        overloadEnabled = try c.decodeIfPresent(Bool.self, forKey: .overloadEnabled) ?? false
+        parameters = try c.decodeIfPresent(RadioStationParameters.self, forKey: .parameters) ?? RadioStationParameters()
+        antennaConfiguration = try c.decodeIfPresent(RadioAntennaSettings.self, forKey: .antennaConfiguration)
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case id, enabled, mode, tuningHz, gainDB, positionKm, positionYKm, heightM
+        case id, enabled, mode, tuningHz, gainDB, noiseFigureDB, positionKm, positionYKm, heightM
         case overloadEnabled, parameters
         case antennaConfiguration = "antenna"
     }
@@ -325,7 +406,8 @@ public struct RadioInterfererPreset: Identifiable, Equatable, Sendable {
     public let category: RadioInterfererCategory
     public let kind: RadioInterfererKind
     public let suggestedFrequencyHz: Double?
-    public let powerDB: Float
+    /// Physical transmitter/emitter power in dBm (0...70 dBm = 1 mW – 10 kW).
+    public let powerDBm: Float
     public let bandwidthHz: Double
     public let rateHz: Double
     public let dutyCycle: Double
@@ -340,66 +422,66 @@ public struct RadioInterfererPreset: Identifiable, Equatable, Sendable {
 
     public static let catalog: [RadioInterfererPreset] = [
         .init(id: "smps-charger", title: "Cheap SMPS Wall Charger", category: .emcAndHousehold,
-              kind: .smpsHum, suggestedFrequencyHz: 7_100_000, powerDB: -4,
+              kind: .smpsHum, suggestedFrequencyHz: 7_100_000, powerDBm: 10, // 10 mW
               bandwidthHz: 200_000, rateHz: 2.0, dutyCycle: 1.0, lineCount: 9,
               sweepMode: .up, driftHz: 3_200, fmDeviationHz: 450, amDepth: 0.70, modRateHz: 100, jitter: 0.18, spectralTiltDB: -4),
         .init(id: "plarc-50hz", title: "HV Powerline Corona (50 Hz)", category: .emcAndHousehold,
-              kind: .powerLineArc, suggestedFrequencyHz: 14_150_000, powerDB: 0,
+              kind: .powerLineArc, suggestedFrequencyHz: 14_150_000, powerDBm: 30, // 1 W
               bandwidthHz: 420_000, rateHz: 50.0, dutyCycle: 0.30, lineCount: 7,
               sweepMode: .random, driftHz: 0, fmDeviationHz: 0, amDepth: 0.85, modRateHz: 50, jitter: 0.45, spectralTiltDB: -3),
         .init(id: "plarc-60hz", title: "HV Powerline Corona (60 Hz)", category: .emcAndHousehold,
-              kind: .powerLineArc, suggestedFrequencyHz: 14_150_000, powerDB: 0,
+              kind: .powerLineArc, suggestedFrequencyHz: 14_150_000, powerDBm: 30, // 1 W
               bandwidthHz: 420_000, rateHz: 60.0, dutyCycle: 0.30, lineCount: 7,
               sweepMode: .random, driftHz: 0, fmDeviationHz: 0, amDepth: 0.85, modRateHz: 60, jitter: 0.45, spectralTiltDB: -3),
         .init(id: "plc-homeplug", title: "HomePlug AV Powerline (PLC)", category: .emcAndHousehold,
-              kind: .plcBroadband, suggestedFrequencyHz: 7_050_000, powerDB: -6,
+              kind: .plcBroadband, suggestedFrequencyHz: 7_050_000, powerDBm: 17, // 50 mW
               bandwidthHz: 460_000, rateHz: 16.0, dutyCycle: 0.88, lineCount: 9,
               sweepMode: .up, driftHz: 0, fmDeviationHz: 0, amDepth: 0.12, modRateHz: 50, jitter: 0.15, spectralTiltDB: -4),
         .init(id: "microwave-245", title: "2.45 GHz Microwave Oven", category: .emcAndHousehold,
-              kind: .microwaveOven, suggestedFrequencyHz: 2_450_000_000, powerDB: 4,
+              kind: .microwaveOven, suggestedFrequencyHz: 2_450_000_000, powerDBm: 20, // 100 mW leakage
               bandwidthHz: 340_000, rateHz: 50.0, dutyCycle: 0.46, lineCount: 7,
               sweepMode: .triangle, driftHz: 18_000, fmDeviationHz: 22_000, amDepth: 0.90, modRateHz: 50, jitter: 0.25, spectralTiltDB: 0),
         .init(id: "ignition-4cyl", title: "4-Cyl Engine Ignition Spark", category: .emcAndHousehold,
-              kind: .ignitionSpark, suggestedFrequencyHz: 50_100_000, powerDB: 2,
+              kind: .ignitionSpark, suggestedFrequencyHz: 50_100_000, powerDBm: 23, // 200 mW
               bandwidthHz: 380_000, rateHz: 42.0, dutyCycle: 0.14, lineCount: 7,
               sweepMode: .up, driftHz: 12_000, fmDeviationHz: 0, amDepth: 0.10, modRateHz: 0.8, jitter: 0.22, spectralTiltDB: -5),
         .init(id: "othr-29b6", title: "29B6 / Woodpecker OTHR", category: .radarAndUtility,
-              kind: .othrWoodpecker, suggestedFrequencyHz: 14_200_000, powerDB: 2,
+              kind: .othrWoodpecker, suggestedFrequencyHz: 14_200_000, powerDBm: 70, // 10 kW
               bandwidthHz: 48_000, rateHz: 40.0, dutyCycle: 0.36, lineCount: 7,
               sweepMode: .up, driftHz: 0, fmDeviationHz: 8_000, amDepth: 0.20, modRateHz: 1.2, jitter: 0.06, spectralTiltDB: 0),
         .init(id: "ionosonde-hf", title: "HF Chirp Ionosonde", category: .radarAndUtility,
-              kind: .ionosonde, suggestedFrequencyHz: 10_000_000, powerDB: 0,
+              kind: .ionosonde, suggestedFrequencyHz: 10_000_000, powerDBm: 60, // 1 kW
               bandwidthHz: 280_000, rateHz: 0.45, dutyCycle: 0.78, lineCount: 7,
               sweepMode: .up, driftHz: 0, fmDeviationHz: 1_500, amDepth: 0.0, modRateHz: 50, jitter: 0.02, spectralTiltDB: 0),
         .init(id: "chirp-radar", title: "Rotating Chirp Surveillance Radar", category: .radarAndUtility,
-              kind: .pulseRadar, suggestedFrequencyHz: 1_280_000_000, powerDB: 3,
+              kind: .pulseRadar, suggestedFrequencyHz: 1_280_000_000, powerDBm: 67, // 5 kW
               bandwidthHz: 120_000, rateHz: 18.0, dutyCycle: 0.12, lineCount: 7,
               sweepMode: .up, driftHz: 0, fmDeviationHz: 42_000, amDepth: 0.85, modRateHz: 0.6, jitter: 0.08, spectralTiltDB: 0),
         .init(id: "bubble-sw", title: "Shortwave Bubble Jammer", category: .ewJamming,
-              kind: .bubbleJammer, suggestedFrequencyHz: 9_600_000, powerDB: 0,
+              kind: .bubbleJammer, suggestedFrequencyHz: 9_600_000, powerDBm: 50, // 100 W
               bandwidthHz: 14_000, rateHz: 14.0, dutyCycle: 0.72, lineCount: 7,
               sweepMode: .random, driftHz: 800, fmDeviationHz: 2_400, amDepth: 0.25, modRateHz: 7.0, jitter: 0.55, spectralTiltDB: 0),
         .init(id: "multitone-jam", title: "Broadcast Multi-Tone Jammer", category: .ewJamming,
-              kind: .multiToneJam, suggestedFrequencyHz: 11_750_000, powerDB: -2,
+              kind: .multiToneJam, suggestedFrequencyHz: 11_750_000, powerDBm: 47, // 50 W
               bandwidthHz: 18_000, rateHz: 2.6, dutyCycle: 1.0, lineCount: 10,
               sweepMode: .random, driftHz: 300, fmDeviationHz: 650, amDepth: 0.30, modRateHz: 5.5, jitter: 0.30, spectralTiltDB: 0),
         .init(id: "fhss-jam", title: "FHSS Tactical Hopping Jammer", category: .ewJamming,
-              kind: .freqHopper, suggestedFrequencyHz: 145_500_000, powerDB: 0,
+              kind: .freqHopper, suggestedFrequencyHz: 145_500_000, powerDBm: 43, // 20 W
               bandwidthHz: 180_000, rateHz: 22.0, dutyCycle: 0.85, lineCount: 16,
               sweepMode: .random, driftHz: 0, fmDeviationHz: 4_000, amDepth: 0.0, modRateHz: 50, jitter: 0.18, spectralTiltDB: 0),
         .init(id: "comb-noise", title: "Multi-Channel Comb Noise", category: .ewJamming,
-              kind: .combNoise, suggestedFrequencyHz: 433_920_000, powerDB: -3,
+              kind: .combNoise, suggestedFrequencyHz: 433_920_000, powerDBm: 37, // 5 W
               bandwidthHz: 240_000, rateHz: 2.0, dutyCycle: 1.0, lineCount: 8,
               sweepMode: .up, driftHz: 0, fmDeviationHz: 0, amDepth: 0.15, modRateHz: 4.0, jitter: 0.10, spectralTiltDB: 0),
         .init(id: "siren-spot", title: "FM Siren Spot Jammer", category: .ewJamming,
-              kind: .cwTone, suggestedFrequencyHz: 145_000_000, powerDB: 0,
+              kind: .cwTone, suggestedFrequencyHz: 145_000_000, powerDBm: 40, // 10 W
               bandwidthHz: 12_000, rateHz: 3.5, dutyCycle: 1.0, lineCount: 7,
               sweepMode: .triangle, driftHz: 0, fmDeviationHz: 6_500, amDepth: 0.40, modRateHz: 3.5, jitter: 0.05, spectralTiltDB: 0)
     ]
 }
 
 public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
-    public static let powerRange: ClosedRange<Float> = -60...24
+    public static let powerRangeDBm: ClosedRange<Float> = RadioRFCalibration.interfererPowerRangeDBm
     public static let bandwidthRange: ClosedRange<Double> = 200...768_000
     public static let rateRange: ClosedRange<Double> = 0.05...250.0
     public static let dutyCycleRange: ClosedRange<Double> = 0.02...1.0
@@ -418,8 +500,16 @@ public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
     public var customName: String = ""
     /// Absolute center frequency in Hz (1.8 MHz – 3000 MHz).
     public var carrierHz = RadioSceneSettings.defaultFrequencyHz
-    /// Relative interference drive (-60...+24 dB before propagation).
-    public var powerDB: Float = -6
+    /// Physical interference output power in dBm (0...70 dBm = 1 mW – 10 kW, default 30 dBm = 1 W).
+    public var powerDBm: Float = RadioRFCalibration.defaultInterfererPowerDBm
+    /// Convenience view of `powerDBm` in Watts (clamped to 1 mW – 10 kW).
+    public var powerWatts: Double {
+        get { RadioRFCalibration.dBmToWatts(Double(powerDBm)) }
+        set {
+            let dbm = Float(RadioRFCalibration.wattsToDBm(newValue))
+            powerDBm = min(Self.powerRangeDBm.upperBound, max(Self.powerRangeDBm.lowerBound, dbm))
+        }
+    }
     /// Occupied / swept bandwidth in Hz (200 Hz – 768 kHz).
     public var bandwidthHz: Double = 30_000
     /// Sweep / pulse / hop / spark repetition rate in Hz (0.05 – 250 Hz).
@@ -463,7 +553,13 @@ public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
         kind = try c.decodeIfPresent(RadioInterfererKind.self, forKey: .kind) ?? .bandNoise
         customName = try c.decodeIfPresent(String.self, forKey: .customName) ?? ""
         carrierHz = try c.decodeIfPresent(Double.self, forKey: .carrierHz) ?? RadioSceneSettings.defaultFrequencyHz
-        powerDB = try c.decodeIfPresent(Float.self, forKey: .powerDB) ?? -6
+        if let dbm = try c.decodeIfPresent(Float.self, forKey: .powerDBm) {
+            powerDBm = dbm
+        } else if let legacyDB = try c.decodeIfPresent(Float.self, forKey: .legacyPowerDB) {
+            powerDBm = min(Self.powerRangeDBm.upperBound, max(Self.powerRangeDBm.lowerBound, legacyDB + 36.0))
+        } else {
+            powerDBm = RadioRFCalibration.defaultInterfererPowerDBm
+        }
         bandwidthHz = try c.decodeIfPresent(Double.self, forKey: .bandwidthHz) ?? 30_000
         rateHz = try c.decodeIfPresent(Double.self, forKey: .rateHz) ?? 2.5
         dutyCycle = try c.decodeIfPresent(Double.self, forKey: .dutyCycle) ?? 0.25
@@ -481,75 +577,100 @@ public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
         antennaConfiguration = try c.decodeIfPresent(RadioAntennaSettings.self, forKey: .antennaConfiguration)
     }
 
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(enabled, forKey: .enabled)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(customName, forKey: .customName)
+        try c.encode(carrierHz, forKey: .carrierHz)
+        try c.encode(powerDBm, forKey: .powerDBm)
+        try c.encode(bandwidthHz, forKey: .bandwidthHz)
+        try c.encode(rateHz, forKey: .rateHz)
+        try c.encode(dutyCycle, forKey: .dutyCycle)
+        try c.encode(lineCount, forKey: .lineCount)
+        try c.encode(sweepMode, forKey: .sweepMode)
+        try c.encode(driftHz, forKey: .driftHz)
+        try c.encode(fmDeviationHz, forKey: .fmDeviationHz)
+        try c.encode(amDepth, forKey: .amDepth)
+        try c.encode(modRateHz, forKey: .modRateHz)
+        try c.encode(jitter, forKey: .jitter)
+        try c.encode(spectralTiltDB, forKey: .spectralTiltDB)
+        try c.encode(positionKm, forKey: .positionKm)
+        try c.encode(positionYKm, forKey: .positionYKm)
+        try c.encode(heightM, forKey: .heightM)
+        try c.encodeIfPresent(antennaConfiguration, forKey: .antennaConfiguration)
+    }
+
     public mutating func applyKindDefaults(_ newKind: RadioInterfererKind, preservePower: Bool = true) {
         kind = newKind
         switch newKind {
         case .cwTone:
-            if !preservePower { powerDB = -3 }
+            if !preservePower { powerDBm = 37 } // 5 W
             bandwidthHz = 2_000; rateHz = 2.0; dutyCycle = 1.0; lineCount = 7; sweepMode = .up
             driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.0; spectralTiltDB = 0
         case .bandNoise:
-            if !preservePower { powerDB = -6 }
+            if !preservePower { powerDBm = 30 } // 1 W
             bandwidthHz = 36_000; rateHz = 2.5; dutyCycle = 1.0; lineCount = 7; sweepMode = .up
             driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.1; spectralTiltDB = 0
         case .sweepChirp:
-            if !preservePower { powerDB = -3 }
+            if !preservePower { powerDBm = 40 } // 10 W
             bandwidthHz = 120_000; rateHz = 1.5; dutyCycle = 1.0; lineCount = 7; sweepMode = .up
             driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.05; spectralTiltDB = 0
         case .freqHopper:
-            if !preservePower { powerDB = -2 }
+            if !preservePower { powerDBm = 43 } // 20 W
             bandwidthHz = 160_000; rateHz = 18.0; dutyCycle = 0.85; lineCount = 12; sweepMode = .random
             driftHz = 0; fmDeviationHz = 3_000; amDepth = 0; modRateHz = 50; jitter = 0.15; spectralTiltDB = 0
         case .multiToneJam:
-            if !preservePower { powerDB = -4 }
+            if !preservePower { powerDBm = 47 } // 50 W
             bandwidthHz = 20_000; rateHz = 2.5; dutyCycle = 1.0; lineCount = 9; sweepMode = .random
             driftHz = 200; fmDeviationHz = 500; amDepth = 0.25; modRateHz = 5.0; jitter = 0.25; spectralTiltDB = 0
         case .bubbleJammer:
-            if !preservePower { powerDB = -2 }
+            if !preservePower { powerDBm = 50 } // 100 W
             bandwidthHz = 14_000; rateHz = 14.0; dutyCycle = 0.72; lineCount = 7; sweepMode = .random
             driftHz = 600; fmDeviationHz = 2_200; amDepth = 0.20; modRateHz = 7.0; jitter = 0.55; spectralTiltDB = 0
         case .combNoise:
-            if !preservePower { powerDB = -5 }
+            if !preservePower { powerDBm = 37 } // 5 W
             bandwidthHz = 200_000; rateHz = 2.0; dutyCycle = 1.0; lineCount = 8; sweepMode = .up
             driftHz = 0; fmDeviationHz = 0; amDepth = 0.10; modRateHz = 4.0; jitter = 0.10; spectralTiltDB = 0
         case .pulseRadar:
-            if !preservePower { powerDB = 0 }
+            if !preservePower { powerDBm = 67 } // 5 kW
             bandwidthHz = 80_000; rateHz = 12.0; dutyCycle = 0.14; lineCount = 7; sweepMode = .up
             driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 0.8; jitter = 0.05; spectralTiltDB = 0
         case .othrWoodpecker:
-            if !preservePower { powerDB = 1 }
+            if !preservePower { powerDBm = 70 } // 10 kW
             bandwidthHz = 48_000; rateHz = 40.0; dutyCycle = 0.36; lineCount = 7; sweepMode = .up
             driftHz = 0; fmDeviationHz = 8_000; amDepth = 0.18; modRateHz = 1.2; jitter = 0.06; spectralTiltDB = 0
         case .ionosonde:
-            if !preservePower { powerDB = 0 }
+            if !preservePower { powerDBm = 60 } // 1 kW
             bandwidthHz = 260_000; rateHz = 0.5; dutyCycle = 0.78; lineCount = 7; sweepMode = .up
             driftHz = 0; fmDeviationHz = 1_200; amDepth = 0; modRateHz = 50; jitter = 0.02; spectralTiltDB = 0
         case .combSpurs:
-            if !preservePower { powerDB = -6 }
+            if !preservePower { powerDBm = 13 } // 20 mW
             bandwidthHz = 150_000; rateHz = 2.0; dutyCycle = 1.0; lineCount = 9; sweepMode = .up
             driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.0; spectralTiltDB = 0
         case .smpsHum:
-            if !preservePower { powerDB = -4 }
+            if !preservePower { powerDBm = 10 } // 10 mW
             bandwidthHz = 180_000; rateHz = 2.0; dutyCycle = 1.0; lineCount = 9; sweepMode = .up
             driftHz = 3_000; fmDeviationHz = 400; amDepth = 0.68; modRateHz = 100; jitter = 0.18; spectralTiltDB = -4
         case .powerLineArc:
-            if !preservePower { powerDB = 0 }
+            if !preservePower { powerDBm = 30 } // 1 W
             bandwidthHz = 400_000; rateHz = 50.0; dutyCycle = 0.28; lineCount = 7; sweepMode = .random
             driftHz = 0; fmDeviationHz = 0; amDepth = 0.82; modRateHz = 50; jitter = 0.45; spectralTiltDB = -3
         case .plcBroadband:
-            if !preservePower { powerDB = -6 }
+            if !preservePower { powerDBm = 17 } // 50 mW
             bandwidthHz = 440_000; rateHz = 16.0; dutyCycle = 0.88; lineCount = 9; sweepMode = .up
             driftHz = 0; fmDeviationHz = 0; amDepth = 0.10; modRateHz = 50; jitter = 0.15; spectralTiltDB = -4
         case .ignitionSpark:
-            if !preservePower { powerDB = 2 }
+            if !preservePower { powerDBm = 23 } // 200 mW
             bandwidthHz = 360_000; rateHz = 38.0; dutyCycle = 0.14; lineCount = 7; sweepMode = .up
             driftHz = 10_000; fmDeviationHz = 0; amDepth = 0.08; modRateHz = 0.8; jitter = 0.22; spectralTiltDB = -5
         case .microwaveOven:
-            if !preservePower { powerDB = 3 }
+            if !preservePower { powerDBm = 20 } // 100 mW
             bandwidthHz = 320_000; rateHz = 50.0; dutyCycle = 0.46; lineCount = 7; sweepMode = .triangle
             driftHz = 16_000; fmDeviationHz = 20_000; amDepth = 0.88; modRateHz = 50; jitter = 0.25; spectralTiltDB = 0
         case .broadbandImpulse:
-            if !preservePower { powerDB = 3 }
+            if !preservePower { powerDBm = 30 } // 1 W
             bandwidthHz = 768_000; rateHz = 18.0; dutyCycle = 0.18; lineCount = 7; sweepMode = .random
             driftHz = 0; fmDeviationHz = 0; amDepth = 0; modRateHz = 50; jitter = 0.65; spectralTiltDB = 0
         }
@@ -557,7 +678,7 @@ public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
 
     public mutating func applyPreset(_ preset: RadioInterfererPreset, applySuggestedFrequency: Bool = false) {
         kind = preset.kind
-        powerDB = preset.powerDB
+        powerDBm = preset.powerDBm
         bandwidthHz = preset.bandwidthHz
         rateHz = preset.rateHz
         dutyCycle = preset.dutyCycle
@@ -588,10 +709,11 @@ public struct RadioSceneInterferer: Identifiable, Codable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, enabled, kind, customName, carrierHz, powerDB, bandwidthHz, rateHz
+        case id, enabled, kind, customName, carrierHz, powerDBm, bandwidthHz, rateHz
         case dutyCycle, lineCount, sweepMode, driftHz, fmDeviationHz, amDepth, modRateHz, jitter, spectralTiltDB
         case positionKm, positionYKm, heightM
         case antennaConfiguration = "antenna"
+        case legacyPowerDB = "powerDB"
     }
 }
 
@@ -606,10 +728,30 @@ public struct RadioScenePanoramaProbe: Codable, Equatable, Sendable {
     public var positionYKm = 0.0
     /// Probe antenna height above ground in meters (2...300).
     public var heightM = 20.0
-    /// Probe front-end gain (-24...+24 dB).
-    public var gainDB: Float = 0
+    /// Probe front-end gain (-20...+80 dB, default +30 dB).
+    public var gainDB: Float = RadioRFCalibration.defaultRXGainDB
+    /// Probe front-end noise figure (0...30 dB, default 6 dB).
+    public var noiseFigureDB: Float = RadioRFCalibration.defaultRXNoiseFigureDB
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        centerHz = try c.decodeIfPresent(Double.self, forKey: .centerHz) ?? RadioSceneSettings.defaultFrequencyHz
+        positionKm = try c.decodeIfPresent(Double.self, forKey: .positionKm) ?? 0.0
+        positionYKm = try c.decodeIfPresent(Double.self, forKey: .positionYKm) ?? 0.0
+        heightM = try c.decodeIfPresent(Double.self, forKey: .heightM) ?? 20.0
+        if let nf = try c.decodeIfPresent(Float.self, forKey: .noiseFigureDB) {
+            noiseFigureDB = nf
+            gainDB = try c.decodeIfPresent(Float.self, forKey: .gainDB) ?? RadioRFCalibration.defaultRXGainDB
+        } else {
+            noiseFigureDB = RadioRFCalibration.defaultRXNoiseFigureDB
+            let legacyGain = try c.decodeIfPresent(Float.self, forKey: .gainDB) ?? 0
+            gainDB = min(RadioRFCalibration.rxGainRangeDB.upperBound,
+                         max(RadioRFCalibration.rxGainRangeDB.lowerBound, legacyGain + RadioRFCalibration.defaultRXGainDB))
+        }
+    }
 }
 
 public struct RadioSceneSettings: Codable, Equatable, Sendable {
@@ -634,8 +776,9 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
     public var tvTransmitters: [RadioSceneTVTX] = []
     public var tvReceivers: [RadioSceneTVRX] = []
     public var panoramaProbe = RadioScenePanoramaProbe()
-    /// External AWGN floor in dB (relative to unit carrier at 100 MHz reference).
-    public var noiseDB: Float = -80
+    /// External ambient noise power spectral density at 100 MHz reference (-200...-90 dBm/Hz).
+    /// Default -164 dBm/Hz (~10 dB above kT₀, quiet rural VHF per ITU-R P.372).
+    public var ambientNoiseDBmPerHz: Float = RadioRFCalibration.defaultAmbientNoiseDBmPerHz
     /// Extra global multipath reflection gain (0...0.8) and delay (µs).
     public var echoGain: Float = 0
     public var echoDelayMicroseconds = 30.0
@@ -654,11 +797,40 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
         tvTransmitters = try c.decodeIfPresent([RadioSceneTVTX].self, forKey: .tvTransmitters) ?? []
         tvReceivers = try c.decodeIfPresent([RadioSceneTVRX].self, forKey: .tvReceivers) ?? []
         panoramaProbe = try c.decodeIfPresent(RadioScenePanoramaProbe.self, forKey: .panoramaProbe) ?? .init()
-        noiseDB = try c.decodeIfPresent(Float.self, forKey: .noiseDB) ?? -80
+        if let psd = try c.decodeIfPresent(Float.self, forKey: .ambientNoiseDBmPerHz) {
+            ambientNoiseDBmPerHz = psd
+        } else if let legacyNoiseDB = try c.decodeIfPresent(Float.self, forKey: .legacyNoiseDB) {
+            // Migrate v1 relative noiseDB (-120...-20 dB, default -80) -> -164 dBm/Hz reference.
+            ambientNoiseDBmPerHz = min(RadioRFCalibration.ambientNoiseRangeDBmPerHz.upperBound,
+                                       max(RadioRFCalibration.ambientNoiseRangeDBmPerHz.lowerBound, legacyNoiseDB - 84.0))
+        } else {
+            ambientNoiseDBmPerHz = RadioRFCalibration.defaultAmbientNoiseDBmPerHz
+        }
         echoGain = try c.decodeIfPresent(Float.self, forKey: .echoGain) ?? 0
         echoDelayMicroseconds = try c.decodeIfPresent(Double.self, forKey: .echoDelayMicroseconds) ?? 30.0
         seed = try c.decodeIfPresent(UInt64.self, forKey: .seed) ?? 42
         propagation = try c.decodeIfPresent(RadioPropagationSettings.self, forKey: .propagation) ?? .init()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(transmitters, forKey: .transmitters)
+        try c.encode(receivers, forKey: .receivers)
+        try c.encode(interferers, forKey: .interferers)
+        try c.encode(tvTransmitters, forKey: .tvTransmitters)
+        try c.encode(tvReceivers, forKey: .tvReceivers)
+        try c.encode(panoramaProbe, forKey: .panoramaProbe)
+        try c.encode(ambientNoiseDBmPerHz, forKey: .ambientNoiseDBmPerHz)
+        try c.encode(echoGain, forKey: .echoGain)
+        try c.encode(echoDelayMicroseconds, forKey: .echoDelayMicroseconds)
+        try c.encode(seed, forKey: .seed)
+        try c.encode(propagation, forKey: .propagation)
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case transmitters, receivers, interferers, tvTransmitters, tvReceivers, panoramaProbe
+        case ambientNoiseDBmPerHz, echoGain, echoDelayMicroseconds, seed, propagation
+        case legacyNoiseDB = "noiseDB"
     }
 
     public func validate() throws {
@@ -673,14 +845,15 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
               Set(interferers.map(\.id)).count == interferers.count,
               Set(tvTransmitters.map(\.id)).count == tvTransmitters.count,
               Set(tvReceivers.map(\.id)).count == tvReceivers.count,
-              noiseDB.isFinite, (-120...(-20)).contains(noiseDB),
+              ambientNoiseDBmPerHz.isFinite, RadioRFCalibration.ambientNoiseRangeDBmPerHz.contains(ambientNoiseDBmPerHz),
               echoGain.isFinite, (0...0.8).contains(echoGain),
               echoDelayMicroseconds.isFinite, (0...1000).contains(echoDelayMicroseconds),
               panoramaProbe.centerHz.isFinite, (Self.minFrequencyHz...Self.maxFrequencyHz).contains(panoramaProbe.centerHz),
               panoramaProbe.positionKm.isFinite, (-10...10).contains(panoramaProbe.positionKm),
               panoramaProbe.positionYKm.isFinite, (-10...10).contains(panoramaProbe.positionYKm),
               panoramaProbe.heightM.isFinite, (2...300).contains(panoramaProbe.heightM),
-              panoramaProbe.gainDB.isFinite, (-24...24).contains(panoramaProbe.gainDB) else {
+              panoramaProbe.gainDB.isFinite, RadioRFCalibration.rxGainRangeDB.contains(panoramaProbe.gainDB),
+              panoramaProbe.noiseFigureDB.isFinite, RadioRFCalibration.rxNoiseFigureRangeDB.contains(panoramaProbe.noiseFigureDB) else {
             throw FMError.invalidSettings
         }
         for tx in transmitters {
@@ -688,7 +861,7 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
             try tx.antennaConfiguration?.validate()
             guard tx.carrierHz.isFinite,
                   (Self.minFrequencyHz...Self.maxFrequencyHz).contains(tx.carrierHz),
-                  tx.powerDB.isFinite, (-60...12).contains(tx.powerDB),
+                  tx.powerDBm.isFinite, RadioSceneTX.powerRangeDBm.contains(tx.powerDBm),
                   tx.positionKm.isFinite, (-10...10).contains(tx.positionKm),
                   tx.positionYKm.isFinite, (-10...10).contains(tx.positionYKm),
                   tx.heightM.isFinite, (2...300).contains(tx.heightM),
@@ -703,7 +876,7 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
             try jam.antennaConfiguration?.validate()
             guard jam.carrierHz.isFinite,
                   (Self.minFrequencyHz...Self.maxFrequencyHz).contains(jam.carrierHz),
-                  jam.powerDB.isFinite, RadioSceneInterferer.powerRange.contains(jam.powerDB),
+                  jam.powerDBm.isFinite, RadioSceneInterferer.powerRangeDBm.contains(jam.powerDBm),
                   jam.bandwidthHz.isFinite, RadioSceneInterferer.bandwidthRange.contains(jam.bandwidthHz),
                   jam.rateHz.isFinite, RadioSceneInterferer.rateRange.contains(jam.rateHz),
                   jam.dutyCycle.isFinite, RadioSceneInterferer.dutyCycleRange.contains(jam.dutyCycle),
@@ -726,7 +899,8 @@ public struct RadioSceneSettings: Codable, Equatable, Sendable {
             try rx.antennaConfiguration?.validate()
             guard rx.tuningHz.isFinite,
                   (Self.minFrequencyHz...Self.maxFrequencyHz).contains(rx.tuningHz),
-                  rx.gainDB.isFinite, (-24...24).contains(rx.gainDB),
+                  rx.gainDB.isFinite, RadioRFCalibration.rxGainRangeDB.contains(rx.gainDB),
+                  rx.noiseFigureDB.isFinite, RadioRFCalibration.rxNoiseFigureRangeDB.contains(rx.noiseFigureDB),
                   rx.positionKm.isFinite, (-10...10).contains(rx.positionKm),
                   rx.positionYKm.isFinite, (-10...10).contains(rx.positionYKm),
                   rx.heightM.isFinite, (2...150).contains(rx.heightM) else {
@@ -872,13 +1046,13 @@ private enum SceneDemodulator: Sendable {
         case .ppm: var s = rx.parameters.ppm; s.tuningOffsetHz = 0; self = .ppm(try PPMReceiver(settings: s))
         }
     }
-    mutating func process(_ iq: FMIQ) throws -> (left: [Float], right: [Float]?) {
+    mutating func process(_ iq: FMIQ, rssiOffsetDB: Float = 0) throws -> (left: [Float], right: [Float]?) {
         switch self {
         case .am(var x): let result = try x.receive(iq); self = .am(x); return (result, nil)
         case .dsbsc(var x): let result = try x.receive(iq); self = .dsbsc(x); return (result, nil)
         case .vsb(var x): let result = try x.receive(iq); self = .vsb(x); return (result, nil)
         case .fm(var x): let result = try x.receive(iq); self = .fm(x); return (result, nil)
-        case .nbfm(var x): let result = try x.receive(iq); self = .nbfm(x); return (result, nil)
+        case .nbfm(var x): let result = try x.receive(iq, rssiOffsetDB: rssiOffsetDB); self = .nbfm(x); return (result, nil)
         case .wfm(var x): let result = try x.receiveStereo(iq); self = .wfm(x); return (result.left, result.right)
         case .ssb(var x): let result = try x.receive(iq); self = .ssb(x); return (result, nil)
         case .cw(var x): let result = try x.receive(iq); self = .cw(x); return (result, nil)
@@ -1216,7 +1390,7 @@ struct SceneInterfererState: Sendable {
     mutating func process(_ jam: RadioSceneInterferer, count: Int, neededByAnyWindow: Bool) -> SceneTXBaseband {
         let rate = RadioSceneSettings.sampleRate
         let invRate = 1.0 / rate
-        let target = jam.enabled ? pow(10, Double(jam.powerDB) / 20) : 0
+        let target = jam.enabled ? pow(10, Double(jam.powerDBm) / 20) : 0
 
         if !jam.enabled && amplitude < 1e-6 {
             amplitude = 0
@@ -1994,12 +2168,19 @@ private struct SceneProbeState: Sendable {
             }
         }
 
-        let baseNoiseAmp = pow(Float(10), settings.noiseDB / 20)
-        let extScale = baseNoiseAmp * RadioPropagationModel.externalNoiseFactor(frequencyHz: probe.centerHz)
-        let thermalScale = settings.propagation.weather.enabled
-            ? Float(sqrt((Double(settings.propagation.weather.temperatureC) + 273.15) / 293.15))
-            : 1.0
-        let localNoiseAmp = baseNoiseAmp * 0.12 * thermalScale
+        let extNoiseDBm = RadioRFCalibration.externalNoisePowerDBm(
+            ambientPSDDBmPerHz: Double(settings.ambientNoiseDBmPerHz),
+            frequencyHz: probe.centerHz,
+            bandwidthHz: RadioSceneSettings.sampleRate
+        )
+        let extScale = RadioRFCalibration.amplitudeForDBm(extNoiseDBm)
+        let tempC: Double? = settings.propagation.weather.enabled ? Double(settings.propagation.weather.temperatureC) : nil
+        let thermalNoiseDBm = RadioRFCalibration.thermalNoisePowerDBm(
+            bandwidthHz: RadioSceneSettings.sampleRate,
+            temperatureC: tempC,
+            noiseFigureDB: Double(probe.noiseFigureDB)
+        )
+        let localNoiseAmp = RadioRFCalibration.amplitudeForDBm(thermalNoiseDBm)
         let (locI, locQ) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: internalSeed)
         let gain = pow(Float(10), probe.gainDB / 20)
 
@@ -2037,7 +2218,7 @@ private struct SceneProbeState: Sendable {
                     let begin = max(0, Int(floor((event.time - time) * rate)))
                     let end = min(count, Int(ceil((event.time + TVLightningEvent.pulseDuration - time) * rate)))
                     guard begin < end else { continue }
-                    let amp = 2.0 * event.intensity * fScale * gain
+                    let amp = RadioRFCalibration.amplitudeForDBm(-25.0) * event.intensity * fScale * gain
                     re.withUnsafeMutableBufferPointer { rp in
                         im.withUnsafeMutableBufferPointer { qp in
                             for n in begin..<end {
@@ -2055,7 +2236,7 @@ private struct SceneProbeState: Sendable {
             }
             let esCoupling = RadioPropagationModel.sporadicECoupling(frequencyHz: probe.centerHz, weather: weather)
             if esCoupling > 1e-4 {
-                let amp = Float(0.35 * esCoupling) * gain
+                let amp = RadioRFCalibration.amplitudeForDBm(-45.0) * Float(esCoupling) * gain
                 let step = 2 * Double.pi * 11_300 / rate
                 let startPhase = 2 * Double.pi * (11_300 * time).truncatingRemainder(dividingBy: 1.0)
                 var x = cos(startPhase), y = sin(startPhase)
@@ -2072,8 +2253,9 @@ private struct SceneProbeState: Sendable {
             }
         }
 
+        let specOffset = Float(RadioRFCalibration.adcFullScaleDBm) - probe.gainDB
         let spec = measure
-            ? analyzer.analyze(i: re, q: im, rate: RadioSceneSettings.sampleRate, centerHz: probe.centerHz, windows: 2)
+            ? analyzer.analyze(i: re, q: im, rate: RadioSceneSettings.sampleRate, centerHz: probe.centerHz, windows: 2, offsetDB: specOffset)
             : nil
         rfCursor += Int64(count)
         return spec
@@ -2099,6 +2281,9 @@ private struct SceneTXState: Sendable {
     var modulatorRFCursor: Int64 = 0
     var amplitude = 0.0
     private var skippedModulation = false
+    private var lastI: Float = 0
+    private var lastQ: Float = 0
+    private var justRebuilt = false
 
     init(_ tx: RadioSceneTX, rfStart: Int64) throws {
         configuration = tx
@@ -2117,13 +2302,17 @@ private struct SceneTXState: Sendable {
     mutating func process(_ pcm: [Float], right: [Float]? = nil, tx: RadioSceneTX, neededByAnyRX: Bool, measure: Bool) throws -> SceneTXBaseband {
         if configuration.mode != tx.mode || configuration.parameters != tx.parameters {
             let oldAmplitude = amplitude
+            let prevI = lastI, prevQ = lastQ
             self = try Self(tx, rfStart: rfCursor)
             amplitude = oldAmplitude
+            lastI = prevI
+            lastQ = prevQ
+            justRebuilt = true
             // `modulator` & `resampler` start fresh at index 0 -> keep `modulatorRFCursor = 0`.
         }
         configuration = tx
         let count = pcm.count * 16
-        let target = tx.enabled ? pow(10, Double(tx.powerDB) / 20) : 0
+        let target = tx.enabled ? pow(10, Double(tx.powerDBm) / 20) : 0
 
         // Fast cull: powered off and ramp settled -> zero DSP cost.
         if !tx.enabled && amplitude < 1e-6 {
@@ -2176,6 +2365,29 @@ private struct SceneTXState: Sendable {
                 }
             }
             amplitude = amp
+        }
+        if justRebuilt {
+            justRebuilt = false
+            let fade = min(count, 512)
+            if fade > 0 {
+                let pI = lastI, pQ = lastQ
+                i.withUnsafeMutableBufferPointer { ip in
+                    q.withUnsafeMutableBufferPointer { qp in
+                        let ri = ip.baseAddress!, rq = qp.baseAddress!
+                        let inv = 1.0 / Float(fade)
+                        for n in 0..<fade {
+                            let t = Float(n) * inv
+                            let w = 0.5 - 0.5 * cos(Float.pi * t)
+                            ri[n] = pI * (1 - w) + ri[n] * w
+                            rq[n] = pQ * (1 - w) + rq[n] * w
+                        }
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            lastI = i[count - 1]
+            lastQ = q[count - 1]
         }
         rfCursor += Int64(count)
         return SceneTXBaseband(i: i, q: q, active: true)
@@ -2288,6 +2500,9 @@ private struct ScenePath: Sendable {
     private var clutterKernel: [Float] = []
     private var shiftPhase = 0.0
     private var clutterPhase = 0.0
+    private var smoothedGain: Float = -1
+    private var lastDeltaHz = Double.nan
+    private var lastPropPhase = Double.nan
 
     /// Windowed-sinc fractional delay avoids frequency-dependent attenuation of
     /// high-offset stations. All paths share the same extra 16-sample causal delay.
@@ -2444,42 +2659,91 @@ private struct ScenePath: Sendable {
             clutterPhase = atan2(cy, cx)
         }
 
-        // Net amplitude gain from link budget (clamped at short range to avoid blow-up).
-        let gain = Float(min(4.0, pow(10, report.relativeGainDB / 20))) * mixerAntenna
+        // True physical isotropic path gain (FSPL + diffraction + weather, no reference offset).
+        let targetGain = Float(min(1.0, pow(10, report.pathGainDB / 20))) * mixerAntenna
+        let startGain = smoothedGain < 0 ? targetGain : smoothedGain
+        smoothedGain = targetGain
+
         let propCycles = (source.carrierHz * report.directDelaySeconds).truncatingRemainder(dividingBy: 1.0)
         let propPhase = -2 * Double.pi * propCycles
 
         // Frequency-shift source zero-IF baseband into target's local 768 kHz window:
         // deltaHz = source.carrierHz - target.tuningHz.
         let deltaHz = source.carrierHz - target.tuningHz
-        let step = 2 * Double.pi * deltaHz / rate
-        let initialPhase = shiftPhase + propPhase
-        var x = cos(initialPhase), y = sin(initialPhase)
-        let c = cos(step), s = sin(step)
-        a.withUnsafeBufferPointer { ap in
-            b.withUnsafeBufferPointer { bp in
-                outputI.withUnsafeMutableBufferPointer { oip in
-                    outputQ.withUnsafeMutableBufferPointer { oqp in
-                        let ra = ap.baseAddress!, rb = bp.baseAddress!
-                        let oi = oip.baseAddress!, oq = oqp.baseAddress!
-                        for n in 0..<count {
-                            let gx = Float(x) * gain, gy = Float(y) * gain
-                            oi[n] += ra[n] * gx - rb[n] * gy
-                            oq[n] += ra[n] * gy + rb[n] * gx
-                            let next = x * c - y * s
-                            y = x * s + y * c
-                            x = next
-                            if n & 1023 == 0 {
-                                let norm = hypot(x, y)
-                                x /= norm; y /= norm
+        let startDeltaHz = lastDeltaHz.isNaN ? deltaHz : lastDeltaHz
+        lastDeltaHz = deltaHz
+
+        let startPropPhase = lastPropPhase.isNaN ? propPhase : lastPropPhase
+        lastPropPhase = propPhase
+        var propDelta = propPhase - startPropPhase
+        if propDelta > Double.pi { propDelta -= 2 * Double.pi }
+        else if propDelta < -Double.pi { propDelta += 2 * Double.pi }
+
+        let gainChanged = abs(targetGain - startGain) > 1e-6
+        let freqChanged = abs(deltaHz - startDeltaHz) > 0.01
+        let phaseChanged = abs(propDelta) > 1e-5
+
+        if !gainChanged && !freqChanged && !phaseChanged {
+            let step = 2 * Double.pi * deltaHz / rate
+            let initialPhase = shiftPhase + propPhase
+            var x = cos(initialPhase), y = sin(initialPhase)
+            let c = cos(step), s = sin(step)
+            a.withUnsafeBufferPointer { ap in
+                b.withUnsafeBufferPointer { bp in
+                    outputI.withUnsafeMutableBufferPointer { oip in
+                        outputQ.withUnsafeMutableBufferPointer { oqp in
+                            let ra = ap.baseAddress!, rb = bp.baseAddress!
+                            let oi = oip.baseAddress!, oq = oqp.baseAddress!
+                            for n in 0..<count {
+                                let gx = Float(x) * targetGain, gy = Float(y) * targetGain
+                                oi[n] += ra[n] * gx - rb[n] * gy
+                                oq[n] += ra[n] * gy + rb[n] * gx
+                                let next = x * c - y * s
+                                y = x * s + y * c
+                                x = next
+                                if n & 1023 == 0 {
+                                    let norm = hypot(x, y)
+                                    x /= norm; y /= norm
+                                }
                             }
                         }
                     }
                 }
             }
+            let endPhase = shiftPhase + step * Double(count)
+            shiftPhase = atan2(sin(endPhase), cos(endPhase))
+        } else {
+            // Smooth parameter transition: linearly ramp path gain, frequency (continuous-phase chirp),
+            // and wrapped propagation phase across the block to eliminate clicks and FM discriminator spikes.
+            let invN = 1.0 / Double(max(1, count))
+            let propStep = propDelta * invN
+            var phase = shiftPhase + startPropPhase
+            let gainStep = (targetGain - startGain) * Float(invN)
+            var g = startGain
+            let freqSpan = deltaHz - startDeltaHz
+            let twoPiOverRate = 2 * Double.pi / rate
+            a.withUnsafeBufferPointer { ap in
+                b.withUnsafeBufferPointer { bp in
+                    outputI.withUnsafeMutableBufferPointer { oip in
+                        outputQ.withUnsafeMutableBufferPointer { oqp in
+                            let ra = ap.baseAddress!, rb = bp.baseAddress!
+                            let oi = oip.baseAddress!, oq = oqp.baseAddress!
+                            for n in 0..<count {
+                                let instHz = startDeltaHz + freqSpan * (Double(n) * invN)
+                                let cx = Float(cos(phase)) * g
+                                let cy = Float(sin(phase)) * g
+                                oi[n] += ra[n] * cx - rb[n] * cy
+                                oq[n] += ra[n] * cy + rb[n] * cx
+                                phase += twoPiOverRate * instHz + propStep
+                                g += gainStep
+                            }
+                        }
+                    }
+                }
+            }
+            let endShift = phase - propPhase
+            shiftPhase = atan2(sin(endShift), cos(endShift))
         }
-        let endPhase = shiftPhase + step * Double(count)
-        shiftPhase = atan2(sin(endPhase), cos(endPhase))
         historyI = Array(fullI.suffix(1024))
         historyQ = Array(fullQ.suffix(1024))
     }
@@ -2537,7 +2801,7 @@ private struct SceneZoomSpectrumTap: Sendable {
         }
     }
 
-    func analyze(centerHz: Double, analyzer: TVSpectrumAnalyzer) -> TVSpectrum? {
+    func analyze(centerHz: Double, analyzer: TVSpectrumAnalyzer, offsetDB: Float = 0) -> TVSpectrum? {
         let n = ringI.count
         var orderedI = [Float](repeating: 0, count: n)
         var orderedQ = [Float](repeating: 0, count: n)
@@ -2550,7 +2814,7 @@ private struct SceneZoomSpectrumTap: Sendable {
             orderedI[tail + k] = ringI[k]
             orderedQ[tail + k] = ringQ[k]
         }
-        return analyzer.analyze(i: orderedI, q: orderedQ, rate: outputRate, centerHz: centerHz, windows: 1)
+        return analyzer.analyze(i: orderedI, q: orderedQ, rate: outputRate, centerHz: centerHz, windows: 1, offsetDB: offsetDB)
     }
 }
 
@@ -2567,6 +2831,11 @@ private struct SceneRXState: Sendable {
     var nativeCursor: Int64 = 0
     var amplifier = TVReceiverAmplifier()
     var internalSeed: UInt64 = 0x5258
+    private var smoothedGain: Float = -1
+    private var smoothedEnable: Float = -1
+    private var lastOutL: Float = 0
+    private var lastOutR: Float = 0
+    private var justRebuilt = false
 
     init(_ rx: RadioSceneRX, seed: UInt64, rfStart: Int64) throws {
         configuration = rx
@@ -2584,8 +2853,16 @@ private struct SceneRXState: Sendable {
                           measure: Bool, analyzer: TVSpectrumAnalyzer) throws -> RadioSceneReception {
         if configuration.mode != rx.mode || configuration.parameters != rx.parameters {
             let oldSeed = internalSeed
+            let prevGain = smoothedGain
+            let prevEnable = smoothedEnable
+            let prevL = lastOutL, prevR = lastOutR
             var next = try Self(rx, seed: oldSeed, rfStart: rfCursor)
             next.paths = paths
+            next.smoothedGain = prevGain
+            next.smoothedEnable = prevEnable
+            next.lastOutL = prevL
+            next.lastOutR = prevR
+            next.justRebuilt = true
             self = next
             // Fresh `demodulator` & `resampler` start at cursor 0, so both
             // `resamplerRFCursor` and `nativeCursor` must remain 0 to avoid
@@ -2595,17 +2872,30 @@ private struct SceneRXState: Sendable {
         let count = i.count
         var re = i, im = q
 
-        // Shared external AWGN scaled by continuous ITU-R P.372 frequency slope.
-        let baseNoiseAmp = pow(Float(10), settings.noiseDB / 20)
-        let extScale = baseNoiseAmp * RadioPropagationModel.externalNoiseFactor(frequencyHz: rx.tuningHz)
-        // Small receiver-local thermal noise floor (independent per RX).
-        let thermalScale = settings.propagation.weather.enabled
-            ? Float(sqrt((Double(settings.propagation.weather.temperatureC) + 273.15) / 293.15))
-            : 1.0
-        let localNoiseAmp = baseNoiseAmp * 0.12 * thermalScale
+        // Shared external AWGN (dBm/Hz at 100 MHz scaled by continuous ITU-R P.372 slope,
+        // integrated over the 768 kHz observation bandwidth).
+        let extNoiseDBm = RadioRFCalibration.externalNoisePowerDBm(
+            ambientPSDDBmPerHz: Double(settings.ambientNoiseDBmPerHz),
+            frequencyHz: rx.tuningHz,
+            bandwidthHz: RadioSceneSettings.sampleRate
+        )
+        let extScale = RadioRFCalibration.amplitudeForDBm(extNoiseDBm)
+        // Receiver-local thermal noise floor: k*T*B + rx.noiseFigureDB (independent per RX).
+        let tempC: Double? = settings.propagation.weather.enabled ? Double(settings.propagation.weather.temperatureC) : nil
+        let thermalNoiseDBm = RadioRFCalibration.thermalNoisePowerDBm(
+            bandwidthHz: RadioSceneSettings.sampleRate,
+            temperatureC: tempC,
+            noiseFigureDB: Double(rx.noiseFigureDB)
+        )
+        let localNoiseAmp = RadioRFCalibration.amplitudeForDBm(thermalNoiseDBm)
         let (locI, locQ) = RadioEnvironmentNoise.generate(count: count, startSample: rfCursor, seed: internalSeed)
 
-        let gain = pow(Float(10), rx.gainDB / 20)
+        let targetGain = pow(Float(10), rx.gainDB / 20)
+        let startGain = smoothedGain < 0 ? targetGain : smoothedGain
+        let gain = targetGain
+        let smoothAlpha = Float(1.0 - exp(-1.0 / (RadioSceneSettings.sampleRate * 0.003)))
+        var curGain = startGain
+        let rampGain = abs(targetGain - startGain) > 1e-5
         re.withUnsafeMutableBufferPointer { rip in
             im.withUnsafeMutableBufferPointer { rqp in
                 envNoiseI.withUnsafeBufferPointer { eni in
@@ -2615,9 +2905,18 @@ private struct SceneRXState: Sendable {
                                 let ri = rip.baseAddress!, rq = rqp.baseAddress!
                                 let ei = eni.baseAddress!, eq = enq.baseAddress!
                                 let ii = li.baseAddress!, iq = lq.baseAddress!
-                                for n in 0..<count {
-                                    ri[n] = (ri[n] + ei[n] * extScale + ii[n] * localNoiseAmp) * gain
-                                    rq[n] = (rq[n] + eq[n] * extScale + iq[n] * localNoiseAmp) * gain
+                                if rampGain {
+                                    for n in 0..<count {
+                                        curGain += smoothAlpha * (targetGain - curGain)
+                                        ri[n] = (ri[n] + ei[n] * extScale + ii[n] * localNoiseAmp) * curGain
+                                        rq[n] = (rq[n] + eq[n] * extScale + iq[n] * localNoiseAmp) * curGain
+                                    }
+                                } else {
+                                    for n in 0..<count {
+                                        ri[n] = (ri[n] + ei[n] * extScale + ii[n] * localNoiseAmp) * targetGain
+                                        rq[n] = (rq[n] + eq[n] * extScale + iq[n] * localNoiseAmp) * targetGain
+                                    }
+                                    curGain = targetGain
                                 }
                             }
                         }
@@ -2625,6 +2924,7 @@ private struct SceneRXState: Sendable {
                 }
             }
         }
+        smoothedGain = curGain
 
         // Shared deterministic lightning impulses (frequency-rolled off at UHF/S-band)
         // and low-VHF sporadic-E anomalous co-channel carrier.
@@ -2642,7 +2942,7 @@ private struct SceneRXState: Sendable {
                     let begin = max(0, Int(floor((event.time - time) * rate)))
                     let end = min(count, Int(ceil((event.time + TVLightningEvent.pulseDuration - time) * rate)))
                     guard begin < end else { continue }
-                    let amp = 2.0 * event.intensity * fScale * gain
+                    let amp = RadioRFCalibration.amplitudeForDBm(-25.0) * event.intensity * fScale * gain
                     re.withUnsafeMutableBufferPointer { rp in
                         im.withUnsafeMutableBufferPointer { qp in
                             for n in begin..<end {
@@ -2660,7 +2960,7 @@ private struct SceneRXState: Sendable {
             }
             let esCoupling = RadioPropagationModel.sporadicECoupling(frequencyHz: rx.tuningHz, weather: weather)
             if esCoupling > 1e-4 {
-                let amp = Float(0.35 * esCoupling) * gain
+                let amp = RadioRFCalibration.amplitudeForDBm(-45.0) * Float(esCoupling) * gain
                 let step = 2 * Double.pi * 11_300 / rate
                 let startPhase = 2 * Double.pi * (11_300 * time).truncatingRemainder(dividingBy: 1.0)
                 var x = cos(startPhase), y = sin(startPhase)
@@ -2712,7 +3012,7 @@ private struct SceneRXState: Sendable {
             re = chunk.i
             im = chunk.q
         }
-        let gain = pow(Float(10), rx.gainDB / 20)
+        let gain = pow(Float(10), (rx.gainDB - RadioRFCalibration.defaultRXGainDB) / 20)
         if abs(gain - 1) > 1e-6 {
             var g = gain
             vDSP_vsmul(re, 1, &g, &re, 1, vDSP_Length(count))
@@ -2723,12 +3023,13 @@ private struct SceneRXState: Sendable {
            let ni = chunk.nativeI, let nq = chunk.nativeQ,
            let nativeRate = chunk.nativeSampleRateHz,
            ni.count >= 2048, nq.count >= 2048, nativeRate >= 4_000, nativeRate < RadioSceneSettings.sampleRate {
-            envOverride = analyzer.analyze(i: ni, q: nq, rate: nativeRate, centerHz: chunk.centerHz, windows: 1)
+            envOverride = analyzer.analyze(i: ni, q: nq, rate: nativeRate, centerHz: chunk.centerHz, windows: 1, offsetDB: -40)
         }
         return try finalizeReception(
             re: &re, im: &im,
             rx: rx, count: count, measure: measure, analyzer: analyzer,
-            environmentOverride: envOverride
+            environmentOverride: envOverride,
+            spectrumOffsetDB: -40
         )
     }
 
@@ -2736,12 +3037,16 @@ private struct SceneRXState: Sendable {
         re: inout [Float], im: inout [Float],
         rx: RadioSceneRX, count: Int,
         measure: Bool, analyzer: TVSpectrumAnalyzer,
-        environmentOverride: TVSpectrum? = nil
+        environmentOverride: TVSpectrum? = nil,
+        spectrumOffsetDB: Float? = nil
     ) throws -> RadioSceneReception {
         var overloaded = false
         if rx.overloadEnabled {
             overloaded = amplifier.apply(i: &re, q: &im, saturationPower: 1, hardness: 0.5, amPMDegrees: 10)
         }
+
+        // Convert ADC dBFS to calibrated antenna-port dBm (unless overridden for external WebSDR).
+        let specOffset = spectrumOffsetDB ?? (Float(RadioRFCalibration.adcFullScaleDBm) - rx.gainDB)
 
         // Wideband tap at this receiver's front end, centered at rx.tuningHz (±384 kHz,
         // or the exact native IQ bandwidth for external WebSDR streams).
@@ -2750,7 +3055,7 @@ private struct SceneRXState: Sendable {
             environment = environmentOverride
         } else {
             environment = measure
-                ? analyzer.analyze(i: re, q: im, rate: RadioSceneSettings.sampleRate, centerHz: rx.tuningHz, windows: 2)
+                ? analyzer.analyze(i: re, q: im, rate: RadioSceneSettings.sampleRate, centerHz: rx.tuningHz, windows: 2, offsetDB: specOffset)
                 : nil
         }
 
@@ -2762,15 +3067,70 @@ private struct SceneRXState: Sendable {
         let narrow = resampler.process(i: re, q: im, inputStart: resamplerRFCursor, outputStart: nativeCursor, outputCount: nativeCount)
         zoomTap?.push(i: narrow.0, q: narrow.1)
         let spectrum = measure
-            ? analyzer.analyze(i: narrow.0, q: narrow.1, rate: rate, centerHz: rx.tuningHz, windows: 2)
+            ? analyzer.analyze(i: narrow.0, q: narrow.1, rate: rate, centerHz: rx.tuningHz, windows: 2, offsetDB: specOffset)
             : nil
         let zoomSpectrum = measure
-            ? zoomTap?.analyze(centerHz: rx.tuningHz, analyzer: analyzer)
+            ? zoomTap?.analyze(centerHz: rx.tuningHz, analyzer: analyzer, offsetDB: specOffset)
             : nil
         let iq = FMIQ(sampleRate: rate, firstSampleIndex: nativeCursor, i: narrow.0, q: narrow.1)
-        let (pcmLeft, pcmRight) = try demodulator.process(iq)
-        let samples = rx.enabled ? pcmLeft : [Float](repeating: 0, count: pcmLeft.count)
-        let rightSamples = rx.enabled ? pcmRight : pcmRight.map { [Float](repeating: 0, count: $0.count) }
+        let (pcmLeft, pcmRight) = try demodulator.process(iq, rssiOffsetDB: specOffset)
+        var samples = pcmLeft
+        var rightSamples = pcmRight
+
+        // Click-free cosine crossfade when demodulator/resampler was rebuilt after mode or parameter change.
+        if justRebuilt {
+            justRebuilt = false
+            let fade = min(samples.count, 64)
+            if fade > 0 {
+                let pL = lastOutL, pR = lastOutR
+                let inv = 1.0 / Float(fade)
+                for n in 0..<fade {
+                    let w = 0.5 - 0.5 * cos(Float.pi * Float(n) * inv)
+                    samples[n] = pL * (1 - w) + samples[n] * w
+                }
+                if var right = rightSamples {
+                    let rFade = min(right.count, fade)
+                    for n in 0..<rFade {
+                        let w = 0.5 - 0.5 * cos(Float.pi * Float(n) * inv)
+                        right[n] = pR * (1 - w) + right[n] * w
+                    }
+                    rightSamples = right
+                }
+            }
+        }
+
+        // Smooth RX power enable/disable ramp (3 ms @ 48 kHz) to avoid hard mute clicks.
+        let targetEnable: Float = rx.enabled ? 1.0 : 0.0
+        var curEnable = smoothedEnable < 0 ? targetEnable : smoothedEnable
+        if abs(targetEnable - curEnable) > 1e-5 {
+            let enAlpha = Float(1.0 - exp(-1.0 / (48_000.0 * 0.003)))
+            if var right = rightSamples {
+                let nCount = min(samples.count, right.count)
+                for n in 0..<nCount {
+                    curEnable += enAlpha * (targetEnable - curEnable)
+                    samples[n] *= curEnable
+                    right[n] *= curEnable
+                }
+                rightSamples = right
+            } else {
+                for n in 0..<samples.count {
+                    curEnable += enAlpha * (targetEnable - curEnable)
+                    samples[n] *= curEnable
+                }
+            }
+            smoothedEnable = curEnable
+        } else {
+            smoothedEnable = targetEnable
+            if !rx.enabled {
+                samples = [Float](repeating: 0, count: pcmLeft.count)
+                rightSamples = pcmRight.map { [Float](repeating: 0, count: $0.count) }
+            }
+        }
+
+        if let last = samples.last {
+            lastOutL = last
+            lastOutR = rightSamples?.last ?? last
+        }
         rfCursor += Int64(count)
         resamplerRFCursor += Int64(count)
         nativeCursor += Int64(nativeCount)
@@ -3162,7 +3522,7 @@ public struct RadioSceneEngine: Sendable {
             let invRate = 1.0 / rate
             let twoPi = 2.0 * Double.pi
             for tv in settings.tvTransmitters where tv.enabled {
-                let amp = Float(pow(10.0, Double(tv.powerDB) / 20.0))
+                let amp = Float(pow(10.0, Double(tv.powerDBm) / 20.0))
                 let visionVisible = settings.receivers.contains {
                     Self.isVisible(carrierHz: tv.carrierHz, bandwidthHz: 600_000, toCenterHz: $0.tuningHz)
                 } || (probeEnabled && Self.isVisible(carrierHz: tv.carrierHz, bandwidthHz: 600_000, toCenterHz: probeCenter))

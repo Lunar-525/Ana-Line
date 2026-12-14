@@ -870,6 +870,12 @@ void RadioServer::onEnvUpdate(Connection& conn, const JsonValue& payload, const 
         sendError(conn, "INVALID_MESSAGE", "env_update requires JSON object", reqId);
         return;
     }
+    if (const auto* n = payload.find("ambientNoiseDBmPerHz")) {
+        if (!n->isNumber() || n->asDouble() < -200.0 || n->asDouble() > -90.0) {
+            sendError(conn, "INVALID_MESSAGE", "ambientNoiseDBmPerHz out of range [-200, -90]", reqId);
+            return;
+        }
+    }
     if (const auto* n = payload.find("noiseDB")) {
         if (!n->isNumber() || n->asDouble() < -140.0 || n->asDouble() > 0.0) {
             sendError(conn, "INVALID_MESSAGE", "noiseDB out of range [-140, 0]", reqId);

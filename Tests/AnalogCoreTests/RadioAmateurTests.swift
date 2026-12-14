@@ -103,7 +103,7 @@ final class RadioAmateurTests: XCTestCase {
 
     func testPSK125AndFT4ThroughScene() throws {
         var settings = RadioSceneSettings.defaultScene()
-        settings.noiseDB = -120
+        settings.ambientNoiseDBmPerHz = -200
         settings.transmitters = Array(settings.transmitters.prefix(1))
         settings.receivers = Array(settings.receivers.prefix(1))
         settings.transmitters[0].enabled = true
@@ -130,7 +130,7 @@ final class RadioAmateurTests: XCTestCase {
 
     func testLateFT4ReceiverJoinsSceneClock() throws {
         var settings = RadioSceneSettings()
-        settings.noiseDB = -120
+        settings.ambientNoiseDBmPerHz = -200
         var tx = RadioSceneTX()
         tx.mode = .ft4
         tx.carrierHz = 14_080_000

@@ -8,8 +8,8 @@ public struct NBFMSettings: Sendable, Codable, Equatable {
     public var audioBandwidthHz: Double = 3_000.0
     /// Pre-emphasis / de-emphasis time constant in seconds (0 = off, 50e-6 = EU, 75e-6 = US).
     public var emphasisSeconds: Double = 75e-6
-    /// Carrier squelch threshold in dBFS (-100 = always open, -60...-10 = active squelch).
-    public var squelchDB: Float = -100.0
+    /// Carrier squelch threshold in dBm (-130 = always open, -120...-10 = active squelch).
+    public var squelchDB: Float = -130.0
     public var tuningOffsetHz = 0.0
     public var noiseAmplitude: Float = 0
     public var iqSampleRate: Double { Double(audioSampleRate * oversampling) }
@@ -22,7 +22,7 @@ public struct NBFMSettings: Sendable, Codable, Equatable {
               deviationHz.isFinite, (1_000...8_000).contains(deviationHz),
               audioBandwidthHz.isFinite, (1_500...4_500).contains(audioBandwidthHz),
               emphasisSeconds.isFinite, (0...200e-6).contains(emphasisSeconds),
-              squelchDB.isFinite, (-100...(-10)).contains(squelchDB),
+              squelchDB.isFinite, (-130...(-10)).contains(squelchDB),
               tuningOffsetHz.isFinite,
               abs(tuningOffsetHz) + deviationHz + audioBandwidthHz + 1_000 < iqSampleRate / 2,
               noiseAmplitude.isFinite, (0...2).contains(noiseAmplitude) else {
@@ -142,13 +142,13 @@ public struct NBFMReceiver: Sendable {
         } else {
             self.deEmphasisAlpha = 0
         }
-        let alwaysOpen = settings.squelchDB <= -99.5
+        let alwaysOpen = settings.squelchDB <= -129.5
         self.squelchOpenState = alwaysOpen
         self.squelchGain = alwaysOpen ? 1 : 0
-        self.decodeSnapshot = NBFMDecodeSnapshot(rssiDB: -100, squelchOpen: alwaysOpen, squelchThresholdDB: settings.squelchDB)
+        self.decodeSnapshot = NBFMDecodeSnapshot(rssiDB: -140, squelchOpen: alwaysOpen, squelchThresholdDB: settings.squelchDB)
     }
 
-    public mutating func receive(_ iq: FMIQ) throws -> [Float] {
+    public mutating func receive(_ iq: FMIQ, rssiOffsetDB: Float = 0) throws -> [Float] {
         guard iq.sampleRate == settings.iqSampleRate,
               iq.i.count == iq.q.count,
               iq.i.count % settings.oversampling == 0,
@@ -194,10 +194,10 @@ public struct NBFMReceiver: Sendable {
         smoothedPower = smoothedPower == 0 ? blockPower : (blockPower > smoothedPower
             ? (smoothedPower * 0.25 + blockPower * 0.75)
             : (smoothedPower * 0.30 + blockPower * 0.70))
-        let rssiDB = 10.0 * log10(max(smoothedPower, 1e-10))
+        let rssiDB = 10.0 * log10(max(smoothedPower, 1e-18)) + rssiOffsetDB
 
         // Hysteresis squelch decision (2 dB hysteresis)
-        if settings.squelchDB <= -99.5 {
+        if settings.squelchDB <= -129.5 {
             squelchOpenState = true
         } else if squelchOpenState {
             if rssiDB < settings.squelchDB - 2.0 { squelchOpenState = false }
@@ -205,7 +205,7 @@ public struct NBFMReceiver: Sendable {
             if rssiDB >= settings.squelchDB { squelchOpenState = true }
         }
         decodeSnapshot = NBFMDecodeSnapshot(
-            rssiDB: max(-100, min(6, rssiDB)),
+            rssiDB: max(-140, min(20, rssiDB)),
             squelchOpen: squelchOpenState,
             squelchThresholdDB: settings.squelchDB
         )

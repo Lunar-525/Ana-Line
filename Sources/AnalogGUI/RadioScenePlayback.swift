@@ -3,6 +3,7 @@ import Foundation
 import AppKit
 import UniformTypeIdentifiers
 import AnalogCore
+import CRadioDAW
 
 struct RadioSceneClip: Sendable {
     let samples: [Float]
@@ -58,14 +59,20 @@ final class RadioSceneProcessor: @unchecked Sendable {
         engine = RadioSceneEngine(audioCursor: startSample)
     }
     func process(settings: RadioSceneSettings, clips: [UUID:RadioSceneClip],
+                 count: Int = 1024,
                  streamBuffer: RadioSceneStreamBuffer? = nil,
+                 dawIO: RadioDAWIO? = nil,
+                 offlineBounce: Bool = false,
                  clockOffsetSamples: Int64 = 0,
                  sourceStarts: [UUID: Int64] = [:],
                  externalEnvironmentIQ: RadioExternalIQChunk? = nil,
                  externalReceiverIQ: [UUID: RadioExternalIQChunk] = [:]) async throws -> (frame: RadioSceneFrame, seconds: Double) {
         try await withCheckedThrowingContinuation { continuation in
             process(settings: settings, clips: clips,
+                    count: count,
                     streamBuffer: streamBuffer,
+                    dawIO: dawIO,
+                    offlineBounce: offlineBounce,
                     clockOffsetSamples: clockOffsetSamples,
                     sourceStarts: sourceStarts,
                     externalEnvironmentIQ: externalEnvironmentIQ,
@@ -75,7 +82,10 @@ final class RadioSceneProcessor: @unchecked Sendable {
         }
     }
     func process(settings: RadioSceneSettings, clips: [UUID:RadioSceneClip],
+                 count: Int = 1024,
                  streamBuffer: RadioSceneStreamBuffer? = nil,
+                 dawIO: RadioDAWIO? = nil,
+                 offlineBounce: Bool = false,
                  clockOffsetSamples: Int64 = 0,
                  sourceStarts: [UUID: Int64] = [:],
                  externalEnvironmentIQ: RadioExternalIQChunk? = nil,
@@ -84,7 +94,7 @@ final class RadioSceneProcessor: @unchecked Sendable {
             queue.async {
                 do {
                     let start = ContinuousClock.now
-                    let cursor = self.engine.audioCursor + clockOffsetSamples, count = 1024
+                    let cursor = self.engine.audioCursor + clockOffsetSamples
                     if let externalEnvironmentIQ {
                         let frame = try self.engine.process(
                             [:], rightInputs: [:], count: count, settings: settings,
@@ -104,8 +114,13 @@ final class RadioSceneProcessor: @unchecked Sendable {
                     self.sstv = self.sstv.filter { ids.contains($0.key) }
                     var inputs: [UUID:[Float]] = [:]
                     var rightInputs: [UUID:[Float]] = [:]
-                    for tx in settings.transmitters {
-                        if let streamed = streamBuffer?.pop(txID: tx.id, count: count) {
+                    for (txIndex, tx) in settings.transmitters.enumerated() {
+                        if let dawStream = dawIO?.popTXAudio(slot: txIndex, count: count, offlineBounce: offlineBounce) {
+                            inputs[tx.id] = dawStream.left
+                            if tx.mode == .wfm, let right = dawStream.right {
+                                rightInputs[tx.id] = right
+                            }
+                        } else if let streamed = streamBuffer?.pop(txID: tx.id, count: count) {
                             inputs[tx.id] = streamed.left
                             if tx.mode == .wfm, let right = streamed.right {
                                 rightInputs[tx.id] = right
@@ -183,7 +198,9 @@ final class RadioSceneProcessor: @unchecked Sendable {
                             inputs[tv.id] = RadioSceneClip.block(clip.samples, start: Int(cursor - clip.startSample), count: count)
                         }
                     }
-                    let frame = try self.engine.process(inputs, rightInputs: rightInputs, count: count, settings: settings, externalReceiverIQ: externalReceiverIQ, measure: cursor/1024 % 2 == 0)
+                    let measureStride = Int64(max(1, 2048 / max(1, count)))
+                    let shouldMeasure = !offlineBounce && ((cursor / Int64(max(1, count))) % measureStride == 0)
+                    let frame = try self.engine.process(inputs, rightInputs: rightInputs, count: count, settings: settings, externalReceiverIQ: externalReceiverIQ, measure: shouldMeasure)
                     let d = start.duration(to: .now).components
                     completion(.success((frame,Double(d.seconds)+Double(d.attoseconds)/1e18)))
                 } catch { completion(.failure(error)) }
@@ -299,9 +316,11 @@ final class RadioSceneRXDisplay: ObservableObject, @unchecked Sendable {
 
     init(rowsPerSecond: Double = RadioWaterfallSpeedState.defaultRowsPerSecond) {
         let h = RadioWaterfallSpeedState.waterfallHeight
-        self.history = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true)
-        self.zoomHistory = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true)
-        self.environmentHistory = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true)
+        let floor = RadioRFCalibration.spectrumFloorDBm
+        let ceil = RadioRFCalibration.spectrumCeilingDBm
+        self.history = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true, floorDB: floor, ceilingDB: ceil)
+        self.zoomHistory = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true, floorDB: floor, ceilingDB: ceil)
+        self.environmentHistory = TVSpectrumHistory(width: 1024, height: h, rowsPerSecond: rowsPerSecond, preserveOnRetune: true, fillScrollGaps: true, floorDB: floor, ceilingDB: ceil)
     }
 
     func setWaterfallRowsPerSecond(_ rate: Double) {
@@ -595,7 +614,9 @@ final class RadioSceneFreePanoramaDisplay: ObservableObject, @unchecked Sendable
             height: RadioWaterfallSpeedState.waterfallHeight,
             rowsPerSecond: rowsPerSecond,
             preserveOnRetune: true,
-            fillScrollGaps: true
+            fillScrollGaps: true,
+            floorDB: RadioRFCalibration.spectrumFloorDBm,
+            ceilingDB: RadioRFCalibration.spectrumCeilingDBm
         )
     }
 
@@ -745,30 +766,116 @@ final class RadioSceneProducer: @unchecked Sendable {
     var displayCount: Int { state.txDisplayCount }
     let state: RadioSceneStateBox
     let webSDR: RadioWebSDRManager?
-    init(state: RadioSceneStateBox, processor: RadioSceneProcessor, audio: RadioSceneAudioOutput, webSDR: RadioWebSDRManager? = nil) {
+    let dawIO: RadioDAWIO?
+    private var nextDAWTick: ContinuousClock.Instant?
+    private var lastTXDataTime: ContinuousClock.Instant?
+    private var activeBounceSessionId: Int32 = -1
+    private var offlineSettings: RadioSceneSettings?
+    init(state: RadioSceneStateBox, processor: RadioSceneProcessor, audio: RadioSceneAudioOutput, webSDR: RadioWebSDRManager? = nil, dawIO: RadioDAWIO? = nil) {
         self.state = state
         self.webSDR = webSDR
+        self.dawIO = dawIO
         self.processor = processor; self.audio = audio; self.firstSample = state.firstSample
     }
     func start() {
         lock.lock(); guard !_running else { lock.unlock(); return }; _running = true; lock.unlock()
+        nextDAWTick = nil
+        lastTXDataTime = nil
+        activeBounceSessionId = -1
+        offlineSettings = nil
         queue.async { [self] in self.loop() }
     }
     func stop() { lock.lock(); _running = false; lock.unlock() }
     private func loop() {
         guard running else { return }
-        guard audio.hasRoomForBlock else {
-            queue.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in self?.loop() }
-            return
+
+        let dawActive = dawIO?.isActive == true
+        var blockCount = 1024
+        var offlineSeq: Int64? = nil
+
+        if dawActive, let dawIO {
+            if dawIO.isOfflineBounceActive() {
+                // Offline Bounce: strict lock-step driven by DAW RX block requests (0 drift, 0 jitter).
+                let sid = dawIO.currentBounceSessionId()
+                if sid != activeBounceSessionId {
+                    activeBounceSessionId = sid
+                    offlineSettings = nil
+                }
+                guard let req = dawIO.pendingOfflineRequest() else {
+                    queue.asyncAfter(deadline: .now() + .microseconds(150)) { [weak self] in self?.loop() }
+                    return
+                }
+                offlineSeq = req.seq
+                blockCount = req.samples
+                nextDAWTick = nil
+            } else {
+                offlineSettings = nil
+                // Real-Time DAW Mode: 256-sample low-latency block (5.33 ms @ 48 kHz),
+                // decoupled from local AVAudioEngine backpressure.
+                blockCount = Int(RADIO_DAW_BLOCK_SIZE)
+                let now = ContinuousClock.now
+                let blockDuration = Duration.microseconds(Int64(blockCount) * 1_000_000 / 48_000)
+                if let maxTX = dawIO.maxConnectedTXAvailable() {
+                    if maxTX >= blockCount {
+                        // TX data is ready: process immediately locked 1:1 to DAW sample flow.
+                        lastTXDataTime = now
+                        nextDAWTick = now + blockDuration
+                    } else if let lastTX = lastTXDataTime, now - lastTX < .milliseconds(80) {
+                        // DAW is actively streaming TX blocks; wait for the next DAW block instead
+                        // of firing early on wall-clock and injecting silence gaps between blocks!
+                        queue.asyncAfter(deadline: .now() + .microseconds(500)) { [weak self] in self?.loop() }
+                        return
+                    } else {
+                        // DAW transport has been paused/idle >80 ms: gently pace RX ambient floor.
+                        if let target = nextDAWTick, now < target {
+                            queue.asyncAfter(deadline: .now() + .microseconds(500)) { [weak self] in self?.loop() }
+                            return
+                        }
+                        let base = nextDAWTick ?? now
+                        nextDAWTick = (now - base > .milliseconds(40)) ? (now + blockDuration) : (base + blockDuration)
+                    }
+                } else {
+                    lastTXDataTime = nil
+                    if let target = nextDAWTick, now < target {
+                        let wait = now.duration(to: target)
+                        let ns = max(250_000, Int(wait.components.seconds * 1_000_000_000 + wait.components.attoseconds / 1_000_000_000))
+                        queue.asyncAfter(deadline: .now() + .nanoseconds(min(ns, 1_000_000))) { [weak self] in self?.loop() }
+                        return
+                    }
+                    let base = nextDAWTick ?? now
+                    nextDAWTick = (now - base > .milliseconds(40)) ? (now + blockDuration) : (base + blockDuration)
+                }
+            }
+        } else {
+            nextDAWTick = nil
+            guard audio.hasRoomForBlock else {
+                queue.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in self?.loop() }
+                return
+            }
         }
+
         let started = ContinuousClock.now
-        let (settings, monitor, clips, recorder, tvAudioRXID, clockOffsetSamples, sourceStarts) = state.snapshot()
+        let (snapSettings, monitor, clips, recorder, tvAudioRXID, clockOffsetSamples, sourceStarts) = state.snapshot()
+        let runCount = blockCount
+        let runOfflineSeq = offlineSeq
+        let isOffline = runOfflineSeq != nil
+        var activeSettings = snapSettings
+        if isOffline, let dawIO {
+            var s = offlineSettings ?? snapSettings
+            _ = dawIO.pullAutomation(into: &s)
+            offlineSettings = s
+            activeSettings = s
+        }
+        let settings = activeSettings
         let fallbackCenterHz = settings.receivers.first?.tuningHz ?? settings.panoramaProbe.centerHz
-        let envIQ = webSDR?.pullEnvironmentIQ(rfCount: 1024 * 16, fallbackCenterHz: fallbackCenterHz)
+        let envIQ = dawActive ? nil : webSDR?.pullEnvironmentIQ(rfCount: runCount * 16, fallbackCenterHz: fallbackCenterHz)
         processor.process(
             settings: settings,
             clips: clips,
+            count: runCount,
             streamBuffer: state.streamBuffer,
+            dawIO: dawIO,
+            offlineBounce: isOffline,
             clockOffsetSamples: clockOffsetSamples,
             sourceStarts: sourceStarts,
             externalEnvironmentIQ: envIQ
@@ -776,6 +883,7 @@ final class RadioSceneProducer: @unchecked Sendable {
             guard let self else { return }
             let result: (frame: RadioSceneFrame, seconds: Double)
             do { result = try outcome.get() } catch {
+                if let seq = runOfflineSeq { self.dawIO?.completeOfflineRequest(seq: seq) }
                 self.lock.lock(); self._lastError = "\(error)"; self.lock.unlock()
                 self.stop()
                 return
@@ -783,25 +891,46 @@ final class RadioSceneProducer: @unchecked Sendable {
             do {
                 let frame = result.frame
                 let normalReceivers = tvAudioRXID == nil ? settings.receivers : settings.receivers.filter { $0.id != tvAudioRXID }
-                var (left, right) = monitor.samples(from: frame, receivers: normalReceivers, count: 1024)
-                if let tvID = tvAudioRXID, let tvRec = frame.receptions[tvID], tvRec.samples.count == 1024 {
-                    for i in 0..<1024 {
-                        let s = tvRec.samples[i]
-                        left[i] = max(-1, min(1, left[i] + s))
-                        right[i] = max(-1, min(1, right[i] + s))
+                if let dawIO = self.dawIO, dawIO.isActive {
+                    for (rxIdx, rx) in normalReceivers.enumerated() {
+                        if let rec = frame.receptions[rx.id] {
+                            dawIO.pushRXAudio(
+                                slot: rxIdx,
+                                left: rec.samples,
+                                right: rec.rightSamples,
+                                levelDB: rec.levelDB,
+                                overloaded: rec.overloaded,
+                                enabled: rx.enabled
+                            )
+                        }
+                    }
+                    if let seq = runOfflineSeq {
+                        dawIO.completeOfflineRequest(seq: seq)
                     }
                 }
-                try audio.append(left: left,right: right,at: frame.firstAudioSample-firstSample)
-                recorder?.append(left: left, right: right)
-                let time = Double(frame.firstAudioSample)/48_000
-                for (station,spectrum) in frame.transmitSpectra where settings.transmitters.contains(where: { $0.id == station }) {
-                    state.txDisplay(station).apply(spectrum)
-                }
-                for (receiver,reception) in frame.receptions where normalReceivers.contains(where: { $0.id == receiver }) {
-                    state.rxDisplay(receiver).apply(reception,time: time)
-                }
-                if let freeSpec = frame.freePanorama {
-                    state.freePanoramaDisplay.apply(freeSpec, time: time)
+                if !isOffline {
+                    var (left, right) = monitor.samples(from: frame, receivers: normalReceivers, count: runCount)
+                    if let tvID = tvAudioRXID, let tvRec = frame.receptions[tvID], tvRec.samples.count == runCount {
+                        for i in 0..<runCount {
+                            let s = tvRec.samples[i]
+                            left[i] = max(-1, min(1, left[i] + s))
+                            right[i] = max(-1, min(1, right[i] + s))
+                        }
+                    }
+                    if !dawActive || self.audio.hasRoomForBlock {
+                        try? self.audio.append(left: left, right: right, at: frame.firstAudioSample - self.firstSample)
+                    }
+                    recorder?.append(left: left, right: right)
+                    let time = Double(frame.firstAudioSample)/48_000
+                    for (station,spectrum) in frame.transmitSpectra where settings.transmitters.contains(where: { $0.id == station }) {
+                        self.state.txDisplay(station).apply(spectrum)
+                    }
+                    for (receiver,reception) in frame.receptions where normalReceivers.contains(where: { $0.id == receiver }) {
+                        self.state.rxDisplay(receiver).apply(reception,time: time)
+                    }
+                    if let freeSpec = frame.freePanorama {
+                        self.state.freePanoramaDisplay.apply(freeSpec, time: time)
+                    }
                 }
                 let d = started.duration(to: .now).components
                 let elapsed = Double(d.seconds)+Double(d.attoseconds)/1e18
@@ -811,8 +940,18 @@ final class RadioSceneProducer: @unchecked Sendable {
                 self._fifoMinimum = min(self._fifoMinimum,self.audio.pending)
                 self._blocks += 1
                 self.lock.unlock()
-                let sleep = self.audio.pending < 3072 ? 3_000_000 : 1_500_000
-                self.queue.asyncAfter(deadline: .now() + .nanoseconds(sleep)) { [weak self] in self?.loop() }
+                if isOffline {
+                    self.queue.async { [weak self] in self?.loop() }
+                } else if dawActive {
+                    if let maxTX = self.dawIO?.maxConnectedTXAvailable(), maxTX >= runCount {
+                        self.queue.async { [weak self] in self?.loop() }
+                    } else {
+                        self.queue.asyncAfter(deadline: .now() + .microseconds(500)) { [weak self] in self?.loop() }
+                    }
+                } else {
+                    let sleep = self.audio.pending < 3072 ? 3_000_000 : 1_500_000
+                    self.queue.asyncAfter(deadline: .now() + .nanoseconds(sleep)) { [weak self] in self?.loop() }
+                }
             } catch {
                 self.queue.asyncAfter(deadline: .now() + .milliseconds(2)) { [weak self] in self?.loop() }
             }
@@ -907,6 +1046,10 @@ enum RadioSceneMonitor: Codable, Equatable, Sendable {
 enum RadioEnvironmentMode: String, CaseIterable, Equatable, Sendable {
     case local
     case webSDR
+    case daw
+
+    /// True when the local 16-TX / 4-RX RF simulation engine is active (both Local RF and DAW Mode).
+    var usesLocalRF: Bool { self == .local || self == .daw }
 }
 
 @MainActor
@@ -988,14 +1131,36 @@ final class RadioSceneModel: ObservableObject {
     let undoState = RadioSceneUndoState()
     let waterfallSpeed = RadioWaterfallSpeedState()
     let webSDR = RadioWebSDRManager()
+    let daw = RadioDAWManager()
     let multiplayer = RadioMultiplayerManager()
     let multiplayerStreamBuffer = RadioSceneStreamBuffer()
     private(set) var multiplayerClockOffsetSamples: Int64 = 0
     private(set) var multiplayerSourceStarts: [UUID: Int64] = [:]
     let tvRuntime = RadioSceneTVRuntime()
+    private var applyingDAWAutomation = false
+    private var savedMuteBeforeDAW: Bool?
 
     init() {
         multiplayer.attach(to: self)
+        daw.attach(to: self)
+    }
+
+    func applyDAWAutomation(from io: RadioDAWIO) -> (changedTX: [Int], changedRX: [Int]) {
+        applyingDAWAutomation = true
+        let result = io.pullAutomation(into: &settings)
+        applyingDAWAutomation = false
+        if !result.changedTX.isEmpty || !result.changedRX.isEmpty {
+            pushParameters()
+            for idx in result.changedTX where idx < settings.transmitters.count {
+                stationSignal(settings.transmitters[idx].id).notify()
+            }
+            for idx in result.changedRX where idx < settings.receivers.count {
+                stationSignal(settings.receivers[idx].id).notify()
+            }
+            markerSignal.notify()
+            mapSignal.notify()
+        }
+        return result
     }
 
     func setMultiplayerClock(offsetSamples: Int64, sourceStarts: [UUID: Int64]) {
@@ -1023,7 +1188,9 @@ final class RadioSceneModel: ObservableObject {
         height: RadioWaterfallSpeedState.waterfallHeight,
         rowsPerSecond: waterfallSpeed.rowsPerSecond,
         preserveOnRetune: true,
-        fillScrollGaps: true
+        fillScrollGaps: true,
+        floorDB: RadioRFCalibration.spectrumFloorDBm,
+        ceilingDB: RadioRFCalibration.spectrumCeilingDBm
     )
     private var localWidebandActive = false
     private var localWidebandCenterHz: Double = RadioSceneSettings.defaultFrequencyHz
@@ -1047,7 +1214,7 @@ final class RadioSceneModel: ObservableObject {
         localWidebandActive = active
         localWidebandCenterHz = clampedCenter
         localWidebandSpanHz = clampedSpan
-        guard active, environmentMode == .local else { return }
+        guard active, environmentMode.usesLocalRF else { return }
         localWidebandHistory.reproject(centerHz: clampedCenter, sampleRate: clampedSpan)
         // Synthesize one immediate snapshot so even while paused or on initial entry the band is populated live.
         let t = clock.playing ? (playbackStart + audio.mediaSeconds) : clock.seconds
@@ -1055,16 +1222,16 @@ final class RadioSceneModel: ObservableObject {
     }
 
     func tickLocalWidebandIfNeeded(time: Double) {
-        guard localWidebandActive, environmentMode == .local else { return }
+        guard localWidebandActive, environmentMode.usesLocalRF else { return }
         let observer: RadioLocalWidebandSynthesizer.Observer
         if environmentFreeMode || environmentReceiverID == nil {
             let p = settings.panoramaProbe
-            observer = .init(xKm: p.positionKm, yKm: p.positionYKm, heightM: p.heightM, gainDB: 0, antenna: nil)
+            observer = .init(xKm: p.positionKm, yKm: p.positionYKm, heightM: p.heightM, gainDB: Double(p.gainDB), noiseFigureDB: Double(p.noiseFigureDB), antenna: nil)
         } else if let id = environmentReceiverID, let rx = settings.receivers.first(where: { $0.id == id }) {
             observer = .init(xKm: rx.positionKm, yKm: rx.positionYKm, heightM: rx.heightM,
-                             gainDB: Double(rx.gainDB), antenna: rx.antenna)
+                             gainDB: Double(rx.gainDB), noiseFigureDB: Double(rx.noiseFigureDB), antenna: rx.antenna)
         } else {
-            observer = .init(xKm: 0, yKm: 0, heightM: 25, gainDB: 0, antenna: nil)
+            observer = .init(xKm: 0, yKm: 0, heightM: 25, gainDB: Double(RadioRFCalibration.defaultRXGainDB), antenna: nil)
         }
         let spec = RadioLocalWidebandSynthesizer.synthesize(
             settings: settings,
@@ -1280,7 +1447,9 @@ final class RadioSceneModel: ObservableObject {
             soundRX.enabled = true
             soundRX.mode = .fm
             soundRX.tuningHz = min(RadioSceneSettings.maxFrequencyHz, max(RadioSceneSettings.minFrequencyHz, tvRX.tuningHz + tvRX.system.soundCarrierHz))
-            soundRX.gainDB = tvRX.gainDB
+            soundRX.gainDB = min(RadioRFCalibration.rxGainRangeDB.upperBound,
+                                 max(RadioRFCalibration.rxGainRangeDB.lowerBound, tvRX.gainDB + RadioRFCalibration.defaultRXGainDB))
+            soundRX.noiseFigureDB = tvRX.noiseFigureDB
             soundRX.positionKm = tvRX.positionKm
             soundRX.positionYKm = tvRX.positionYKm
             soundRX.heightM = tvRX.heightM
@@ -1437,21 +1606,47 @@ final class RadioSceneModel: ObservableObject {
 
     func setEnvironmentMode(_ mode: RadioEnvironmentMode) {
         guard environmentMode != mode else { return }
+        let previous = environmentMode
         environmentMode = mode
         webSDR.setEnvironmentActive(mode == .webSDR)
-        state?.clearDisplays()
-        cachedBox.clearDisplays()
-        if mode == .webSDR {
-            RadioWebSDRDirectoryStore.shared.refreshIfStale()
-            clock.status = L("Switched electromagnetic environment to Online WebSDR.")
+        daw.setActive(mode == .daw)
+
+        if mode == .daw {
+            if daw.muteLocalMonitorInDAW {
+                savedMuteBeforeDAW = muted
+                muted = true
+            }
+            if !clock.playing {
+                play()
+            }
+            clock.status = L("DAW Mode active · Connect AnaLine Radio TX/RX VST3/AU plugins.")
         } else {
-            clock.status = L("Switched electromagnetic environment to Local RF simulation.")
+            if previous == .daw, let saved = savedMuteBeforeDAW {
+                muted = saved
+                savedMuteBeforeDAW = nil
+            }
+            if mode == .webSDR {
+                state?.clearDisplays()
+                cachedBox.clearDisplays()
+                RadioWebSDRDirectoryStore.shared.refreshIfStale()
+                clock.status = L("Switched electromagnetic environment to Online WebSDR.")
+            } else {
+                if previous == .webSDR {
+                    state?.clearDisplays()
+                    cachedBox.clearDisplays()
+                }
+                clock.status = L("Switched electromagnetic environment to Local RF simulation.")
+            }
         }
         markerSignal.notify()
     }
 
     func toggleEnvironmentMode() {
-        setEnvironmentMode(environmentMode == .local ? .webSDR : .local)
+        switch environmentMode {
+        case .local: setEnvironmentMode(.webSDR)
+        case .webSDR: setEnvironmentMode(.daw)
+        case .daw: setEnvironmentMode(.local)
+        }
     }
 
     func connectWebSDREnvironment(to server: RadioWebSDRServer) {
@@ -1592,6 +1787,9 @@ final class RadioSceneModel: ObservableObject {
             clockOffsetSamples: multiplayerClockOffsetSamples,
             sourceStarts: multiplayerSourceStarts
         )
+        if !applyingDAWAutomation {
+            daw.notifyHostSettingsChanged(settings)
+        }
     }
 
     func txDisplay(_ id: UUID) -> RadioSceneTXDisplay { state?.txDisplay(id) ?? cachedBox.txDisplay(id) }
@@ -1966,7 +2164,7 @@ final class RadioSceneModel: ObservableObject {
         for slot in next.transmitters.indices {
             next.transmitters[slot].enabled = slot < 2
             next.transmitters[slot].mode = .am
-            next.transmitters[slot].powerDB = slot == 1 ? -3 : 0
+            next.transmitters[slot].powerDBm = slot == 1 ? 37 : 40
             next.transmitters[slot].carrierHz = slot == 1 ? baseHz + 1_500 : baseHz
             next.transmitters[slot].positionKm = slot == 0 ? 1.0 : -1.0
             next.transmitters[slot].positionYKm = 0
@@ -1983,7 +2181,7 @@ final class RadioSceneModel: ObservableObject {
             next.receivers[1].mode = .am; next.receivers[1].tuningHz = baseHz + 12_000
         } else if kind == 2 {
             for n in next.transmitters.indices { next.transmitters[n].mode = .fm; next.transmitters[n].carrierHz = baseHz }
-            next.transmitters[1].powerDB = -12
+            next.transmitters[1].powerDBm = 28
             for n in next.receivers.indices { next.receivers[n].mode = .fm; next.receivers[n].tuningHz = baseHz }
         } else if kind == 3 {
             next.propagation.dimension = .twoD
@@ -1993,9 +2191,9 @@ final class RadioSceneModel: ObservableObject {
             next.propagation.ridgePositionYKm = 0.0
             next.propagation.groundReflection = 0.5
             next.transmitters[0].mode = .fm; next.transmitters[0].carrierHz = 50_100_000
-            next.transmitters[0].positionKm = 4.0; next.transmitters[0].positionYKm = 0.5; next.transmitters[0].powerDB = 0
+            next.transmitters[0].positionKm = 4.0; next.transmitters[0].positionYKm = 0.5; next.transmitters[0].powerDBm = 40
             next.transmitters[1].mode = .fm; next.transmitters[1].carrierHz = 2_412_000_000
-            next.transmitters[1].positionKm = 4.0; next.transmitters[1].positionYKm = -0.5; next.transmitters[1].powerDB = 0
+            next.transmitters[1].positionKm = 4.0; next.transmitters[1].positionYKm = -0.5; next.transmitters[1].powerDBm = 40
             next.receivers[0].mode = .fm; next.receivers[0].tuningHz = 50_100_000
             next.receivers[1].mode = .fm; next.receivers[1].tuningHz = 2_412_000_000
         } else if kind == 4 {
@@ -2135,7 +2333,7 @@ final class RadioSceneModel: ObservableObject {
             var tvTX = RadioSceneTVTX()
             tvTX.system = .palDK
             tvTX.carrierHz = 495_250_000
-            tvTX.powerDB = 0
+            tvTX.powerDBm = RadioRFCalibration.defaultTVTXPowerDBm
             tvTX.positionKm = 2.0
             tvTX.positionYKm = 0.4
             tvTX.heightM = 120
@@ -2566,7 +2764,7 @@ final class RadioSceneModel: ObservableObject {
         cachedBox = box
         self.state = box
         let producer = RadioSceneProducer(state: box,
-            processor: RadioSceneProcessor(startSample: firstSample), audio: audio, webSDR: webSDR)
+            processor: RadioSceneProcessor(startSample: firstSample), audio: audio, webSDR: webSDR, dawIO: daw.io)
         self.producer = producer
         tvRuntime.startPlayback(model: self)
         task = Task { [weak self] in

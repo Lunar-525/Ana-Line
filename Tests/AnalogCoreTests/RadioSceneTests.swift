@@ -6,7 +6,7 @@ private extension RadioSceneSettings {
     static func crosstalkDemo() -> Self {
         var result = Self()
         var a = RadioSceneTX(); a.toneHz = 440; a.carrierHz = testBaseHz
-        var b = RadioSceneTX(); b.toneHz = 880; b.carrierHz = testBaseHz + 1500; b.powerDB = -3
+        var b = RadioSceneTX(); b.toneHz = 880; b.carrierHz = testBaseHz + 1500; b.powerDBm = 37
         result.transmitters = [a, b]
         var receiver = RadioSceneRX(); receiver.tuningHz = testBaseHz
         var sideband = RadioSceneRX(); sideband.mode = .usb; sideband.tuningHz = testBaseHz
@@ -114,7 +114,7 @@ final class RadioSceneTests: XCTestCase {
 
     func testLiveAntennaSteeringRejectsCochannelTXAtEitherEndpoint() throws {
         var settings = RadioSceneSettings.crosstalkDemo()
-        settings.noiseDB = -120
+        settings.ambientNoiseDBmPerHz = -200
         settings.propagation.dimension = .twoD
         settings.receivers = [settings.receivers[0]]
         settings.receivers[0].heightM = 40
@@ -122,7 +122,7 @@ final class RadioSceneTests: XCTestCase {
         settings.transmitters[0].positionKm = 1
         settings.transmitters[1].positionKm = -1
         settings.transmitters[1].carrierHz = settings.transmitters[0].carrierHz
-        settings.transmitters[1].powerDB = 0
+        settings.transmitters[1].powerDBm = 40
 
         var engine = RadioSceneEngine()
         let isotropic = try XCTUnwrap(render(settings, engine: &engine)[receiver])
@@ -147,8 +147,8 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testCochannelInterferenceDisappearsWhenTXIsOff() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
-        settings.transmitters[1].carrierHz = RadioSceneSettings.testBaseHz; settings.transmitters[1].powerDB = 0
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
+        settings.transmitters[1].carrierHz = RadioSceneSettings.testBaseHz; settings.transmitters[1].powerDBm = 40
         settings.receivers = [settings.receivers[0]]
         var engine = RadioSceneEngine()
         let rx = settings.receivers[0].id
@@ -162,7 +162,7 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testSilentAMCarriersProduceRealBeatInterference() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         settings.receivers = [settings.receivers[0]]
         var engine = RadioSceneEngine(), output: [Float] = []
         for _ in 0..<16 {
@@ -175,12 +175,12 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testFMCaptureTracksStrongerCochannelStation() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         for n in settings.transmitters.indices {
             settings.transmitters[n].mode = .fm
             settings.transmitters[n].carrierHz = RadioSceneSettings.testBaseHz
         }
-        settings.transmitters[1].powerDB = -18
+        settings.transmitters[1].powerDBm = 22
         settings.receivers = [settings.receivers[0]]; settings.receivers[0].mode = .fm
         var engine = RadioSceneEngine()
         let output = try render(settings, engine: &engine)[settings.receivers[0].id]!
@@ -189,7 +189,7 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testReflectedRFPathChangesReception() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         settings.transmitters = [settings.transmitters[0]]; settings.receivers = [settings.receivers[0]]
         var baseline = RadioSceneEngine()
         let clean = try render(settings, engine: &baseline)[settings.receivers[0].id]!
@@ -206,9 +206,9 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testTwoReceiversSelectDifferentStations() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         settings.transmitters[1].carrierHz = RadioSceneSettings.testBaseHz + 20_000
-        settings.transmitters[1].powerDB = 0
+        settings.transmitters[1].powerDBm = 40
         settings.receivers[1].mode = .am; settings.receivers[1].tuningHz = RadioSceneSettings.testBaseHz + 20_000
         var engine = RadioSceneEngine()
         let output = try render(settings, engine: &engine)
@@ -244,7 +244,7 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testReceiverPositionsProduceIndependentFieldStrength() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         settings.transmitters = [settings.transmitters[0]]
         settings.receivers[1].mode = .am; settings.receivers[1].positionKm = -2
         var engine = RadioSceneEngine()
@@ -255,10 +255,10 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testAbsoluteFrequencyCrossBandIsolationAndFSPL() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         // Put TX0 at 50.1 MHz (6m VHF) and TX1 at 2412 MHz (2.4G S-band), same 2 km distance.
-        settings.transmitters[0].carrierHz = 50_100_000; settings.transmitters[0].positionKm = 2.0; settings.transmitters[0].powerDB = 0
-        settings.transmitters[1].carrierHz = 2_412_000_000; settings.transmitters[1].positionKm = 2.0; settings.transmitters[1].powerDB = 0
+        settings.transmitters[0].carrierHz = 50_100_000; settings.transmitters[0].positionKm = 2.0; settings.transmitters[0].powerDBm = 40
+        settings.transmitters[1].carrierHz = 2_412_000_000; settings.transmitters[1].positionKm = 2.0; settings.transmitters[1].powerDBm = 40
         settings.receivers[0].mode = .am; settings.receivers[0].tuningHz = 50_100_000
         settings.receivers[1].mode = .am; settings.receivers[1].tuningHz = 2_412_000_000
         var engine = RadioSceneEngine()
@@ -267,14 +267,14 @@ final class RadioSceneTests: XCTestCase {
         // Complete cross-band isolation (no bleeding between 50 MHz and 2.4 GHz).
         XCTAssertGreaterThan(amplitudes(vhf, frequency: 440), 0.08)
         XCTAssertLessThan(amplitudes(vhf, frequency: 880), 0.002)
-        XCTAssertGreaterThan(amplitudes(sband, frequency: 880), 0.002)
-        XCTAssertLessThan(amplitudes(sband, frequency: 440), 0.002)
+        XCTAssertGreaterThan(amplitudes(sband, frequency: 880), 0.001)
+        XCTAssertLessThan(amplitudes(sband, frequency: 440), 0.0005)
         // FSPL at 2412 MHz is ~33.6 dB higher than at 50.1 MHz -> much lower amplitude.
         XCTAssertLessThan(amplitudes(sband, frequency: 880) / amplitudes(vhf, frequency: 440), 0.06)
     }
 
     func test2DPropagationDistanceAndRidgeDiffraction() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         settings.propagation.dimension = .twoD
         settings.transmitters = [settings.transmitters[0]]
         settings.transmitters[0].carrierHz = 433_920_000
@@ -327,7 +327,7 @@ final class RadioSceneTests: XCTestCase {
         // Two identical USB receivers tuned to the exact same frequency with all TX off
         // must observe strongly correlated shared external AWGN.
         var settings = RadioSceneSettings()
-        settings.noiseDB = -40
+        settings.ambientNoiseDBmPerHz = -124
         var rx1 = RadioSceneRX(); rx1.mode = .usb; rx1.tuningHz = 100_000_000
         var rx2 = RadioSceneRX(); rx2.mode = .usb; rx2.tuningHz = 100_000_000
         settings.receivers = [rx1, rx2]
@@ -401,7 +401,7 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testFractionalPropagationDelayPreservesHighOffsetStationPower() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         settings.transmitters = [settings.transmitters[0]]; settings.receivers = [settings.receivers[0]]
         var base = RadioSceneEngine()
         let clean = try render(settings, engine: &base)[settings.receivers[0].id]!
@@ -450,7 +450,7 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testReceptionLevelReportsSilenceMuteAndClipping() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         settings.transmitters[1].carrierHz = RadioSceneSettings.testBaseHz
         settings.receivers = [settings.receivers[0]]
         var engine = RadioSceneEngine()
@@ -477,7 +477,7 @@ final class RadioSceneTests: XCTestCase {
     }
 
     func testEnvironmentSpectrumShowsEveryCarrierBeforeTuning() throws {
-        var settings = RadioSceneSettings.crosstalkDemo(); settings.noiseDB = -120
+        var settings = RadioSceneSettings.crosstalkDemo(); settings.ambientNoiseDBmPerHz = -200
         settings.transmitters[0].carrierHz = RadioSceneSettings.testBaseHz - 120_000
         settings.transmitters[1].carrierHz = RadioSceneSettings.testBaseHz + 90_000
         settings.receivers = [settings.receivers[0]]
@@ -677,7 +677,7 @@ final class RadioSceneTests: XCTestCase {
         settings.receivers[0].enabled = true
         settings.receivers[0].mode = .cw
         settings.receivers[0].tuningHz = RadioSceneSettings.testBaseHz
-        settings.noiseDB = -70
+        settings.ambientNoiseDBmPerHz = -154
 
         let key = try CWMorse.encode("CQ 73", wordsPerMinute: 25) + [Float](repeating: 0, count: 24_000)
         var scene = RadioSceneEngine()
@@ -838,7 +838,7 @@ final class RadioSceneTests: XCTestCase {
 
         // 3. Full 768 kHz RadioSceneEngine end-to-end APRS TX -> RX
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -120
+        sceneSettings.ambientNoiseDBmPerHz = -200
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .aprs
@@ -915,7 +915,7 @@ final class RadioSceneTests: XCTestCase {
         let nrz = POCSAGCodec.synthesizeLoopNRZ(settings: pocsag)
 
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -120
+        sceneSettings.ambientNoiseDBmPerHz = -200
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .pocsag
@@ -960,7 +960,7 @@ final class RadioSceneTests: XCTestCase {
 
         // End-to-end 768 kHz RadioSceneEngine PSK31 test
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -120
+        sceneSettings.ambientNoiseDBmPerHz = -200
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .psk31
@@ -1002,7 +1002,7 @@ final class RadioSceneTests: XCTestCase {
 
         // 2. End-to-end 768 kHz RadioSceneEngine LoRa SF7 CSS with heavy AWGN (-50 dB noise floor)
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -65
+        sceneSettings.ambientNoiseDBmPerHz = -149
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .lora
@@ -1099,7 +1099,7 @@ final class RadioSceneTests: XCTestCase {
 
         // 2. End-to-end 768 kHz RadioSceneEngine SSTV TX -> RX
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -120
+        sceneSettings.ambientNoiseDBmPerHz = -200
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .sstv
@@ -1131,12 +1131,12 @@ final class RadioSceneTests: XCTestCase {
         let pcm = RadioSSTVCodec.synthesizeLoopPCM(frame: frame, gapSeconds: 0.2)
 
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -25 // Heavy RF noise floor across 768 kHz scene
+        sceneSettings.ambientNoiseDBmPerHz = -109 // Heavy RF noise floor across 768 kHz scene
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .sstv
         sceneSettings.transmitters[0].carrierHz = 145_800_000
-        sceneSettings.transmitters[0].powerDB = -12 // Weak distant signal
+        sceneSettings.transmitters[0].powerDBm = 28 // Weak distant signal (~0.63 W)
         sceneSettings.transmitters[0].positionKm = 6.0
         sceneSettings.transmitters[0].parameters.sstv.sstvMode = .robot36
         sceneSettings.receivers = [sceneSettings.receivers[0]]
@@ -1180,7 +1180,7 @@ final class RadioSceneTests: XCTestCase {
 
         // 2. End-to-end 768 kHz RadioSceneEngine FT8 TX -> RX
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -85
+        sceneSettings.ambientNoiseDBmPerHz = -169
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .ft8
@@ -1225,7 +1225,7 @@ final class RadioSceneTests: XCTestCase {
 
         // 2. End-to-end 768 kHz RadioSceneEngine C4FM TX -> RX
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -120
+        sceneSettings.ambientNoiseDBmPerHz = -200
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .c4fm
@@ -1287,7 +1287,7 @@ final class RadioSceneTests: XCTestCase {
         XCTAssertGreaterThan(directMag / max(directOther, 1e-6), 15.0)
 
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -120
+        sceneSettings.ambientNoiseDBmPerHz = -200
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .vsb
@@ -1325,7 +1325,7 @@ final class RadioSceneTests: XCTestCase {
 
         // 2. 768 kHz RF scene: squelch opens with TX on, mutes when TX turns off
         var sceneSettings = RadioSceneSettings.defaultScene()
-        sceneSettings.noiseDB = -70
+        sceneSettings.ambientNoiseDBmPerHz = -154
         for idx in sceneSettings.transmitters.indices { sceneSettings.transmitters[idx].enabled = false }
         sceneSettings.transmitters[0].enabled = true
         sceneSettings.transmitters[0].mode = .nbfm
@@ -1379,7 +1379,7 @@ final class RadioSceneTests: XCTestCase {
         XCTAssertGreaterThan(pwmMag / max(pwmNoise, 1e-6), 20.0)
 
         var pwmSceneSettings = RadioSceneSettings.defaultScene()
-        pwmSceneSettings.noiseDB = -120
+        pwmSceneSettings.ambientNoiseDBmPerHz = -200
         for idx in pwmSceneSettings.transmitters.indices { pwmSceneSettings.transmitters[idx].enabled = false }
         pwmSceneSettings.transmitters[0].enabled = true
         pwmSceneSettings.transmitters[0].mode = .pwm
@@ -1411,7 +1411,7 @@ final class RadioSceneTests: XCTestCase {
         XCTAssertGreaterThan(ppmMag / max(ppmNoise, 1e-6), 12.0)
 
         var ppmSceneSettings = RadioSceneSettings.defaultScene()
-        ppmSceneSettings.noiseDB = -120
+        ppmSceneSettings.ambientNoiseDBmPerHz = -200
         for idx in ppmSceneSettings.transmitters.indices { ppmSceneSettings.transmitters[idx].enabled = false }
         ppmSceneSettings.transmitters[0].enabled = true
         ppmSceneSettings.transmitters[0].mode = .ppm
@@ -1435,6 +1435,93 @@ final class RadioSceneTests: XCTestCase {
         let ppmRFNoise = goertzelMagnitude(ppmRFTail, hz: 1_300, rate: 48_000)
         XCTAssertGreaterThan(ppmRFMag, 0.20, "PPM 768 kHz RF scene must recover 440 Hz tone despite propagation delay")
         XCTAssertGreaterThan(ppmRFMag / max(ppmRFNoise, 1e-6), 8.0)
+    }
+
+    func testPhysicalRFCalibrationWattsDBmAndLegacyMigration() throws {
+        // 1. Watts <-> dBm unit conversion & auto-scaled formatting
+        XCTAssertEqual(RadioRFCalibration.wattsToDBm(0.001), 0.0, accuracy: 1e-6)
+        XCTAssertEqual(RadioRFCalibration.wattsToDBm(1.0), 30.0, accuracy: 1e-6)
+        XCTAssertEqual(RadioRFCalibration.wattsToDBm(10.0), 40.0, accuracy: 1e-6)
+        XCTAssertEqual(RadioRFCalibration.wattsToDBm(1_000.0), 60.0, accuracy: 1e-6)
+        XCTAssertEqual(RadioRFCalibration.dBmToWatts(40.0), 10.0, accuracy: 1e-6)
+        XCTAssertEqual(RadioRFCalibration.formatWatts(dBm: 0), "1.00 mW")
+        XCTAssertEqual(RadioRFCalibration.formatWatts(dBm: 40), "10.0 W")
+        XCTAssertEqual(RadioRFCalibration.formatWatts(dBm: 60), "1.00 kW")
+
+        // 2. Thermal noise floor k*T*B*NF
+        let n768 = RadioRFCalibration.thermalNoisePowerDBm(bandwidthHz: 768_000, temperatureC: nil, noiseFigureDB: 6.0)
+        // -173.977 + 58.854 + 6.0 = -109.123 dBm
+        XCTAssertEqual(n768, -109.12, accuracy: 0.05)
+
+        // 3. Friis free-space path loss calibration: 10 W (+40 dBm) @ 100 MHz, 1 km -> -32.45 dBm on RX spectrum
+        var settings = RadioSceneSettings.defaultScene()
+        settings.ambientNoiseDBmPerHz = -200
+        for i in settings.transmitters.indices { settings.transmitters[i].enabled = false }
+        settings.transmitters[0].enabled = true
+        settings.transmitters[0].mode = .am
+        settings.transmitters[0].carrierHz = 100_000_000
+        settings.transmitters[0].powerWatts = 10.0 // +40 dBm
+        settings.transmitters[0].positionKm = 1.0
+        settings.transmitters[0].positionYKm = 0.0
+        settings.transmitters[0].heightM = 40.0
+        settings.receivers = [settings.receivers[0]]
+        settings.receivers[0].enabled = true
+        settings.receivers[0].mode = .am
+        settings.receivers[0].tuningHz = 100_000_000
+        settings.receivers[0].positionKm = 0.0
+        settings.receivers[0].positionYKm = 0.0
+        settings.receivers[0].heightM = 40.0
+        settings.receivers[0].gainDB = 30.0
+        settings.receivers[0].noiseFigureDB = 6.0
+
+        var engine = RadioSceneEngine()
+        let silence = [Float](repeating: 0, count: 1024)
+        var peakDBm: Float = -200
+        for _ in 0..<8 {
+            let frame = try engine.process([settings.transmitters[0].id: silence], count: 1024, settings: settings, measure: true)
+            if let env = frame.receptions[settings.receivers[0].id]?.environment {
+                peakDBm = env.powerDB.max() ?? -200
+            }
+        }
+        let report = RadioPropagationModel.evaluate(
+            txXKm: 1.0, txYKm: 0.0, txHeightM: 40.0,
+            rxXKm: 0.0, rxYKm: 0.0, rxHeightM: 40.0,
+            frequencyHz: 100_000_000, settings: settings.propagation
+        )
+        let expectedDBm = 40.0 + report.pathGainDB // ~ -32.45 dBm total carrier power
+        // Hann-windowed FFT normalized by sum(w^2) puts 2/3 (-1.76 dB) of a bin-centered tone in the center bin.
+        let expectedBinPeakDBm = expectedDBm + 10.0 * log10(2.0 / 3.0)
+        XCTAssertEqual(Double(peakDBm), expectedBinPeakDBm, accuracy: 0.25, "Calibrated RX spectrum peak must match physical Friis dBm")
+
+        // Changing RX gain must NOT shift calibrated antenna-port dBm spectrum peak
+        settings.receivers[0].gainDB = 10.0
+        var peakAfterGainChange: Float = -200
+        for _ in 0..<4 {
+            let frame = try engine.process([settings.transmitters[0].id: silence], count: 1024, settings: settings, measure: true)
+            if let env = frame.receptions[settings.receivers[0].id]?.environment {
+                peakAfterGainChange = env.powerDB.max() ?? -200
+            }
+        }
+        XCTAssertEqual(Double(peakAfterGainChange), Double(peakDBm), accuracy: 0.5, "Antenna-port dBm spectrum must be invariant to RX gain")
+
+        // 4. Legacy v1 JSON migration (powerDB / noiseDB / gainDB -> powerDBm / ambientNoiseDBmPerHz / gainDB+30)
+        let legacyJSON = """
+        {
+          "noiseDB": -80,
+          "transmitters": [{"carrierHz": 100000000, "powerDB": 0}],
+          "interferers": [{"carrierHz": 100000000, "powerDB": -6}],
+          "tvTransmitters": [{"carrierHz": 495250000, "powerDB": 0}],
+          "receivers": [{"tuningHz": 100000000, "gainDB": 0}]
+        }
+        """.data(using: .utf8)!
+        let migrated = try JSONDecoder().decode(RadioSceneSettings.self, from: legacyJSON)
+        XCTAssertEqual(migrated.ambientNoiseDBmPerHz, -164, accuracy: 0.01)
+        XCTAssertEqual(migrated.transmitters[0].powerDBm, 40, accuracy: 0.01)
+        XCTAssertEqual(migrated.interferers[0].powerDBm, 30, accuracy: 0.01)
+        XCTAssertEqual(migrated.tvTransmitters[0].powerDBm, 60, accuracy: 0.01)
+        XCTAssertEqual(migrated.receivers[0].gainDB, 30, accuracy: 0.01)
+        XCTAssertEqual(migrated.receivers[0].noiseFigureDB, 6, accuracy: 0.01)
+        try migrated.validate()
     }
 
     private func goertzelMagnitude(_ samples: [Float], hz: Double, rate: Double) -> Double {

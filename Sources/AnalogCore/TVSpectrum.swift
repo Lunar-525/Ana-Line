@@ -35,8 +35,10 @@ final class TVSpectrumAnalyzer: @unchecked Sendable {
     /// `windows` limits how many short windows are averaged. Power is normalized
     /// by the window count, so this changes the variance of the estimate (and
     /// therefore the refresh cost), never its mean.
+    /// `offsetDB` shifts the output bins (e.g. `adcFullScaleDBm - rxGainDB` to
+    /// report calibrated antenna-port dBm instead of raw dBFS).
     func analyze(i: [Float], q: [Float], rate: Double, centerHz: Double = 0,
-                 windows requestedWindows: Int = 8) -> TVSpectrum? {
+                 windows requestedWindows: Int = 8, offsetDB: Float = 0) -> TVSpectrum? {
         let size = window.count
         guard i.count == q.count, i.count >= size, rate.isFinite, rate > 0 else { return nil }
         var re = [Float](repeating: 0, count: size), im = re
@@ -63,7 +65,7 @@ final class TVSpectrumAnalyzer: @unchecked Sendable {
                 }
             }
         }
-        let shifted = (0..<size).map { 10 * log10(max(1e-12, powers[($0+size/2)%size])) }
+        let shifted = (0..<size).map { 10 * log10(max(1e-18, powers[($0+size/2)%size])) + offsetDB }
         return TVSpectrum(sampleRate: rate, centerHz: centerHz, powerDB: shifted)
     }
 }
