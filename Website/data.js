@@ -70,58 +70,70 @@ window.ANALINE_MODULES = [
     features: [
       {
         id: "radio-01",
-        kicker: { zh: "多机共空间 · TVT / TVR", en: "MULTI-NODE · IN-SCENE TV" },
+        kicker: { zh: "实时 I/Q 收发 · 射频干扰", en: "LIVE I/Q TX/RX · RF JAMMING" },
         title: {
-          zh: "16 TX / 4 RX / 8 干扰源 + 2 组场景内地面电视",
-          en: "16 TX / 4 RX / 8 Jammers + 2 Live TV Transceivers"
+          zh: "实时复数 I/Q 调制解调与射频干扰",
+          en: "Real-Time Complex I/Q Modulation & Jamming"
+        },
+        subtitle: {
+          zh: "完整端支持 16 TX / 4 RX / 8 干扰源 + 2 组场景内地面电视同空间交互",
+          en: "Full suite scales to 16 TX / 4 RX / 8 jammers + 2 live in-scene TV links"
         },
         desc: {
-          zh: "所有发射机、接收机、射频干扰源与 2 组完整 PAL/NTSC 地面模拟电视共享同一传播与噪声空间。带内电台和干扰会实时混入电视射频通道，任意 RX 也能直接调谐到 TV·S 载波解调伴音。",
-          en: "Transmitters, receivers, RF jammers, and 2 full PAL/NTSC terrestrial TV links share one physical propagation space. In-band stations mix directly into TV RF while any RX can tune TV·S audio."
+          zh: "在左侧体验真实复数 I/Q 基带的 FM / AM 调制解调、RX 失谐与扫频脉冲干扰压制。所有发射机、接收机、干扰源与地面电视在同一物理频谱中实时混频，任意 RX 均可直接解调电视伴音。",
+          en: "Experience real complex I/Q FM/AM modulation, RX detuning, and sweep-radar jamming on the left. All transmitters, receivers, jammers, and TV links interact live in one shared physical spectrum."
         },
         specs: [
           { label: { zh: "并发节点", en: "Nodes" }, value: { zh: "16 TX · 4 RX · 8 JAM", en: "16 TX · 4 RX · 8 JAM" } },
-          { label: { zh: "电视通道", en: "TV Links" }, value: { zh: "2× PAL-D/K & NTSC-M", en: "2× PAL-D/K & NTSC-M" } },
-          { label: { zh: "音频监听", en: "Monitoring" }, value: { zh: "单路 / 全路 + WAV 录制", en: "Solo / Mix + WAV Rec" } },
-          { label: { zh: "输入源", en: "Sources" }, value: { zh: "音频 / 彩条 / 图片 / 视频", en: "Audio / Bars / Image / Video" } }
+          { label: { zh: "调制制式", en: "Modulation" }, value: { zh: "30+ 模拟与数字（FM/AM/FT8/LoRa）", en: "30+ Analog & Digital Modes" } },
+          { label: { zh: "射频干扰", en: "Jammers" }, value: { zh: "17 种类型 · 扫频 / 脉冲雷达 / 电弧", en: "17 Types · Sweep / Radar / Arc" } },
+          { label: { zh: "场景电视", en: "In-Scene TV" }, value: { zh: "2× PAL-D/K & NTSC-M + WAV 录制", en: "2× PAL/NTSC TV + WAV Rec" } }
         ],
         media: { src: "", slot: "assets/media/radio-01.png" }
       },
       {
         id: "radio-02",
-        kicker: { zh: "全制式调制 · 30 种天线", en: "MODULATION · 30 ANTENNAS" },
+        kicker: { zh: "2D 天线方向图 · 天气与天电", en: "2D ANTENNA PATTERN · WEATHER" },
         title: {
-          zh: "30+ 模拟与数字调制、17 种干扰源与 30 种专业天线",
-          en: "30+ Analog & Digital Modes, 17 Jammers & 30 Antennas"
+          zh: "2D 天线方向图与降雨雷暴传播",
+          en: "2D Antenna Polar Pattern & Weather Propagation"
+        },
+        subtitle: {
+          zh: "完整端覆盖 30+ 模拟与数字调制、17 种干扰源与 30 种专业天线模型",
+          en: "Full suite covers 30+ analog & digital modes, 17 jammers & 30 antenna models"
         },
         desc: {
-          zh: "覆盖 AM、FM、WFM 立体声、SSB、CW 到 RTTY、PSK31、FT8/FT4、WSPR、LoRa、POCSAG、APRS、C4FM 与 SSTV；内置 17 种射频干扰源与 30 种天线模型（含方向图、极化失配与方位/仰角）。",
-          en: "Spans AM, FM, WFM Stereo, SSB, CW through RTTY, PSK31, FT8/FT4, WSPR, LoRa, POCSAG, APRS, C4FM, and SSTV, paired with 17 RF jammer models and 30 antenna patterns with polarization loss."
+          zh: "旋转左侧 2D 雷达对比全向、偶极零陷与八木高定向主瓣，并切换降雨衰减与雷暴天电脉冲。完整版内置 30 种天线（含方位/仰角与线圆极化失配），将指向与天气变化直接映射到真实接收信噪比。",
+          en: "Rotate the 2D polar plot to compare omni, dipole nulls, and Yagi directivity under rain fade and lightning QRN bursts. Full desktop adds 30 antenna models with elevation and polarization loss."
         },
         specs: [
-          { label: { zh: "模拟制式", en: "Analog" }, value: { zh: "AM / FM / WFM / SSB / VSB", en: "AM / FM / WFM / SSB / VSB" } },
-          { label: { zh: "数字制式", en: "Digital" }, value: { zh: "FT8 / LoRa / PSK / APRS", en: "FT8 / LoRa / PSK / APRS" } },
-          { label: { zh: "干扰库", en: "Jammers" }, value: { zh: "17 种类型 · 14 预设", en: "17 Types · 14 Presets" } },
-          { label: { zh: "天线库", en: "Antennas" }, value: { zh: "30 种（八木 / 抛物面 / 相控阵）", en: "30 Types (Yagi / Dish / Array)" } }
+          { label: { zh: "天线模型", en: "Antennas" }, value: { zh: "30 种（全向 / 偶极 / 八木 / 抛物面）", en: "30 Types (Omni / Dipole / Yagi / Dish)" } },
+          { label: { zh: "空间指向", en: "Directivity" }, value: { zh: "方位角 / 仰角 / 线圆极化失配", en: "Azimuth / Elevation / Polarization" } },
+          { label: { zh: "天气传播", en: "Weather" }, value: { zh: "降雨衰减 / 散射起伏 / 雷暴脉冲", en: "Rain Fade / Scatter / Storm QRN" } },
+          { label: { zh: "信号建模", en: "RF Model" }, value: { zh: "复数 I/Q 门限与真实信噪比", en: "Complex I/Q Threshold & SNR" } }
         ],
         media: { src: "", slot: "assets/media/radio-02.png" }
       },
       {
         id: "radio-03",
-        kicker: { zh: "宽带全景 · WEBSDR", en: "WIDEBAND · WEBSDR BRIDGE" },
+        kicker: { zh: "1.8–3000 MHz · 地形绕射与全景", en: "1.8–3000 MHz · TERRAIN & WEBSDR" },
         title: {
-          zh: "1.8–3000 MHz 连续对数全景与全球 WebSDR 桥接",
-          en: "1.8–3000 MHz Log-Scale Spectrum & Live WebSDR Bridge"
+          zh: "1.8–3000 MHz 山体绕射与频段特性",
+          en: "1.8–3000 MHz Mountain Diffraction & Band Physics"
+        },
+        subtitle: {
+          zh: "完整端配备连续对数宽带全景、自由探针与全球真实 WebSDR 桥接",
+          en: "Full suite adds a continuous log-scale wideband waterfall, probe & WebSDR bridge"
         },
         desc: {
-          zh: "提供从短波到微波的连续对数缩放全景图与自由探针，配合 1D/2D 地形与天气传播模型；还可直接桥接全球真实 WebSDR 节点，把真实世界的短波底噪与电台引入实验场景。",
-          en: "Explore 1.8–3000 MHz on a continuous log-scale waterfall with free probes and 1D/2D terrain weather propagation, or bridge live public WebSDR feeds straight into your workspace."
+          zh: "上下拖动左侧山峰并从 1.8 MHz 扫到 3000 MHz，直观听出 HF 短波绕射/天波与 UHF/SHF 视距遮蔽的物理分界。完整版支持在宽带瀑布图上自由探针监听，并接入全球实时 WebSDR 射频流。",
+          en: "Drag the mountain peak and sweep 1.8–3000 MHz to hear HF diffraction and skywave versus SHF line-of-sight blocking. Full desktop pairs this with a wideband waterfall, free probe, and live WebSDR feeds."
         },
         specs: [
-          { label: { zh: "频率覆盖", en: "Coverage" }, value: { zh: "1.8 – 3000 MHz", en: "1.8 – 3000 MHz" } },
-          { label: { zh: "传播模型", en: "Propagation" }, value: { zh: "1D / 2D 地形与天气", en: "1D / 2D Terrain & Weather" } },
-          { label: { zh: "外设桥接", en: "Live Bridge" }, value: { zh: "WebSDR 实时射频流", en: "Real-Time WebSDR Stream" } },
-          { label: { zh: "探针工具", en: "Probe" }, value: { zh: "自由全景频谱探针", en: "Free-Tuning Spectrum Probe" } }
+          { label: { zh: "频率覆盖", en: "Coverage" }, value: { zh: "1.8 – 3000 MHz（HF 至 SHF）", en: "1.8 – 3000 MHz (HF to SHF)" } },
+          { label: { zh: "地形绕射", en: "Diffraction" }, value: { zh: "1D / 2D 山体与菲涅耳区刀刃绕射", en: "1D / 2D Fresnel Knife-Edge" } },
+          { label: { zh: "波段特性", en: "Band Physics" }, value: { zh: "HF 天波 QSB 衰落 vs 微波视距遮蔽", en: "HF Skywave QSB vs SHF LOS" } },
+          { label: { zh: "外设桥接", en: "Live Bridge" }, value: { zh: "全球 WebSDR 实时射频环境接入", en: "Live Global WebSDR Streams" } }
         ],
         media: { src: "", slot: "assets/media/radio-03.png" }
       },
@@ -142,7 +154,7 @@ window.ANALINE_MODULES = [
           { label: { zh: "联机服务端", en: "Server" }, value: { zh: "C++20 零依赖 HTTP + WS", en: "Zero-Dep C++20 HTTP + WS" } },
           { label: { zh: "实时音频帧", en: "Audio Frame" }, value: { zh: "40B ALMP · 频段 AOI 过滤", en: "40B ALMP · Band AOI Filter" } }
         ],
-        media: { src: "", slot: "assets/media/radio-04.png" }
+        media: { src: "assets/media/radio-04.jpg", slot: "assets/media/radio-04.jpg" }
       }
     ]
   },

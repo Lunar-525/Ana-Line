@@ -41,6 +41,15 @@
   }
 
   function buildMediaHTML(mod, feat, idx) {
+    if (feat.id === "radio-01") {
+      return `<div class="radio-demo-mount" id="radioDemoMount"></div>`;
+    }
+    if (feat.id === "radio-02") {
+      return `<div class="radio-demo-mount" id="radioDemoBMount"></div>`;
+    }
+    if (feat.id === "radio-03") {
+      return `<div class="radio-demo-mount" id="radioDemoCMount"></div>`;
+    }
     const src = (feat.media && feat.media.src || "").trim();
     const letter = String.fromCharCode(65 + idx);
     if (!src) {
@@ -79,13 +88,14 @@
 
           return `
             <article class="feature-card ${fIdx === currentSlide ? "is-active" : ""}" data-slide-idx="${fIdx}">
-              <div class="media-stage" data-mod="${mod.id}" data-fidx="${fIdx}">
+              <div class="media-stage ${feat.id === "radio-01" || feat.id === "radio-02" || feat.id === "radio-03" ? "is-interactive" : ""}" data-mod="${mod.id}" data-fidx="${fIdx}">
                 ${buildMediaHTML(mod, feat, fIdx)}
               </div>
               <div class="feature-body">
                 <div>
                   <div class="feature-kicker">${feat.kicker[lang]}</div>
                   <h3 class="feature-title heti">${feat.title[lang]}</h3>
+                  ${feat.subtitle ? `<p class="feature-subtitle heti">${feat.subtitle[lang]}</p>` : ""}
                   <p class="feature-desc heti">${feat.desc[lang]}</p>
                 </div>
                 <div>
@@ -109,6 +119,7 @@
       return `
         <section class="channel channel-module"
                  id="ch-${mod.id}"
+                 style="--ch-accent:${mod.accent}"
                  data-channel="${mIdx + 1}"
                  data-module-id="${mod.id}"
                  data-logo="${mod.logo}"
@@ -188,6 +199,20 @@
         scrollToModuleSlide(modId, idx);
       });
     });
+
+    // Mount live 01-A, 01-B & 01-C TX/RX Web Audio demos
+    const radioDemoMount = document.getElementById("radioDemoMount");
+    if (radioDemoMount && window.ANALINE_RADIO_DEMO) {
+      window.ANALINE_RADIO_DEMO.mount(radioDemoMount, lang);
+    }
+    const radioDemoBMount = document.getElementById("radioDemoBMount");
+    if (radioDemoBMount && window.ANALINE_RADIO_DEMO_B) {
+      window.ANALINE_RADIO_DEMO_B.mount(radioDemoBMount, lang);
+    }
+    const radioDemoCMount = document.getElementById("radioDemoCMount");
+    if (radioDemoCMount && window.ANALINE_RADIO_DEMO_C) {
+      window.ANALINE_RADIO_DEMO_C.mount(radioDemoCMount, lang);
+    }
 
     // Fallback check if an image fails to load
     modulesMount.querySelectorAll(".media-stage").forEach((stage) => {
@@ -271,6 +296,14 @@
 
     channelReadout.textContent = `CH ${pad2(chIdx)} // ${code}`;
     document.documentElement.style.setProperty("--module-accent", accent);
+    setFluidAccent(accent);
+
+    // Auto-stop Radio audio demos when navigating away from Radio channel
+    if (chIdx !== 1) {
+      if (window.ANALINE_RADIO_DEMO) window.ANALINE_RADIO_DEMO.stop();
+      if (window.ANALINE_RADIO_DEMO_B) window.ANALINE_RADIO_DEMO_B.stop();
+      if (window.ANALINE_RADIO_DEMO_C) window.ANALINE_RADIO_DEMO_C.stop();
+    }
 
     channelRail.querySelectorAll(".rail-item").forEach((el) => {
       el.classList.toggle("active", Number(el.dataset.railIdx) === chIdx);
@@ -299,6 +332,23 @@
     if (!mod) return;
     const total = mod.features.length;
     moduleSlideState[modId] = idx;
+
+    // Seamless crossfade handoff across 01-A / 01-B / 01-C; stop when entering 01-D
+    if (modId === "radio") {
+      const demos = [
+        window.ANALINE_RADIO_DEMO,
+        window.ANALINE_RADIO_DEMO_B,
+        window.ANALINE_RADIO_DEMO_C
+      ];
+      const anyPlaying = demos.some((d) => d && d.isPlaying && d.isPlaying());
+      if (idx >= 0 && idx <= 2) {
+        if (anyPlaying && demos[idx] && demos[idx].start) {
+          demos[idx].start();
+        }
+      } else {
+        demos.forEach((d) => d && d.stop && d.stop());
+      }
+    }
 
     const counter = document.getElementById(`counter-${modId}`);
     if (counter) {
@@ -470,6 +520,18 @@
       .join("");
   }
 
+  const fluidColor = { r: 213, g: 237, b: 121 };
+  const targetFluidColor = { r: 213, g: 237, b: 121 };
+
+  function setFluidAccent(hex) {
+    if (!hex || typeof hex !== "string") return;
+    const clean = hex.replace("#", "").trim();
+    if (clean.length !== 6) return;
+    targetFluidColor.r = parseInt(clean.slice(0, 2), 16);
+    targetFluidColor.g = parseInt(clean.slice(2, 4), 16);
+    targetFluidColor.b = parseInt(clean.slice(4, 6), 16);
+  }
+
   function initCursorAndWatermarkHover() {
     const canvas = document.getElementById("cursorGlow");
     const ctx = canvas ? canvas.getContext("2d") : null;
@@ -579,16 +641,19 @@
 
     function drawSoftBlob(x, y, rx, ry, angle, alpha) {
       if (!ctx || alpha <= 0.0006) return;
+      const rCol = Math.round(fluidColor.r);
+      const gCol = Math.round(fluidColor.g);
+      const bCol = Math.round(fluidColor.b);
       ctx.save();
       ctx.translate(x * scale, y * scale);
       if (angle) ctx.rotate(angle);
       ctx.scale(1, ry / rx);
       const r = rx * scale;
       const g = ctx.createRadialGradient(0, 0, 0, 0, 0, r);
-      g.addColorStop(0, `rgba(213, 237, 121, ${alpha})`);
-      g.addColorStop(0.36, `rgba(213, 237, 121, ${alpha * 0.44})`);
-      g.addColorStop(0.70, `rgba(182, 224, 108, ${alpha * 0.12})`);
-      g.addColorStop(1, "rgba(213, 237, 121, 0)");
+      g.addColorStop(0, `rgba(${rCol}, ${gCol}, ${bCol}, ${alpha})`);
+      g.addColorStop(0.36, `rgba(${rCol}, ${gCol}, ${bCol}, ${alpha * 0.44})`);
+      g.addColorStop(0.70, `rgba(${rCol}, ${gCol}, ${bCol}, ${alpha * 0.12})`);
+      g.addColorStop(1, `rgba(${rCol}, ${gCol}, ${bCol}, 0)`);
       ctx.fillStyle = g;
       ctx.beginPath();
       ctx.arc(0, 0, r, 0, Math.PI * 2);
@@ -756,6 +821,11 @@
 
     function tickFluid(now = performance.now()) {
       if (!ctx) return;
+
+      // Smoothly morph fluid glow RGB toward active channel's theme accent
+      fluidColor.r += (targetFluidColor.r - fluidColor.r) * 0.045;
+      fluidColor.g += (targetFluidColor.g - fluidColor.g) * 0.045;
+      fluidColor.b += (targetFluidColor.b - fluidColor.b) * 0.045;
 
       // 1. Autonomous organic wandering inside central region
       if (now >= wander.nextPick) {
