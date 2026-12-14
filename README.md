@@ -111,7 +111,7 @@ CHF60 是参考公开 CHF 测量数据的近似模型，FF8 面板为外观参�
 
 ### 预编译 Alpha Release（macOS Apple Silicon）
 
-可在 [GitHub Releases](https://github.com/Lunar-525/Ana-Line/releases/tag/v0.1.0-alpha.1) 下载预编译的 `.dmg` 或 `.zip` 安装包（`arm64`），拖入 `/Applications` 即可使用。由于 Alpha 构建使用本地 ad-hoc 签名、尚未经过 Apple 公证，如遇 Gatekeeper 提示无法打开，可执行：
+可在 [GitHub Releases](https://github.com/Lunar-525/Ana-Line/releases/tag/v0.2.0-alpha.1) 下载预编译的 `.dmg` 或 `.zip` 安装包（`arm64`），拖入 `/Applications` 即可使用。由于 Alpha 构建使用本地 ad-hoc 签名、尚未经过 Apple 公证，如遇 Gatekeeper 提示无法打开，可执行：
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/AnaLine.app

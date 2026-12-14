@@ -16,7 +16,7 @@ fi
 swift build -c "$BUILD_CONFIGURATION"
 BIN_DIR=$(swift build -c "$BUILD_CONFIGURATION" --show-bin-path)
 APP="build/AnaLine.app/Contents"
-APP_VERSION=${APP_VERSION:-0.1.0-alpha.1}
+APP_VERSION=${APP_VERSION:-0.2.0-alpha.1}
 BUILD_ID=$(printf '%X' "$(date +%s)")
 BUILD_TIME=$(date '+%Y-%m-%d %H:%M:%S %z')
 mkdir -p "$APP/MacOS" "$APP/Resources"
