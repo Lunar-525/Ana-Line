@@ -3,27 +3,129 @@
   const BASE_FREQ_FM = 104.5; // MHz
   const BASE_FREQ_AM = 1044;  // kHz
 
-  // Shared playback clock across 01-A / 01-B / 01-C so progress stays seamlessly synced
-  if (!window.ANALINE_RADIO_CLOCK) {
-    const listeners = new Set();
-    let sharedTime = 0;
+  // Single shared Audio + AudioContext bus across 01-A / 01-B / 01-C
+  // Switching cards ONLY crossfades parallel Worklet output gains -> 0ms gap, 0-sample drift!
+  if (!window.ANALINE_RADIO_BUS) {
+    const timeListeners = new Set();
+    const stateListeners = new Set();
+    const channels = {}; // id -> { init(ctx, src, master), setGain(v, now), setActive(playing) }
+    let sharedAudio = null;
+    let sharedCtx = null;
+    let sharedSrc = null;
+    let sharedMaster = null;
     let sharedDuration = 44.0;
-    window.ANALINE_RADIO_CLOCK = {
-      getTime: () => sharedTime,
-      getDuration: () => sharedDuration,
-      setDuration: (d) => {
-        if (Number.isFinite(d) && d > 0) sharedDuration = d;
-      },
-      update: (t, sourceId) => {
-        if (Number.isFinite(t) && t >= 0) {
-          sharedTime = sharedDuration > 0 ? t % sharedDuration : t;
-          listeners.forEach((fn) => fn(sharedTime, sharedDuration, sourceId));
+    let activeChannelId = null;
+    let isPlaying = false;
+    let stopTimer = null;
+    let initPromise = null;
+
+    async function ensureBus() {
+      if (sharedCtx && sharedSrc) return;
+      if (initPromise) return initPromise;
+
+      initPromise = (async () => {
+        sharedAudio = new Audio(AUDIO_SRC);
+        sharedAudio.loop = true;
+        sharedAudio.preload = "auto";
+
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        sharedCtx = new AudioCtx();
+        sharedSrc = sharedCtx.createMediaElementSource(sharedAudio);
+        sharedMaster = sharedCtx.createGain();
+        sharedMaster.gain.value = 1;
+        sharedMaster.connect(sharedCtx.destination);
+
+        sharedAudio.addEventListener("loadedmetadata", () => {
+          if (Number.isFinite(sharedAudio.duration) && sharedAudio.duration > 0) {
+            sharedDuration = sharedAudio.duration;
+          }
+          notifyTime();
+        });
+
+        sharedAudio.addEventListener("timeupdate", notifyTime);
+
+        // Pre-initialize all registered Worklet channels in parallel so switching is instant
+        await Promise.all(
+          Object.values(channels).map((ch) => ch.init(sharedCtx, sharedSrc, sharedMaster))
+        );
+      })();
+
+      return initPromise;
+    }
+
+    function notifyTime() {
+      const t = sharedAudio ? sharedAudio.currentTime || 0 : 0;
+      timeListeners.forEach((fn) => fn(t, sharedDuration));
+    }
+
+    function notifyState() {
+      stateListeners.forEach((fn) => fn(isPlaying, activeChannelId));
+    }
+
+    window.ANALINE_RADIO_BUS = {
+      registerChannel(id, def) {
+        channels[id] = def;
+        if (sharedCtx && sharedSrc && sharedMaster) {
+          def.init(sharedCtx, sharedSrc, sharedMaster);
         }
       },
-      subscribe: (fn) => listeners.add(fn)
+      onTime(fn) { timeListeners.add(fn); },
+      onState(fn) { stateListeners.add(fn); },
+      getTime: () => (sharedAudio ? sharedAudio.currentTime || 0 : 0),
+      getDuration: () => sharedDuration,
+      isPlaying: (id) => (id ? isPlaying && activeChannelId === id : isPlaying),
+      seek(ratio) {
+        const nextT = Math.max(0, Math.min(1, ratio)) * sharedDuration;
+        if (sharedAudio) sharedAudio.currentTime = nextT;
+        notifyTime();
+      },
+      async playChannel(id) {
+        await ensureBus();
+        if (sharedCtx.state === "suspended") {
+          await sharedCtx.resume();
+        }
+        if (stopTimer) {
+          clearTimeout(stopTimer);
+          stopTimer = null;
+        }
+        activeChannelId = id;
+        const now = sharedCtx.currentTime;
+        // Sample-accurate zero-gap crossfade between parallel DSP channels
+        Object.entries(channels).forEach(([cid, ch]) => {
+          ch.setActive(true);
+          ch.setGain(cid === id ? 1 : 0, now);
+        });
+        if (!isPlaying) {
+          try {
+            await sharedAudio.play();
+            isPlaying = true;
+          } catch (_) {
+            isPlaying = false;
+          }
+        }
+        notifyState();
+      },
+      stopAll() {
+        if (!isPlaying) return;
+        isPlaying = false;
+        activeChannelId = null;
+        if (sharedCtx) {
+          const now = sharedCtx.currentTime;
+          Object.values(channels).forEach((ch) => ch.setGain(0, now));
+        }
+        if (stopTimer) clearTimeout(stopTimer);
+        stopTimer = setTimeout(() => {
+          if (!isPlaying && sharedAudio) {
+            sharedAudio.pause();
+            Object.values(channels).forEach((ch) => ch.setActive(false));
+          }
+          stopTimer = null;
+        }, 120);
+        notifyState();
+      }
     };
   }
-  const CLOCK = window.ANALINE_RADIO_CLOCK;
+  const BUS = window.ANALINE_RADIO_BUS;
 
   const state = {
     mode: "fm",        // 'fm' | 'am' | 'bypass'
@@ -31,8 +133,8 @@
     jammer: false,     // Real complex I/Q sweep + 10Hz pulse radar jammer
     detune: 0,         // -1.0 .. +1.0
     noise: 0.12,       // 0 .. 1
-    currentTime: CLOCK.getTime(),
-    duration: CLOCK.getDuration(),
+    currentTime: BUS.getTime(),
+    duration: BUS.getDuration(),
     peakL: -60,
     peakR: -60,
     holdL: -60,
@@ -41,23 +143,23 @@
     holdTimerR: 0
   };
 
-  let audioEl = null;
   let ctx = null;
   let nodes = null;
-  let audioInitPromise = null;
-  let stopTimer = null;
+  let channelReady = null;
   let meterRaf = null;
   let activeContainer = null;
   let currentLang = "zh";
 
-  CLOCK.subscribe((t, dur, sourceId) => {
-    if (sourceId === "A") return;
+  BUS.onTime((t, dur) => {
     state.currentTime = t;
     state.duration = dur;
-    if (audioEl && !state.playing && Math.abs((audioEl.currentTime || 0) - t) > 0.25) {
-      try { audioEl.currentTime = t; } catch (_) {}
-    }
     updateTimeUI();
+  });
+
+  BUS.onState((playing, activeId) => {
+    state.playing = playing && activeId === "A";
+    updateUI();
+    if (state.playing) ensureMeterLoop();
   });
 
   const TEXT = {
@@ -325,24 +427,15 @@
     return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
   }
 
-  async function ensureAudioGraph() {
-    if (ctx && nodes) return;
-    if (audioInitPromise) return audioInitPromise;
-
-    audioInitPromise = (async () => {
-      audioEl = new Audio(AUDIO_SRC);
-      audioEl.loop = true;
-      audioEl.preload = "auto";
-
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      ctx = new AudioCtx();
-
+  function initChannel(sharedCtx, sharedSrc, sharedMaster) {
+    if (channelReady) return channelReady;
+    ctx = sharedCtx;
+    channelReady = (async () => {
       const blob = new Blob([WORKLET_CODE], { type: "application/javascript" });
       const workletUrl = URL.createObjectURL(blob);
       await ctx.audioWorklet.addModule(workletUrl);
       URL.revokeObjectURL(workletUrl);
 
-      const src = ctx.createMediaElementSource(audioEl);
       const iqNode = new AudioWorkletNode(ctx, "analine-iq-radio", {
         numberOfInputs: 1,
         numberOfOutputs: 1,
@@ -352,7 +445,6 @@
       const fadeGain = ctx.createGain();
       fadeGain.gain.value = 0;
 
-      // True L / R stereo metering post-RX
       const splitter = ctx.createChannelSplitter(2);
       const analyserL = ctx.createAnalyser();
       const analyserR = ctx.createAnalyser();
@@ -361,12 +453,12 @@
       analyserL.smoothingTimeConstant = 0.65;
       analyserR.smoothingTimeConstant = 0.65;
 
-      src.connect(iqNode);
+      sharedSrc.connect(iqNode);
       iqNode.connect(fadeGain);
       fadeGain.connect(splitter);
       splitter.connect(analyserL, 0);
       splitter.connect(analyserR, 1);
-      fadeGain.connect(ctx.destination);
+      fadeGain.connect(sharedMaster);
 
       nodes = {
         iqNode,
@@ -377,26 +469,22 @@
         bufR: new Float32Array(analyserR.fftSize)
       };
 
-      audioEl.addEventListener("loadedmetadata", () => {
-        if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
-          state.duration = audioEl.duration;
-          CLOCK.setDuration(audioEl.duration);
-        }
-        updateUI();
-      });
-
-      audioEl.addEventListener("timeupdate", () => {
-        if (!state.playing) return;
-        state.currentTime = audioEl.currentTime || 0;
-        CLOCK.update(state.currentTime, "A");
-        updateTimeUI();
-      });
-
       applyAudioParams();
     })();
-
-    return audioInitPromise;
+    return channelReady;
   }
+
+  BUS.registerChannel("A", {
+    init: initChannel,
+    setGain(v, now) {
+      if (nodes) nodes.fadeGain.gain.setTargetAtTime(v, now, 0.025);
+    },
+    setActive(playing) {
+      if (nodes && ctx) {
+        nodes.iqNode.parameters.get("active").setValueAtTime(playing ? 1 : 0, ctx.currentTime);
+      }
+    }
+  });
 
   function applyAudioParams() {
     if (!ctx || !nodes) return;
@@ -409,44 +497,17 @@
     params.get("detuneHz").setValueAtTime(detuneHz, now);
     params.get("noise").setValueAtTime(state.noise, now);
     params.get("jammer").setValueAtTime(state.jammer ? 1 : 0, now);
-    params.get("active").setValueAtTime(state.playing ? 1 : 0, now);
+    params.get("active").setValueAtTime(BUS.isPlaying() ? 1 : 0, now);
   }
 
   async function start() {
-    if (state.playing) return;
-    if (window.ANALINE_RADIO_DEMO_B && window.ANALINE_RADIO_DEMO_B.stop) {
-      window.ANALINE_RADIO_DEMO_B.stop();
-    }
-    if (window.ANALINE_RADIO_DEMO_C && window.ANALINE_RADIO_DEMO_C.stop) {
-      window.ANALINE_RADIO_DEMO_C.stop();
-    }
-    await ensureAudioGraph();
-    if (ctx.state === "suspended") {
-      await ctx.resume();
-    }
-    if (stopTimer) {
-      clearTimeout(stopTimer);
-      stopTimer = null;
-    }
-    try {
-      const sharedT = CLOCK.getTime();
-      if (Math.abs((audioEl.currentTime || 0) - sharedT) > 0.12) {
-        audioEl.currentTime = sharedT;
-      }
-      await audioEl.play();
-      state.playing = true;
-      nodes.fadeGain.gain.setTargetAtTime(1, ctx.currentTime, 0.035);
-    } catch (_) {
-      state.playing = false;
-    }
+    await BUS.playChannel("A");
     applyAudioParams();
-    updateUI();
-    ensureMeterLoop();
   }
 
   async function togglePlay() {
-    if (state.playing) {
-      stop();
+    if (BUS.isPlaying("A")) {
+      BUS.stopAll();
     } else {
       await start();
     }
@@ -466,22 +527,9 @@
   }
 
   function stop() {
-    if (!state.playing) return;
-    state.playing = false;
-    if (ctx && nodes) {
-      nodes.fadeGain.gain.setTargetAtTime(0, ctx.currentTime, 0.035);
+    if (BUS.isPlaying("A")) {
+      BUS.stopAll();
     }
-    if (stopTimer) clearTimeout(stopTimer);
-    stopTimer = setTimeout(() => {
-      if (!state.playing && audioEl) {
-        audioEl.pause();
-      }
-      if (!state.playing && nodes) {
-        applyAudioParams();
-      }
-      stopTimer = null;
-    }, 140);
-    updateUI();
   }
 
   function calcChannelDb(analyser, buf) {
@@ -827,15 +875,9 @@
     });
 
     progressTrack.addEventListener("click", (e) => {
-      const dur = CLOCK.getDuration() || state.duration;
-      if (!dur) return;
       const rect = progressTrack.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const nextT = ratio * dur;
-      if (audioEl) audioEl.currentTime = nextT;
-      state.currentTime = nextT;
-      CLOCK.update(nextT, "A");
-      updateTimeUI();
+      BUS.seek(ratio);
     });
 
     updateUI();

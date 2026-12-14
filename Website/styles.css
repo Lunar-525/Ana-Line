@@ -859,11 +859,12 @@ button {
     0 24px 60px rgba(0, 0, 0, 0.48);
 }
 
-/* Media stage & gray ANALINE Logo placeholder */
+/* Media stage & gray ANALINE Logo placeholder (strict unified 3:2 ratio) */
 .media-stage {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 10;
+  aspect-ratio: 3 / 2;
+  align-self: center;
   border-radius: 0;
   overflow: hidden;
   background:
@@ -1245,12 +1246,11 @@ button {
   border-radius: 0;
 }
 
-/* 01-A LIVE TX / RX RADIO DEMO */
+/* 01-A / 01-B / 01-C LIVE TX / RX RADIO DEMO (locked to unified 3:2 stage) */
 .media-stage.is-interactive {
   background: linear-gradient(155deg, rgba(20, 19, 25, 0.86), rgba(13, 14, 15, 0.94));
   border-color: color-mix(in srgb, var(--ch-accent) 34%, rgba(241, 238, 228, 0.12));
-  aspect-ratio: auto;
-  min-height: 320px;
+  aspect-ratio: 3 / 2;
 }
 
 .media-stage.is-interactive::after {
@@ -1268,14 +1268,15 @@ button {
 .radio-demo {
   width: 100%;
   height: 100%;
-  padding: 16px 18px;
+  padding: 13px 15px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   font-family: var(--font-mono);
   user-select: none;
   -webkit-user-select: none;
+  overflow: hidden;
 }
 
 .rd-top {
@@ -1683,9 +1684,11 @@ button {
 
 .rdb-main-grid {
   display: grid;
-  grid-template-columns: 148px minmax(0, 1fr);
-  gap: 12px;
-  align-items: stretch;
+  grid-template-columns: 128px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  flex: 1;
+  min-height: 0;
   transition: opacity 0.2s ease;
 }
 
@@ -1696,8 +1699,8 @@ button {
 
 .rdb-polar-wrap {
   position: relative;
-  width: 148px;
-  height: 148px;
+  width: 128px;
+  height: 128px;
   background: rgba(10, 11, 10, 0.72);
   border: 1px solid color-mix(in srgb, var(--ch-accent) 28%, rgba(241, 238, 228, 0.12));
   cursor: crosshair;
@@ -1714,14 +1717,14 @@ button {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
 }
 
 .rdb-group {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 7px 9px;
+  gap: 4px;
+  padding: 5px 8px;
   background: rgba(241, 238, 228, 0.03);
   border: 1px solid rgba(241, 238, 228, 0.08);
 }
@@ -1796,7 +1799,9 @@ button {
 .rdc-body-wrap {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
+  flex: 1;
+  min-height: 0;
   transition: opacity 0.2s ease;
 }
 
@@ -1807,7 +1812,8 @@ button {
 
 .rdc-terrain-wrap {
   width: 100%;
-  height: 112px;
+  flex: 1;
+  min-height: 76px;
   background: rgba(10, 11, 10, 0.72);
   border: 1px solid color-mix(in srgb, var(--ch-accent) 28%, rgba(241, 238, 228, 0.12));
   cursor: ns-resize;
@@ -1855,6 +1861,89 @@ button {
   width: 100%;
   height: 46px;
   display: block;
+}
+
+/* INTERACTIVE A/B IMAGE COMPARE SLIDER */
+.ab-compare {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ab-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.ab-img-left {
+  clip-path: inset(0 calc(100% - var(--pos, 50%)) 0 0);
+}
+
+.ab-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: var(--pos, 50%);
+  width: 1px;
+  background: var(--ch-accent);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--ch-accent) 60%, transparent);
+  pointer-events: none;
+  transform: translateX(-0.5px);
+}
+
+.ab-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  padding: 5px 8px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+  color: #0c0d0b;
+  background: var(--ch-accent);
+  border: 1px solid #0c0d0b;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
+}
+
+.ab-label {
+  position: absolute;
+  top: 10px;
+  z-index: 3;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--ink);
+  background: rgba(12, 13, 11, 0.68);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(241, 238, 228, 0.18);
+  padding: 3px 8px;
+  pointer-events: none;
+}
+
+.ab-label-left {
+  left: 12px;
+  color: var(--ch-accent);
+  border-color: color-mix(in srgb, var(--ch-accent) 40%, transparent);
+}
+
+.ab-label-right {
+  right: 12px;
 }
 
 /* Responsive */

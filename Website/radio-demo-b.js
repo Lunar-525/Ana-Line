@@ -2,7 +2,7 @@
   const AUDIO_SRC = "assets/media/radio-01-demo.mp3";
   const TX_ANGLE_DEG = 0; // TX sits at 0 deg (right / East) on the 2D polar plot
 
-  const CLOCK = window.ANALINE_RADIO_CLOCK;
+  const BUS = window.ANALINE_RADIO_BUS;
 
   const state = {
     mode: "fm",        // 'fm' | 'am' | 'bypass'
@@ -11,8 +11,8 @@
     azimuth: 25,       // 0 .. 360 deg (start slightly off-axis so user sees gain jump when aiming!)
     playing: false,
     lightningFlash: 0, // 0..1 visual flash when storm QRN impulse hits
-    currentTime: CLOCK ? CLOCK.getTime() : 0,
-    duration: CLOCK ? CLOCK.getDuration() : 44.0,
+    currentTime: BUS ? BUS.getTime() : 0,
+    duration: BUS ? BUS.getDuration() : 44.0,
     peakL: -60,
     peakR: -60,
     holdL: -60,
@@ -21,24 +21,23 @@
     holdTimerR: 0
   };
 
-  let audioEl = null;
   let ctx = null;
   let nodes = null;
-  let audioInitPromise = null;
-  let stopTimer = null;
+  let channelReady = null;
   let rafId = null;
   let activeContainer = null;
   let currentLang = "zh";
 
-  if (CLOCK) {
-    CLOCK.subscribe((t, dur, sourceId) => {
-      if (sourceId === "B") return;
+  if (BUS) {
+    BUS.onTime((t, dur) => {
       state.currentTime = t;
       state.duration = dur;
-      if (audioEl && !state.playing && Math.abs((audioEl.currentTime || 0) - t) > 0.25) {
-        try { audioEl.currentTime = t; } catch (_) {}
-      }
       updateTimeUI();
+    });
+    BUS.onState((playing, activeId) => {
+      state.playing = playing && activeId === "B";
+      updateUI();
+      if (state.playing) ensureAnimLoop();
     });
   }
 
@@ -329,24 +328,15 @@
     return { totalLinear, gainDb, noiseAmp, rainFade, storm };
   }
 
-  async function ensureAudioGraph() {
-    if (ctx && nodes) return;
-    if (audioInitPromise) return audioInitPromise;
-
-    audioInitPromise = (async () => {
-      audioEl = new Audio(AUDIO_SRC);
-      audioEl.loop = true;
-      audioEl.preload = "auto";
-
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      ctx = new AudioCtx();
-
+  function initChannel(sharedCtx, sharedSrc, sharedMaster) {
+    if (channelReady) return channelReady;
+    ctx = sharedCtx;
+    channelReady = (async () => {
       const blob = new Blob([WORKLET_CODE], { type: "application/javascript" });
       const workletUrl = URL.createObjectURL(blob);
       await ctx.audioWorklet.addModule(workletUrl);
       URL.revokeObjectURL(workletUrl);
 
-      const src = ctx.createMediaElementSource(audioEl);
       const propNode = new AudioWorkletNode(ctx, "analine-iq-prop", {
         numberOfInputs: 1,
         numberOfOutputs: 1,
@@ -354,7 +344,7 @@
       });
 
       propNode.port.onmessage = (e) => {
-        if (e.data && e.data.type === "lightning") {
+        if (e.data && e.data.type === "lightning" && state.playing) {
           state.lightningFlash = 1.0;
           ensureAnimLoop();
         }
@@ -371,12 +361,12 @@
       analyserL.smoothingTimeConstant = 0.65;
       analyserR.smoothingTimeConstant = 0.65;
 
-      src.connect(propNode);
+      sharedSrc.connect(propNode);
       propNode.connect(fadeGain);
       fadeGain.connect(splitter);
       splitter.connect(analyserL, 0);
       splitter.connect(analyserR, 1);
-      fadeGain.connect(ctx.destination);
+      fadeGain.connect(sharedMaster);
 
       nodes = {
         propNode,
@@ -387,25 +377,23 @@
         bufR: new Float32Array(analyserR.fftSize)
       };
 
-      audioEl.addEventListener("loadedmetadata", () => {
-        if (Number.isFinite(audioEl.duration) && audioEl.duration > 0) {
-          state.duration = audioEl.duration;
-          if (CLOCK) CLOCK.setDuration(audioEl.duration);
-        }
-        updateUI();
-      });
-
-      audioEl.addEventListener("timeupdate", () => {
-        if (!state.playing) return;
-        state.currentTime = audioEl.currentTime || 0;
-        if (CLOCK) CLOCK.update(state.currentTime, "B");
-        updateTimeUI();
-      });
-
       applyAudioParams();
     })();
+    return channelReady;
+  }
 
-    return audioInitPromise;
+  if (BUS) {
+    BUS.registerChannel("B", {
+      init: initChannel,
+      setGain(v, now) {
+        if (nodes) nodes.fadeGain.gain.setTargetAtTime(v, now, 0.025);
+      },
+      setActive(playing) {
+        if (nodes && ctx) {
+          nodes.propNode.parameters.get("active").setValueAtTime(playing ? 1 : 0, ctx.currentTime);
+        }
+      }
+    });
   }
 
   function applyAudioParams() {
@@ -420,68 +408,28 @@
     params.get("noiseAmp").setValueAtTime(noiseAmp, now);
     params.get("rainFade").setValueAtTime(rainFade, now);
     params.get("storm").setValueAtTime(storm, now);
-    params.get("active").setValueAtTime(state.playing ? 1 : 0, now);
+    params.get("active").setValueAtTime(BUS && BUS.isPlaying() ? 1 : 0, now);
   }
 
   async function start() {
-    if (state.playing) return;
-    if (window.ANALINE_RADIO_DEMO && window.ANALINE_RADIO_DEMO.stop) {
-      window.ANALINE_RADIO_DEMO.stop();
-    }
-    if (window.ANALINE_RADIO_DEMO_C && window.ANALINE_RADIO_DEMO_C.stop) {
-      window.ANALINE_RADIO_DEMO_C.stop();
-    }
-    await ensureAudioGraph();
-    if (ctx.state === "suspended") {
-      await ctx.resume();
-    }
-    if (stopTimer) {
-      clearTimeout(stopTimer);
-      stopTimer = null;
-    }
-    try {
-      if (CLOCK) {
-        const sharedT = CLOCK.getTime();
-        if (Math.abs((audioEl.currentTime || 0) - sharedT) > 0.12) {
-          audioEl.currentTime = sharedT;
-        }
-      }
-      await audioEl.play();
-      state.playing = true;
-      nodes.fadeGain.gain.setTargetAtTime(1, ctx.currentTime, 0.035);
-    } catch (_) {
-      state.playing = false;
-    }
+    if (!BUS) return;
+    await BUS.playChannel("B");
     applyAudioParams();
-    updateUI();
-    ensureAnimLoop();
   }
 
   async function togglePlay() {
-    if (state.playing) {
-      stop();
+    if (!BUS) return;
+    if (BUS.isPlaying("B")) {
+      BUS.stopAll();
     } else {
       await start();
     }
   }
 
   function stop() {
-    if (!state.playing) return;
-    state.playing = false;
-    if (ctx && nodes) {
-      nodes.fadeGain.gain.setTargetAtTime(0, ctx.currentTime, 0.035);
+    if (BUS && BUS.isPlaying("B")) {
+      BUS.stopAll();
     }
-    if (stopTimer) clearTimeout(stopTimer);
-    stopTimer = setTimeout(() => {
-      if (!state.playing && audioEl) {
-        audioEl.pause();
-      }
-      if (!state.playing && nodes) {
-        applyAudioParams();
-      }
-      stopTimer = null;
-    }, 140);
-    updateUI();
   }
 
   function setMode(mode) {
@@ -969,15 +917,10 @@
     });
 
     progressTrack.addEventListener("click", (e) => {
-      const dur = (CLOCK && CLOCK.getDuration()) || state.duration;
-      if (!dur) return;
+      if (!BUS) return;
       const rect = progressTrack.getBoundingClientRect();
       const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const nextT = ratio * dur;
-      if (audioEl) audioEl.currentTime = nextT;
-      state.currentTime = nextT;
-      if (CLOCK) CLOCK.update(nextT, "B");
-      updateTimeUI();
+      BUS.seek(ratio);
     });
 
     updateUI();

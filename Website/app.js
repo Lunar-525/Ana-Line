@@ -50,8 +50,23 @@
     if (feat.id === "radio-03") {
       return `<div class="radio-demo-mount" id="radioDemoCMount"></div>`;
     }
-    const src = (feat.media && feat.media.src || "").trim();
     const letter = String.fromCharCode(65 + idx);
+    if (feat.media && feat.media.type === "compare") {
+      const leftLabel = feat.media.leftLabel ? feat.media.leftLabel[lang] : "A";
+      const rightLabel = feat.media.rightLabel ? feat.media.rightLabel[lang] : "B";
+      return `
+        <div class="ab-compare" data-pos="50" style="--pos: 50%">
+          <img class="ab-img ab-img-right" src="${feat.media.rightSrc}" alt="${rightLabel}" draggable="false" />
+          <img class="ab-img ab-img-left" src="${feat.media.leftSrc}" alt="${leftLabel}" draggable="false" />
+          <div class="ab-divider" aria-hidden="true">
+            <span class="ab-handle">◀ ▶</span>
+          </div>
+          <span class="ab-label ab-label-left">${leftLabel}</span>
+          <span class="ab-label ab-label-right">${rightLabel}</span>
+        </div>
+      `;
+    }
+    const src = (feat.media && feat.media.src || "").trim();
     if (!src) {
       return buildPlaceholderHTML(mod, feat, idx);
     }
@@ -213,6 +228,34 @@
     if (radioDemoCMount && window.ANALINE_RADIO_DEMO_C) {
       window.ANALINE_RADIO_DEMO_C.mount(radioDemoCMount, lang);
     }
+
+    // Wire up interactive A/B image compare sliders
+    modulesMount.querySelectorAll(".ab-compare").forEach((el) => {
+      let dragging = false;
+      const updatePos = (clientX) => {
+        const rect = el.getBoundingClientRect();
+        const pct = Math.max(0, Math.min(100, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
+        el.style.setProperty("--pos", `${pct.toFixed(2)}%`);
+      };
+
+      el.addEventListener("pointerdown", (e) => {
+        dragging = true;
+        e.stopPropagation();
+        el.setPointerCapture(e.pointerId);
+        updatePos(e.clientX);
+      });
+      el.addEventListener("pointermove", (e) => {
+        if (!dragging) return;
+        e.stopPropagation();
+        updatePos(e.clientX);
+      });
+      el.addEventListener("pointerup", () => {
+        dragging = false;
+      });
+      el.addEventListener("pointercancel", () => {
+        dragging = false;
+      });
+    });
 
     // Fallback check if an image fails to load
     modulesMount.querySelectorAll(".media-stage").forEach((stage) => {

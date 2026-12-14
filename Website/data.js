@@ -187,7 +187,14 @@ window.ANALINE_MODULES = [
           { label: { zh: "离线输出", en: "Offline Export" }, value: { zh: "无损 PNG MOV + PCM 伴音", en: "Lossless PNG MOV + PCM" } },
           { label: { zh: "会话文件", en: "Sessions" }, value: { zh: ".analine 会话保存与恢复", en: ".analine Project Sessions" } }
         ],
-        media: { src: "", slot: "assets/media/terrestrial-01.png" }
+        media: {
+          type: "compare",
+          leftSrc: "assets/media/terrestrial-01-a.jpg",
+          rightSrc: "assets/media/terrestrial-01-b.jpg",
+          leftLabel: { zh: "A · NTSC-M", en: "A · NTSC-M" },
+          rightLabel: { zh: "B · PAL-D/K", en: "B · PAL-D/K" },
+          slot: "assets/media/terrestrial-01.png"
+        }
       },
       {
         id: "tv-02",
@@ -206,7 +213,7 @@ window.ANALINE_MODULES = [
           { label: { zh: "同频干扰", en: "DX Co-Channel" }, value: { zh: "电离层远台与杂波注入", en: "Ionospheric DX & Noise" } },
           { label: { zh: "音画联动", en: "Coupled RF" }, value: { zh: "图像与伴音共用频道损伤", en: "Shared Video & Audio RF" } }
         ],
-        media: { src: "", slot: "assets/media/terrestrial-02.png" }
+        media: { src: "assets/media/terrestrial-02.jpg", slot: "assets/media/terrestrial-02.jpg" }
       },
       {
         id: "tv-03",
