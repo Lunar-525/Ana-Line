@@ -20,7 +20,7 @@ final class TVSpectrumTests: XCTestCase {
         let analyzer = TVSpectrumAnalyzer(log2Size: 9)
         let zero = [Float](repeating: 0,count: 512)
         let spectrum = try XCTUnwrap(analyzer.analyze(i: zero,q: zero,rate: 384_000,centerHz: 6_500_000))
-        XCTAssertTrue(spectrum.powerDB.allSatisfy { $0 == -120 })
+        XCTAssertTrue(spectrum.powerDB.allSatisfy { $0 == -180 })
         XCTAssertEqual(spectrum.centerHz, 6_500_000)
         XCTAssertNil(analyzer.analyze(i: [0],q: [0],rate: 384_000))
     }

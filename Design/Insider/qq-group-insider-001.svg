@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="ANA-LINE Insider 001 QQ Group Avatar">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1d1d1d"/>
+      <stop offset="100%" stop-color="#060606"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Clean full-bleed dark background -->
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+
+  <!-- Official AL icon body, maximized -->
+  <g transform="translate(242 138) scale(2.74) skewX(-13)">
+    <path fill="#f2f2e8" fill-rule="nonzero" d="M0 200 57.5 0H117.5L175 200H125L115 155H57.5L47.5 200ZM67.5 115H105L87.5 45Z"/>
+    <path fill="#f2f2e8" fill-rule="nonzero" d="M132 0H180V155H275V200H132Z"/>
+    <path fill="#d5ed79" fill-rule="nonzero" d="M213 155H275V200H213Z"/>
+  </g>
+
+  <!-- Bottom-right purple Insider corner badge with Bender-Black 001 -->
+  <g>
+    <!-- Dark cutout halo for crisp separation over AL -->
+    <rect x="454" y="622" width="428" height="228" rx="34" fill="#0a0a09"/>
+    <!-- Purple Insider block -->
+    <rect x="468" y="636" width="400" height="200" rx="22" fill="#743df5"/>
+    <!-- Exact Bender-Black 001 vector outlines, optically centered -->
+    <g transform="translate(508.7 671.0) scale(1.22)">
+      <path fill="#ffffff" fill-rule="evenodd" d="M20.85 0.00 L0.00 18.90 L0.00 87.60 L20.85 106.50 L62.40 106.50 L83.25 87.60 L83.25 18.90 L62.40 0.00 Z M54.60 86.25 L31.35 86.25 L61.50 38.10 L61.50 79.95 Z M28.65 20.25 L51.90 20.25 L21.75 68.40 L21.75 26.55 Z M125.10 0.00 L104.25 18.90 L104.25 87.60 L125.10 106.50 L166.65 106.50 L187.50 87.60 L187.50 18.90 L166.65 0.00 Z M158.85 86.25 L135.60 86.25 L165.75 38.10 L165.75 79.95 Z M132.90 20.25 L156.15 20.25 L126.00 68.40 L126.00 26.55 Z M222.60 38.40 L225.75 33.15 L226.20 33.45 L224.25 38.70 L224.25 86.25 L210.60 86.25 L210.60 106.50 L261.15 106.50 L261.15 86.25 L247.50 86.25 L247.50 0.00 L229.20 0.00 L202.50 26.70 L218.40 42.60 Z"/>
+    </g>
+  </g>
+</svg>

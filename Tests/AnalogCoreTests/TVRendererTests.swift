@@ -53,8 +53,7 @@ final class TVRendererTests: XCTestCase {
 
     func testRickrollLoadsAndSeeksWithFinderPATH() async throws {
         try requireFFmpeg()
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Assets/rickroll.mp4")
+        let source = try requireRickroll()
         let renderer = TVRenderer(executableSearchPath: finderPath)
         do {
             let progress = PreparationLog()
@@ -137,8 +136,7 @@ final class TVRendererTests: XCTestCase {
 
     func testRickrollSteadyPlaybackTimings() async throws {
         try requireFFmpeg()
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Assets/rickroll.mp4")
+        let source = try requireRickroll()
         let renderer = TVRenderer(executableSearchPath: finderPath)
         var report = [[String:Any]]()
         do {
@@ -161,7 +159,7 @@ final class TVRendererTests: XCTestCase {
         } catch { await renderer.unloadVideo(); throw error }
         await renderer.unloadVideo()
         let output = try JSONSerialization.data(withJSONObject: report,options: [.prettyPrinted,.sortedKeys])
-        try output.write(to: URL(fileURLWithPath:"/private/tmp/Terrestrial-playback-benchmark.json"))
+        try output.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("Terrestrial-playback-benchmark.json"))
     }
 
     func testInvalidVideoReportsFFmpegDiagnostic() async throws {
@@ -182,8 +180,7 @@ final class TVRendererTests: XCTestCase {
 
     func testRickrollSustainedRealtimeProfile() async throws {
         try requireFFmpeg()
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Assets/rickroll.mp4")
+        let source = try requireRickroll()
         let renderer = TVRenderer(executableSearchPath: finderPath)
         var report = [[String:Any]]()
         do {
@@ -213,13 +210,12 @@ final class TVRendererTests: XCTestCase {
         } catch { await renderer.unloadVideo(); throw error }
         await renderer.unloadVideo()
         try JSONSerialization.data(withJSONObject: report,options: [.prettyPrinted,.sortedKeys])
-            .write(to: URL(fileURLWithPath: "/private/tmp/Terrestrial-sustained-realtime.json"))
+            .write(to: FileManager.default.temporaryDirectory.appendingPathComponent("Terrestrial-sustained-realtime.json"))
     }
 
     func testRickrollPropagationWeatherAndPARealtimeProfile() async throws {
         try requireFFmpeg()
-        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Assets/rickroll.mp4")
+        let source = try requireRickroll()
         let renderer = TVRenderer(executableSearchPath: finderPath)
         var report = [[String:Any]]()
         do {
@@ -255,7 +251,7 @@ final class TVRendererTests: XCTestCase {
         } catch { await renderer.unloadVideo(); throw error }
         await renderer.unloadVideo()
         try JSONSerialization.data(withJSONObject: report,options: [.prettyPrinted,.sortedKeys])
-            .write(to: URL(fileURLWithPath: "/private/tmp/Terrestrial-scene-realtime.json"))
+            .write(to: FileManager.default.temporaryDirectory.appendingPathComponent("Terrestrial-scene-realtime.json"))
     }
 
     func testAnamorphicSourceFitsFourByThreeWithoutStretching() async throws {
@@ -358,5 +354,14 @@ final class TVRendererTests: XCTestCase {
               TVExecutableResolver.find("ffprobe", path: finderPath) != nil else {
             throw XCTSkip("These integration checks require FFmpeg/ffprobe on PATH or in a standard installation folder")
         }
+    }
+
+    private func requireRickroll() throws -> URL {
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Assets/rickroll.mp4")
+        guard FileManager.default.fileExists(atPath: source.path) else {
+            throw XCTSkip("Local test media Assets/rickroll.mp4 is not present")
+        }
+        return source
     }
 }

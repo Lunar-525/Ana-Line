@@ -420,7 +420,7 @@ final class TVMobileProfileTests: XCTestCase {
             }
         }
         let data = try JSONSerialization.data(withJSONObject: rows,options: [.prettyPrinted,.sortedKeys])
-        try data.write(to: URL(fileURLWithPath:"/private/tmp/AnaLine-mobile-profile.json"))
+        try data.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("AnaLine-mobile-profile.json"))
     }
 }
 

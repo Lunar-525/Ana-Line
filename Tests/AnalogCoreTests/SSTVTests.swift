@@ -48,8 +48,13 @@ final class SSTVTests: XCTestCase {
     }
     func testRendererCachingAndSourceReset() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sampleURL = root.appendingPathComponent("Assets/bliss.jpg")
+        guard FileManager.default.fileExists(atPath: sampleURL.path) else {
+            throw XCTSkip("Local test media Assets/bliss.jpg is not present")
+        }
+        let sampleData = try Data(contentsOf: sampleURL)
         let renderer = SSTVRenderer()
-        try await renderer.loadSource(Data(contentsOf: root.appendingPathComponent("Assets/bliss.jpg")))
+        try await renderer.loadSource(sampleData)
         let first = try await renderer.render(SSTVSettings())
         XCTAssertFalse(first.txCached); XCTAssertEqual(first.image.width,320); XCTAssertEqual(first.image.height,240)
         var settings = SSTVSettings(); settings.frequencyOffset = 100
@@ -64,7 +69,7 @@ final class SSTVTests: XCTestCase {
                 CGImageDestinationAddImage(destination,image,nil); XCTAssertTrue(CGImageDestinationFinalize(destination))
             }
         }
-        try await renderer.loadSource(Data(contentsOf: root.appendingPathComponent("Assets/bliss.jpg")))
+        try await renderer.loadSource(sampleData)
         let reset = try await renderer.render(settings)
         XCTAssertFalse(reset.txCached)
     }
@@ -149,8 +154,12 @@ final class SSTVTests: XCTestCase {
     }
     func testLiveRendererSessionInvalidation() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sampleURL = root.appendingPathComponent("Assets/bliss.jpg")
+        guard FileManager.default.fileExists(atPath: sampleURL.path) else {
+            throw XCTSkip("Local test media Assets/bliss.jpg is not present")
+        }
         let renderer = SSTVRenderer()
-        try await renderer.loadSource(Data(contentsOf: root.appendingPathComponent("Assets/bliss.jpg")))
+        try await renderer.loadSource(Data(contentsOf: sampleURL))
         let session = try await renderer.beginTransmission()
         let partial = try await renderer.advanceTransmission(session: session,to: 10,settings: SSTVSettings(),microphone: [],micGain: 0,monitor: true)
         XCTAssertFalse(partial.complete); XCTAssertGreaterThan(partial.rows,0); XCTAssertLessThan(partial.rows,240)

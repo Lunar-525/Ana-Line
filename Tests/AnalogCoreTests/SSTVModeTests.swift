@@ -63,8 +63,13 @@ final class SSTVModeTests: XCTestCase {
     }
     func testModeSwitchResizesInvalidatesCacheAndSessions() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sampleURL = root.appendingPathComponent("Assets/bliss.jpg")
+        guard FileManager.default.fileExists(atPath: sampleURL.path) else {
+            throw XCTSkip("Local test media Assets/bliss.jpg is not present")
+        }
+        let sampleData = try Data(contentsOf: sampleURL)
         let renderer = SSTVRenderer()
-        try await renderer.loadSource(Data(contentsOf: root.appendingPathComponent("Assets/bliss.jpg")))
+        try await renderer.loadSource(sampleData)
         for mode in SSTVMode.allCases {
             var settings = SSTVSettings(); settings.mode = mode
             let result = try await renderer.render(settings)
@@ -82,7 +87,7 @@ final class SSTVModeTests: XCTestCase {
                 XCTFail("Switching modes must invalidate the previous session")
             } catch is CancellationError {} catch { XCTFail("Unexpected error: \(error)") }
             // Make the next loop's mode a fresh cache miss.
-            try await renderer.loadSource(Data(contentsOf: root.appendingPathComponent("Assets/bliss.jpg")))
+            try await renderer.loadSource(sampleData)
         }
     }
 }

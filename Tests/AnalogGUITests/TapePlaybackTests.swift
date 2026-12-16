@@ -154,7 +154,7 @@ final class TapePlaybackTests: XCTestCase {
         let bitmap=try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds,to: bitmap)
         try XCTUnwrap(bitmap.representation(using: .png,properties: [:]))
-            .write(to: URL(fileURLWithPath: "/private/tmp/analine-tape-preview.png"))
+            .write(to: FileManager.default.temporaryDirectory.appendingPathComponent("analine-tape-preview.png"))
         var bright=0
         for y in stride(from: 0,to: bitmap.pixelsHigh,by: 4) {
             for x in stride(from: 0,to: bitmap.pixelsWide,by: 4) {

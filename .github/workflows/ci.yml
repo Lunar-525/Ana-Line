@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "Website/**"
+      - "Design/**"
+      - "Docs/**"
+      - "*.md"
+  pull_request:
+    paths-ignore:
+      - "Website/**"
+      - "Design/**"
+      - "Docs/**"
+      - "*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  swift-core-tests:
+    name: Swift Core Tests (macOS)
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Print Swift version
+        run: swift --version
+
+      - name: Build release targets
+        run: swift build -c release
+
+      - name: Run AnalogCoreTests (release)
+        run: swift test -c release --filter AnalogCoreTests
+
+  radio-server:
+    name: RadioServer (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build AnaLineRadioServer (CMake)
+        run: |
+          cmake -S Server/RadioServer -B build/RadioServer -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/RadioServer --config Release
+
+      - name: Build and run RadioServer integration tests
+        run: |
+          c++ -std=c++20 -Wall -Wextra -Wpedantic -O2 \
+            -IServer/RadioServer/src \
+            Server/RadioServer/tests/server_test.cpp Server/RadioServer/src/server.cpp \
+            -o build/RadioServer/server_test -lpthread
+          ./build/RadioServer/server_test

@@ -1,10 +1,16 @@
 import XCTest
 import AppKit
 import ImageIO
+import Metal
 @testable import AnalogCore
 @testable import AnalogImaging
 
 final class PipelineTests: XCTestCase {
+    private func requireMetal() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("Metal is not available")
+        }
+    }
     private var root: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
     }
@@ -73,9 +79,14 @@ final class PipelineTests: XCTestCase {
         }
     }
     func testGPUAcrossAllBundledPresets() async throws {
+        try requireMetal()
         let library = try LUTLibrary(root: root.appendingPathComponent("Assets/LUTLibrary"))
         let renderer = LUTRenderer()
-        let info = try await renderer.loadSource(root.appendingPathComponent("Assets/bliss.jpg"))
+        let sampleURL = root.appendingPathComponent("Assets/bliss.jpg")
+        guard FileManager.default.fileExists(atPath: sampleURL.path) else {
+            throw XCTSkip("Local test media Assets/bliss.jpg is not present")
+        }
+        let info = try await renderer.loadSource(sampleURL)
         for p in library.presets where FileManager.default.fileExists(atPath: library.root.appendingPathComponent(p.file).path) {
             let result = try await renderer.render(p,library: library)
             let source = CGImageSourceCreateWithData(result.data as CFData,nil)!
@@ -88,6 +99,7 @@ final class PipelineTests: XCTestCase {
         }
     }
     func testSourceICCAndAlpha() async throws {
+        try requireMetal()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder,withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -114,6 +126,7 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(result.alphaComponent,128/255.0,accuracy: 0.005)
     }
     func testPoLUTGPUReference() async throws {
+        try requireMetal()
         let colors: [SIMD3<Float>] = [SIMD3(0.5,0.5,0.5),SIMD3(0.2,0.6,0.1),SIMD3(0.1,0.4,0.9),SIMD3(0.9,0.2,0.1),SIMD3(0.9,0.9,0.9)]
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil,pixelsWide: colors.count,pixelsHigh: 1,bitsPerSample: 8,samplesPerPixel: 3,hasAlpha: false,isPlanar: false,colorSpaceName: .deviceRGB,bytesPerRow: colors.count*3,bitsPerPixel: 24)!
         for (i,color) in colors.enumerated() {

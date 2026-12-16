@@ -439,7 +439,7 @@ final class RadioSceneTests: XCTestCase {
         settings.transmitters.append(RadioSceneTX())
         XCTAssertThrowsError(try settings.validate())
         settings.transmitters.removeLast()
-        while settings.receivers.count < RadioSceneSettings.receiverSlots {
+        while settings.receivers.count < RadioSceneSettings.receiverSlots + RadioSceneSettings.tvReceiverSlots {
             settings.receivers.append(RadioSceneRX())
         }
         let expanded = try whole.process(inputs(settings, start: count + 1024, count: 1024),
@@ -463,6 +463,11 @@ final class RadioSceneTests: XCTestCase {
         XCTAssertGreaterThan(levels.last!, -40)
         XCTAssertTrue(levels.allSatisfy { $0.isFinite && $0 >= -100 })
         settings.receivers[0].enabled = false
+        // Allow the 3 ms exponential de-click ramp to decay below 1e-5 before checking full silence.
+        for _ in 0..<2 {
+            _ = try engine.process(inputs(settings, start: Int(engine.audioCursor), count: 1024),
+                                   count: 1024, settings: settings, measure: false)
+        }
         let muted = try engine.process(inputs(settings, start: Int(engine.audioCursor), count: 1024),
                                        count: 1024, settings: settings, measure: false)
         XCTAssertEqual(muted.receptions[settings.receivers[0].id]!.levelDB, -100, accuracy: 0.01)

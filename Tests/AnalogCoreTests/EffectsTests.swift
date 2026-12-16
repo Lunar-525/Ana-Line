@@ -1,9 +1,15 @@
 import XCTest
 import CoreImage
+import Metal
 @testable import AnalogCore
 @testable import AnalogImaging
 
 final class EffectsTests: XCTestCase {
+    private func requireMetal() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("Metal is not available")
+        }
+    }
     private let bounds = CGRect(x: 0,y: 0,width: 128,height: 128)
     private var srgb: CGColorSpace { CGColorSpace(name: CGColorSpace.sRGB)! }
     private func read(_ image: CIImage) -> [Float] {
@@ -42,6 +48,7 @@ final class EffectsTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(EffectSettings.self,from: JSONEncoder().encode(settings.validated)),settings.validated)
     }
     func testFilmProcessStagesDeterminismAndAlpha() throws {
+        try requireMetal()
         let engine = try AnalogEffects(), source = image(0.25,alpha: 0.4)
         var settings = off(); settings.process.enabled = true
         func render(_ value: EffectSettings) throws -> [Float] {
@@ -69,6 +76,7 @@ final class EffectsTests: XCTestCase {
         XCTAssertEqual(read(try engine.apply(original: transparent,graded: transparent,settings: settings)),read(transparent))
     }
     func testMixEndpointsAndMidpoint() throws {
+        try requireMetal()
         let engine = try AnalogEffects(), original = image(0.25), graded = image(0.75)
         var s = off(); s.lutMix = 0
         let zero = read(try engine.apply(original: original,graded: graded,settings: s))
@@ -83,6 +91,7 @@ final class EffectsTests: XCTestCase {
         }
     }
     func testGrainControlsAndDeterminism() throws {
+        try requireMetal()
         let engine = try AnalogEffects(), source = image(0.5)
         var s = off(); s.grain.amount = 0.8; s.grain.size = 6; s.grain.blur = 0
         func render(_ s: EffectSettings) throws -> [Float] { read(try engine.apply(original: source,graded: source,settings: s)) }
@@ -98,6 +107,7 @@ final class EffectsTests: XCTestCase {
         XCTAssertLessThan(variance(try render(changed)),variance(baseline)*0.6)
     }
     func testGrainCoverageToneResponseAndAlpha() throws {
+        try requireMetal()
         let engine = try AnalogEffects()
         var settings = off(); settings.grain.amount = 1; settings.grain.size = 6
         settings.grain.blur = 0.15
@@ -123,8 +133,12 @@ final class EffectsTests: XCTestCase {
         XCTAssertEqual(read(try engine.apply(original: transparent,graded: transparent,settings: settings)),read(transparent))
     }
     func testGrainFullPreviewPerformance() throws {
+        try requireMetal()
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let source = CIImage(contentsOf: root.appendingPathComponent("Assets/bliss.jpg"),options: [.applyOrientationProperty: true])!
+        let sampleURL = root.appendingPathComponent("Assets/bliss.jpg")
+        guard let source = CIImage(contentsOf: sampleURL,options: [.applyOrientationProperty: true]) else {
+            throw XCTSkip("Local test media Assets/bliss.jpg is not present")
+        }
         let engine = try AnalogEffects(), context = CIContext(options: [.workingColorSpace: srgb])
         var settings = off(); settings.grain.amount = 0.5
         for pass in 0..<2 {
@@ -139,6 +153,7 @@ final class EffectsTests: XCTestCase {
         }
     }
     func testLeakGeometryAndAlpha() throws {
+        try requireMetal()
         let engine = try AnalogEffects(), source = image(0.3,alpha: 0.6)
         var s = off(); s.leak.amount = 0.7
         func render(_ s: EffectSettings) throws -> [Float] { read(try engine.apply(original: source,graded: source,settings: s)) }

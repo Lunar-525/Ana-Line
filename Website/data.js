@@ -27,7 +27,19 @@ window.ANALINE_I18N = {
     placeholderCaption: "MEDIA SLOT · 后期替换为实机截图 / 视频",
     slideHint: "左右滑动或点击箭头翻阅特性",
     channelHero: "总览",
-    channelEngine: "引擎与下载"
+    channelEngine: "引擎与下载",
+    insiderEyebrow: "INSIDER PROGRAM · EARLY ACCESS",
+    insiderTitle: "加入 ANA-LINE Insider | 001",
+    insiderLead: "首批核心体验群现已开放。抢先体验最新构建、在真实影像与声音创作中测试极限表现，并直接向开发者反馈建议。",
+    insiderSpec1Label: "适用平台",
+    insiderSpec1Val: "macOS 13+（Apple Silicon），包含 Radio、Terrestrial、Tape、Film、SSTV、JPEG、3GP 全部七种模式。",
+    insiderSpec2Label: "加入流程",
+    insiderSpec2Val: "填写 1–2 分钟简短申请问卷，提交后页面将自动展示 Insider | 001 QQ 群号与加群验证口令。",
+    insiderSpec3Label: "测试须知",
+    insiderSpec3Val: "Alpha 阶段持续迭代；预编译版首次打开需执行 xattr 解除隔离，视频与 3GP 功能需本机安装 FFmpeg。",
+    insiderApplyBtn: "前往填写申请问卷",
+    insiderQrLabel: "手机扫码填写问卷",
+    insiderQrSub: "SCAN TO APPLY · ~2 MIN"
   },
   en: {
     pageTitle: "ANA-LINE — Analog Imaging & Audio Laboratory",
@@ -51,7 +63,19 @@ window.ANALINE_I18N = {
     placeholderCaption: "MEDIA SLOT · REPLACE WITH CAPTURE / VIDEO",
     slideHint: "Swipe or use arrows to browse features",
     channelHero: "Overview",
-    channelEngine: "Engine & Download"
+    channelEngine: "Engine & Download",
+    insiderEyebrow: "INSIDER PROGRAM · EARLY ACCESS",
+    insiderTitle: "Join ANA-LINE Insider | 001",
+    insiderLead: "Our first early-access cohort is open. Test upcoming builds in real visual & audio workflows and share direct feedback with the developer.",
+    insiderSpec1Label: "Platform",
+    insiderSpec1Val: "macOS 13+ (Apple Silicon), covering all 7 modes: Radio, Terrestrial, Tape, Film, SSTV, JPEG, and 3GP.",
+    insiderSpec2Label: "How to Join",
+    insiderSpec2Val: "Complete a short 1–2 minute questionnaire to receive the Insider | 001 QQ group number and entry pass immediately on submission.",
+    insiderSpec3Label: "Alpha Notes",
+    insiderSpec3Val: "Builds evolve rapidly; prebuilt apps require xattr quarantine removal on first launch, and video / 3GP modes require local FFmpeg.",
+    insiderApplyBtn: "Open Application Form",
+    insiderQrLabel: "Scan with Phone to Apply",
+    insiderQrSub: "SCAN TO APPLY · ~2 MIN"
   }
 };
 

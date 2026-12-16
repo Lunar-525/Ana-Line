@@ -1068,7 +1068,7 @@ final class RadioSceneUITests: XCTestCase {
         model.setEnvironmentMode(.webSDR)
         let preset20m = try XCTUnwrap(RadioWebSDRBandPreset.hfPresets.first { $0.id == "20m" })
         model.applyWebSDRBandPreset(preset20m)
-        XCTAssertEqual(model.webSDR.environmentState.widebandZoom, preset20m.kiwiZoom)
+        XCTAssertEqual(model.webSDR.widebandViewport.serverZoom, preset20m.kiwiZoom)
         XCTAssertEqual(model.settings.receivers[0].tuningHz, preset20m.tuningHz, accuracy: 1)
         XCTAssertEqual(model.settings.receivers[0].mode, .usb)
 

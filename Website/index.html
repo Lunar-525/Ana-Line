@@ -6,11 +6,13 @@
   <title>ANA-LINE — 模拟影像与音频实验工具</title>
   <meta name="description" content="ANA-LINE is an analog imaging and audio laboratory for macOS & iOS: Radio, Terrestrial TV, Tape, Film Darkroom, SSTV, JPEG, and 3GP." />
   <link rel="icon" type="image/svg+xml" href="assets/al-shared.svg" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;1,100;1,200;1,300;1,400&family=Noto+Sans+SC:wght@100;200;300;400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/space-grotesk@5/index.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/jetbrains-mono@5/index.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/jetbrains-mono@5/wght-italic.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/noto-sans-sc@5/index.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/heti@0.9.6/umd/heti.min.css" />
-  <link rel="stylesheet" href="styles.css?v=4" />
+  <link rel="stylesheet" href="styles.css?v=6" />
 </head>
 <body>
   <!-- Film grain, subtle CRT & ambient phosphor layers -->
@@ -150,11 +152,78 @@
     </section>
   </main>
 
+  <!-- INSIDER MODAL -->
+  <div class="insider-modal" id="insiderModal" role="dialog" aria-modal="true" aria-labelledby="insiderModalTitle" hidden>
+    <div class="insider-backdrop" data-insider-close></div>
+    <div class="insider-dialog">
+      <header class="insider-head">
+        <div class="insider-brand">
+          <img src="assets/logos/ana-line-master.svg" alt="ANA-LINE" class="insider-wordmark" />
+          <span class="insider-ch-badge" aria-label="Insider 001">
+            <svg viewBox="0 0 262 107" class="insider-ch-digits" aria-hidden="true">
+              <path fill="#ffffff" fill-rule="evenodd" d="M20.85 0.00 L0.00 18.90 L0.00 87.60 L20.85 106.50 L62.40 106.50 L83.25 87.60 L83.25 18.90 L62.40 0.00 Z M54.60 86.25 L31.35 86.25 L61.50 38.10 L61.50 79.95 Z M28.65 20.25 L51.90 20.25 L21.75 68.40 L21.75 26.55 Z M125.10 0.00 L104.25 18.90 L104.25 87.60 L125.10 106.50 L166.65 106.50 L187.50 87.60 L187.50 18.90 L166.65 0.00 Z M158.85 86.25 L135.60 86.25 L165.75 38.10 L165.75 79.95 Z M132.90 20.25 L156.15 20.25 L126.00 68.40 L126.00 26.55 Z M222.60 38.40 L225.75 33.15 L226.20 33.45 L224.25 38.70 L224.25 86.25 L210.60 86.25 L210.60 106.50 L261.15 106.50 L261.15 86.25 L247.50 86.25 L247.50 0.00 L229.20 0.00 L202.50 26.70 L218.40 42.60 Z"/>
+            </svg>
+          </span>
+        </div>
+        <button type="button" class="insider-close" data-insider-close aria-label="关闭弹窗">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>
+          </svg>
+        </button>
+      </header>
+
+      <div class="insider-body">
+        <div class="insider-copy">
+          <div class="insider-eyebrow" data-i18n="insiderEyebrow">INSIDER PROGRAM · EARLY ACCESS</div>
+          <h2 class="insider-title" id="insiderModalTitle" data-i18n="insiderTitle">加入 ANA-LINE Insider | 001</h2>
+          <p class="insider-lead" data-i18n="insiderLead">
+            首批核心体验群现已开放。抢先体验最新构建、在真实影像与声音创作中测试极限表现，并直接向开发者反馈建议。
+          </p>
+
+          <ul class="insider-specs">
+            <li>
+              <span class="insider-spec-label" data-i18n="insiderSpec1Label">适用平台</span>
+              <span class="insider-spec-val" data-i18n="insiderSpec1Val">macOS 13+（Apple Silicon），包含 Radio、Terrestrial、Tape、Film、SSTV、JPEG、3GP 全部七种模式。</span>
+            </li>
+            <li>
+              <span class="insider-spec-label" data-i18n="insiderSpec2Label">加入流程</span>
+              <span class="insider-spec-val" data-i18n="insiderSpec2Val">填写 1–2 分钟简短申请问卷，提交后页面将自动展示 Insider | 001 QQ 群号与加群验证口令。</span>
+            </li>
+            <li>
+              <span class="insider-spec-label" data-i18n="insiderSpec3Label">测试须知</span>
+              <span class="insider-spec-val" data-i18n="insiderSpec3Val">Alpha 阶段持续迭代；预编译版首次打开需执行 xattr 解除隔离，视频与 3GP 功能需本机安装 FFmpeg。</span>
+            </li>
+          </ul>
+
+          <div class="insider-actions">
+            <a href="https://wj.qq.com/s2/29098393/bvpg/" target="_blank" rel="noopener noreferrer" class="btn-insider-apply">
+              <span data-i18n="insiderApplyBtn">前往填写申请问卷</span>
+              <svg class="ext-arrow" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path d="M2.25 9.75L9.75 2.25M9.75 2.25H3.5M9.75 2.25V8.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="square" stroke-linejoin="miter" />
+              </svg>
+            </a>
+            <span class="insider-url-hint">wj.qq.com/s2/29098393/bvpg/</span>
+          </div>
+        </div>
+
+        <aside class="insider-qr-col">
+          <div class="insider-qr-card">
+            <img src="assets/insider-questionnaire-qr.svg" alt="ANA-LINE Insider 申请问卷二维码" class="insider-qr-img" />
+            <div class="insider-qr-meta">
+              <span class="insider-qr-label" data-i18n="insiderQrLabel">手机扫码填写问卷</span>
+              <span class="insider-qr-sub" data-i18n="insiderQrSub">SCAN TO APPLY · ~2 MIN</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
   <script src="https://cdn.jsdelivr.net/npm/heti@0.9.6/umd/heti-addon.min.js"></script>
-  <script src="data.js?v=8"></script>
+  <script src="data.js?v=9"></script>
   <script src="radio-demo.js?v=6"></script>
   <script src="radio-demo-b.js?v=6"></script>
   <script src="radio-demo-c.js?v=6"></script>
-  <script src="app.js?v=7"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>

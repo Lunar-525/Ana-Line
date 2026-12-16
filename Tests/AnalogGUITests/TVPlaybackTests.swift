@@ -178,7 +178,7 @@ final class TVPlaybackTests: XCTestCase {
         let base = injectStalls ? "Terrestrial-stalled-producer-playback" : visibleWindow ? "Terrestrial-visible-window-playback" : scene ? "Terrestrial-scene-M3Max-playback" : "Terrestrial-M3Max-playback"
         let durationSuffix = requested == nil ? "" : "-\(Int(seconds))s"
         try JSONSerialization.data(withJSONObject: report,options: [.prettyPrinted,.sortedKeys])
-            .write(to: URL(fileURLWithPath: "/private/tmp/\(base)\(durationSuffix).json"))
+            .write(to: FileManager.default.temporaryDirectory.appendingPathComponent("\(base)\(durationSuffix).json"))
     }
 
     func testStandardSwitchUsesImportCachesAndPreservesPlayhead() async throws {

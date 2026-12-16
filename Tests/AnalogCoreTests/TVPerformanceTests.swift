@@ -96,7 +96,7 @@ final class TVPerformanceTests: XCTestCase {
             print("TV benchmark",system.rawValue,row)
         }
         let output = try JSONSerialization.data(withJSONObject: report,options: [.prettyPrinted,.sortedKeys])
-        try output.write(to: URL(fileURLWithPath:"/private/tmp/Terrestrial-benchmark.json"))
+        try output.write(to: FileManager.default.temporaryDirectory.appendingPathComponent("Terrestrial-benchmark.json"))
     }
 
     func testVectorCarrierPreservesReferenceDuringLossAndReacquisition() throws {

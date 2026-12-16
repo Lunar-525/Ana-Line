@@ -1,9 +1,15 @@
 import XCTest
 import CoreImage
+import Metal
 @testable import AnalogCore
 @testable import AnalogImaging
 
 final class FilmLabTests: XCTestCase {
+    private func requireMetal() throws {
+        guard MTLCreateSystemDefaultDevice() != nil else {
+            throw XCTSkip("Metal is not available")
+        }
+    }
     private func developed(_ recipe: FilmLabRecipe = FilmLabRecipe()) -> FilmLabSession {
         var s = FilmLabSession(); s.recipe = recipe
         s.advance(seconds: 1); s.complete(); s.advance(seconds: 600)
@@ -110,6 +116,7 @@ final class FilmLabTests: XCTestCase {
         s.undo(); XCTAssertEqual(s.stage,.drying)
     }
     func testGPUStateMatchesCPUAndAlpha() throws {
+        try requireMetal()
         let renderer = try FilmLabRenderer()
         let bounds = CGRect(x: 0,y: 0,width: 64,height: 48)
         let color: Float = 0.4,alpha: Float = 0.5
@@ -132,6 +139,7 @@ final class FilmLabTests: XCTestCase {
         XCTAssertNotNil(context.createCGImage(try renderer.render(transparent,session: s),from: bounds))
     }
     func testOriginalResolutionExport() async throws {
+        try requireMetal()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder,withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -151,9 +159,13 @@ final class FilmLabTests: XCTestCase {
         XCTAssertEqual(result.extent.width,1800); XCTAssertEqual(result.extent.height,160)
     }
     func testRenderAllStagesAndExportArtifacts() throws {
+        try requireMetal()
         let renderer = try FilmLabRenderer(),context = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.sRGB)!])
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let source = CIImage(contentsOf: root.appendingPathComponent("Assets/bliss.jpg"))!
+        let sampleURL = root.appendingPathComponent("Assets/bliss.jpg")
+        guard let source = CIImage(contentsOf: sampleURL) else {
+            throw XCTSkip("Local test media Assets/bliss.jpg is not present")
+        }
         let scaled = source.transformed(by: CGAffineTransform(scaleX: 640/source.extent.width,y: 640/source.extent.width))
         var s = FilmLabSession()
         for stage in FilmLabStage.allCases {

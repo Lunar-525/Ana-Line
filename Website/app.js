@@ -453,8 +453,48 @@
     channels[clamped].scrollIntoView({ behavior: "smooth" });
   }
 
+  // Insider modal controls
+  const insiderModal = document.getElementById("insiderModal");
+
+  function isInsiderModalOpen() {
+    return Boolean(insiderModal && !insiderModal.hidden);
+  }
+
+  function openInsiderModal() {
+    if (!insiderModal) return;
+    insiderModal.hidden = false;
+    requestAnimationFrame(() => insiderModal.classList.add("is-open"));
+  }
+
+  function closeInsiderModal() {
+    if (!insiderModal || insiderModal.hidden) return;
+    insiderModal.classList.remove("is-open");
+    window.setTimeout(() => {
+      if (!insiderModal.classList.contains("is-open")) {
+        insiderModal.hidden = true;
+      }
+    }, 180);
+  }
+
+  document.querySelectorAll('[data-action="insider"]').forEach((trigger) => {
+    trigger.addEventListener("click", openInsiderModal);
+  });
+
+  if (insiderModal) {
+    insiderModal.querySelectorAll("[data-insider-close]").forEach((closer) => {
+      closer.addEventListener("click", closeInsiderModal);
+    });
+  }
+
   // Keyboard navigation: Up/Down for modules, Left/Right for features
   window.addEventListener("keydown", (e) => {
+    if (isInsiderModalOpen()) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeInsiderModal();
+      }
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
 
