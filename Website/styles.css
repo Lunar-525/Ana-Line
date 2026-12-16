@@ -2068,8 +2068,8 @@ button {
     radial-gradient(circle at 92% 8%, rgba(116, 61, 245, 0.16), transparent 48%),
     radial-gradient(circle at 8% 96%, rgba(213, 237, 121, 0.08), transparent 44%),
     #131512;
-  border: 1px solid rgba(241, 238, 228, 0.18);
-  border-radius: 16px;
+  border: 1px solid rgba(241, 238, 228, 0.2);
+  border-radius: 0;
   box-shadow: 0 32px 80px rgba(0, 0, 0, 0.65);
   transform: translateY(10px) scale(0.985);
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
@@ -2105,7 +2105,7 @@ button {
   justify-content: center;
   height: 24px;
   padding: 0 9px;
-  border-radius: 6px;
+  border-radius: 0;
   background: #743df5;
   box-shadow: 0 0 18px rgba(116, 61, 245, 0.38);
 }
@@ -2119,7 +2119,7 @@ button {
 .insider-close {
   width: 34px;
   height: 34px;
-  border-radius: 8px;
+  border-radius: 0;
   border: 1px solid var(--line);
   background: rgba(241, 238, 228, 0.04);
   color: var(--ink-muted);
@@ -2146,7 +2146,7 @@ button {
   grid-template-columns: 1fr 252px;
   gap: 28px;
   padding: 26px 24px 28px;
-  align-items: center;
+  align-items: start;
 }
 
 .insider-eyebrow {
@@ -2175,7 +2175,7 @@ button {
 
 .insider-specs {
   list-style: none;
-  margin: 0 0 24px;
+  margin: 0;
   padding: 0;
   display: flex;
   flex-direction: column;
@@ -2187,9 +2187,9 @@ button {
   grid-template-columns: 74px 1fr;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: 0;
   background: rgba(241, 238, 228, 0.035);
-  border: 1px solid rgba(241, 238, 228, 0.07);
+  border: 1px solid rgba(241, 238, 228, 0.09);
   font-size: 13px;
   line-height: 1.55;
 }
@@ -2206,25 +2206,71 @@ button {
   color: rgba(241, 238, 228, 0.88);
 }
 
-.insider-actions {
+.insider-qr-col {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+
+.insider-qr-card {
+  width: 100%;
+  background: #0c0d0b;
+  border: 1px solid rgba(241, 238, 228, 0.18);
+  border-radius: 0;
+  padding: 12px 12px 14px;
+  display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 14px;
+  gap: 10px;
+}
+
+.insider-qr-img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 0;
+}
+
+.insider-qr-meta {
+  width: 100%;
+  padding-top: 10px;
+  border-top: 1px solid rgba(241, 238, 228, 0.12);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  text-align: center;
+}
+
+.insider-qr-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.insider-qr-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: #a98bff;
 }
 
 .btn-insider-apply {
+  width: 100%;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 11px 20px;
-  border-radius: 9px;
+  padding: 12px 16px;
+  border-radius: 0;
   background: #743df5;
   color: #ffffff;
   font-size: 14px;
   font-weight: 600;
   text-decoration: none;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow: 0 8px 24px rgba(116, 61, 245, 0.34);
   transition: transform 0.14s ease, background 0.15s ease, box-shadow 0.15s ease;
 }
@@ -2242,57 +2288,9 @@ button {
 
 .insider-url-hint {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   color: var(--ink-dim);
-}
-
-.insider-qr-col {
-  display: flex;
-  justify-content: center;
-}
-
-.insider-qr-card {
-  width: 100%;
-  background: #ffffff;
-  border-radius: 14px;
-  padding: 14px 14px 16px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-}
-
-.insider-qr-img {
-  width: 100%;
-  height: auto;
-  display: block;
-  border-radius: 6px;
-}
-
-.insider-qr-meta {
-  width: 100%;
-  padding-top: 8px;
-  border-top: 1px solid rgba(12, 13, 11, 0.1);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
   text-align: center;
-}
-
-.insider-qr-label {
-  font-size: 13px;
-  font-weight: 700;
-  color: #0c0d0b;
-}
-
-.insider-qr-sub {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  color: #743df5;
 }
 
 @media (max-width: 760px) {
@@ -2311,7 +2309,9 @@ button {
     gap: 4px;
   }
 
-  .insider-qr-card {
-    max-width: 240px;
+  .insider-qr-col {
+    max-width: 260px;
+    width: 100%;
+    margin: 0 auto;
   }
 }
