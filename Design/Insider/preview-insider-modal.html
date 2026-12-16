@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ANA-LINE Insider Modal · 本地预览</title>
+  <link rel="stylesheet" href="../../Website/styles.css?v=10" />
+  <style>
+    body {
+      overflow: auto;
+      background: #0c0d0b;
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .preview-toolbar {
+      position: fixed;
+      top: 16px;
+      left: 16px;
+      z-index: 999;
+      display: flex;
+      gap: 8px;
+    }
+    .preview-btn {
+      padding: 8px 14px;
+      background: #161815;
+      color: #f1eee4;
+      border: 1px solid rgba(241, 238, 228, 0.22);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .preview-btn:hover {
+      border-color: #d5ed79;
+      color: #d5ed79;
+    }
+  </style>
+</head>
+<body>
+  <div class="preview-toolbar">
+    <button type="button" class="preview-btn" id="reopenBtn">打开 Insider 弹窗</button>
+    <button type="button" class="preview-btn" id="toggleLangBtn">切换中/英</button>
+  </div>
+
+  <!-- INSIDER MODAL (auto-opened for preview) -->
+  <div class="insider-modal is-open" id="insiderModal" role="dialog" aria-modal="true" aria-labelledby="insiderModalTitle">
+    <div class="insider-backdrop" data-insider-close></div>
+    <div class="insider-dialog">
+      <div class="insider-code-bg" id="insiderCodeBg" aria-hidden="true">
+        <canvas class="insider-code-trail"></canvas>
+        <canvas class="insider-code-sharp"></canvas>
+      </div>
+
+      <header class="insider-head">
+        <div class="insider-brand">
+          <img src="../../Website/assets/logos/ana-line-master.svg" alt="ANA-LINE" class="insider-wordmark" />
+          <span class="insider-ch-badge" aria-label="Insider 001">
+            <svg viewBox="0 0 262 107" class="insider-ch-digits" aria-hidden="true">
+              <path fill="#ffffff" fill-rule="evenodd" d="M20.85 0.00 L0.00 18.90 L0.00 87.60 L20.85 106.50 L62.40 106.50 L83.25 87.60 L83.25 18.90 L62.40 0.00 Z M54.60 86.25 L31.35 86.25 L61.50 38.10 L61.50 79.95 Z M28.65 20.25 L51.90 20.25 L21.75 68.40 L21.75 26.55 Z M125.10 0.00 L104.25 18.90 L104.25 87.60 L125.10 106.50 L166.65 106.50 L187.50 87.60 L187.50 18.90 L166.65 0.00 Z M158.85 86.25 L135.60 86.25 L165.75 38.10 L165.75 79.95 Z M132.90 20.25 L156.15 20.25 L126.00 68.40 L126.00 26.55 Z M222.60 38.40 L225.75 33.15 L226.20 33.45 L224.25 38.70 L224.25 86.25 L210.60 86.25 L210.60 106.50 L261.15 106.50 L261.15 86.25 L247.50 86.25 L247.50 0.00 L229.20 0.00 L202.50 26.70 L218.40 42.60 Z"/>
+            </svg>
+          </span>
+        </div>
+        <button type="button" class="insider-close" data-insider-close aria-label="关闭弹窗">
+          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/>
+          </svg>
+        </button>
+      </header>
+
+      <div class="insider-body">
+        <div class="insider-copy">
+          <div class="insider-eyebrow" data-i18n="insiderEyebrow">INSIDER PROGRAM · EARLY ACCESS</div>
+          <h2 class="insider-title" id="insiderModalTitle" data-i18n="insiderTitle">加入 ANA-LINE Insider | 001</h2>
+          <p class="insider-lead" data-i18n="insiderLead">
+            首批核心体验群现已开放。抢先体验最新构建、在真实影像与声音创作中测试极限表现，并直接向开发者反馈建议。作为首批 Insider，你的反馈将直接影响 ANA-LINE 未来的功能与设计方向。
+          </p>
+
+          <ul class="insider-specs">
+            <li>
+              <span class="insider-spec-label" data-i18n="insiderSpec1Label">适用平台</span>
+              <span class="insider-spec-val" data-i18n="insiderSpec1Val">macOS 13+（Apple Silicon），包含 Radio、Terrestrial、Tape、Film、SSTV、JPEG、3GP 全部七种模式。</span>
+            </li>
+            <li>
+              <span class="insider-spec-label" data-i18n="insiderSpec2Label">加入流程</span>
+              <span class="insider-spec-val" data-i18n="insiderSpec2Val">填写 1–2 分钟简短申请问卷，提交后页面将自动展示 Insider | 001 QQ 群号与加群验证口令。</span>
+            </li>
+            <li>
+              <span class="insider-spec-label" data-i18n="insiderSpec3Label">测试须知</span>
+              <span class="insider-spec-val" data-i18n="insiderSpec3Val">Alpha 阶段持续迭代；预编译版首次打开需执行 xattr 解除隔离，视频与 3GP 功能需本机安装 FFmpeg。</span>
+            </li>
+          </ul>
+        </div>
+
+        <aside class="insider-qr-col">
+          <div class="insider-qr-card">
+            <img src="../../Website/assets/insider-questionnaire-qr.svg?v=2" alt="ANA-LINE Insider 申请问卷二维码" class="insider-qr-img" />
+            <div class="insider-qr-meta">
+              <span class="insider-qr-label" data-i18n="insiderQrLabel">手机扫码填写问卷</span>
+              <span class="insider-qr-sub" data-i18n="insiderQrSub">SCAN TO APPLY · ~2 MIN</span>
+            </div>
+          </div>
+          <a href="https://wj.qq.com/s2/29098393/bvpg/" target="_blank" rel="noopener noreferrer" class="btn-insider-apply">
+            <span data-i18n="insiderApplyBtn">前往填写申请问卷</span>
+            <svg class="ext-arrow" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+              <path d="M2.25 9.75L9.75 2.25M9.75 2.25H3.5M9.75 2.25V8.5" stroke="currentColor" stroke-width="1.45" stroke-linecap="square" stroke-linejoin="miter" />
+            </svg>
+          </a>
+          <span class="insider-url-hint">wj.qq.com/s2/29098393/bvpg/</span>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <script src="../../Website/data.js?v=10"></script>
+  <script src="../../Website/insider-code-bg.js?v=2"></script>
+  <script>
+    const modal = document.getElementById("insiderModal");
+    const codeCtrl = window.createInsiderCodeController(document.getElementById("insiderCodeBg"));
+    let lang = "zh";
+    function openModal() {
+      modal.hidden = false;
+      requestAnimationFrame(() => {
+        modal.classList.add("is-open");
+        codeCtrl.start();
+      });
+    }
+    function closeModal() {
+      modal.classList.remove("is-open");
+      codeCtrl.stop();
+      setTimeout(() => { if (!modal.classList.contains("is-open")) modal.hidden = true; }, 180);
+    }
+    codeCtrl.start();
+    document.getElementById("reopenBtn").addEventListener("click", openModal);
+    modal.querySelectorAll("[data-insider-close]").forEach((el) => el.addEventListener("click", closeModal));
+    window.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModal(); });
+    document.getElementById("toggleLangBtn").addEventListener("click", () => {
+      lang = lang === "zh" ? "en" : "zh";
+      const dict = window.ANALINE_I18N[lang];
+      document.querySelectorAll("[data-i18n]").forEach((el) => {
+        const k = el.getAttribute("data-i18n");
+        if (dict[k]) el.textContent = dict[k];
+      });
+    });
+  </script>
+</body>
+</html>

@@ -455,6 +455,9 @@
 
   // Insider modal controls
   const insiderModal = document.getElementById("insiderModal");
+  const insiderCodeCtrl = typeof window.createInsiderCodeController === "function"
+    ? window.createInsiderCodeController(document.getElementById("insiderCodeBg"))
+    : { start() {}, stop() {} };
 
   function isInsiderModalOpen() {
     return Boolean(insiderModal && !insiderModal.hidden);
@@ -463,12 +466,16 @@
   function openInsiderModal() {
     if (!insiderModal) return;
     insiderModal.hidden = false;
-    requestAnimationFrame(() => insiderModal.classList.add("is-open"));
+    requestAnimationFrame(() => {
+      insiderModal.classList.add("is-open");
+      insiderCodeCtrl.start();
+    });
   }
 
   function closeInsiderModal() {
     if (!insiderModal || insiderModal.hidden) return;
     insiderModal.classList.remove("is-open");
+    insiderCodeCtrl.stop();
     window.setTimeout(() => {
       if (!insiderModal.classList.contains("is-open")) {
         insiderModal.hidden = true;

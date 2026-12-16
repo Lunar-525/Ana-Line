@@ -12,7 +12,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/jetbrains-mono@5/wght-italic.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/noto-sans-sc@5/index.css" />
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/heti@0.9.6/umd/heti.min.css" />
-  <link rel="stylesheet" href="styles.css?v=7" />
+  <link rel="stylesheet" href="styles.css?v=11" />
 </head>
 <body>
   <!-- Film grain, subtle CRT & ambient phosphor layers -->
@@ -156,6 +156,12 @@
   <div class="insider-modal" id="insiderModal" role="dialog" aria-modal="true" aria-labelledby="insiderModalTitle" hidden>
     <div class="insider-backdrop" data-insider-close></div>
     <div class="insider-dialog">
+      <!-- Dense uniform-speed crisp code + blurred trailing phosphor wake -->
+      <div class="insider-code-bg" id="insiderCodeBg" aria-hidden="true">
+        <canvas class="insider-code-trail"></canvas>
+        <canvas class="insider-code-sharp"></canvas>
+      </div>
+
       <header class="insider-head">
         <div class="insider-brand">
           <img src="assets/logos/ana-line-master.svg" alt="ANA-LINE" class="insider-wordmark" />
@@ -177,7 +183,7 @@
           <div class="insider-eyebrow" data-i18n="insiderEyebrow">INSIDER PROGRAM · EARLY ACCESS</div>
           <h2 class="insider-title" id="insiderModalTitle" data-i18n="insiderTitle">加入 ANA-LINE Insider | 001</h2>
           <p class="insider-lead" data-i18n="insiderLead">
-            首批核心体验群现已开放。抢先体验最新构建、在真实影像与声音创作中测试极限表现，并直接向开发者反馈建议。
+            首批核心体验群现已开放。抢先体验最新构建、在真实影像与声音创作中测试极限表现，并直接向开发者反馈建议。作为首批 Insider，你的反馈将直接影响 ANA-LINE 未来的功能与设计方向。
           </p>
 
           <ul class="insider-specs">
@@ -217,10 +223,11 @@
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/heti@0.9.6/umd/heti-addon.min.js"></script>
-  <script src="data.js?v=9"></script>
+  <script src="data.js?v=10"></script>
   <script src="radio-demo.js?v=6"></script>
   <script src="radio-demo-b.js?v=6"></script>
   <script src="radio-demo-c.js?v=6"></script>
-  <script src="app.js?v=8"></script>
+  <script src="insider-code-bg.js?v=2"></script>
+  <script src="app.js?v=9"></script>
 </body>
 </html>
