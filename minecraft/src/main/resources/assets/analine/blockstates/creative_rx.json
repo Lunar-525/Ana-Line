@@ -1,1 +1,8 @@
-{"variants":{"":{"model":"analine:block/creative_rx"}}}
+{
+  "variants": {
+    "facing=north": { "model": "analine:block/creative_rx" },
+    "facing=east":  { "model": "analine:block/creative_rx", "y": 90 },
+    "facing=south": { "model": "analine:block/creative_rx", "y": 180 },
+    "facing=west":  { "model": "analine:block/creative_rx", "y": 270 }
+  }
+}

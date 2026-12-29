@@ -16,6 +16,17 @@ with ZipFile(jar) as archive:
     assert 'assets/analine/blockstates/signal_test.json' in names
     assert 'assets/analine/blockstates/creative_tx.json' in names
     assert 'assets/analine/blockstates/creative_rx.json' in names
+    for asset in (
+        'assets/analine/models/block/creative_tx.json',
+        'assets/analine/models/block/creative_tx_lower.json',
+        'assets/analine/models/block/creative_tx_upper.json',
+        'assets/analine/models/block/creative_rx.json',
+        'assets/analine/textures/block/creative_tx_cabinet.png',
+        'assets/analine/textures/block/creative_tx_front.png',
+        'assets/analine/textures/block/creative_tx_interior.png',
+        'assets/analine/textures/block/creative_rx.png',
+    ):
+        assert asset in names, asset
     assert 'org/analine/mc/SignalTest.class' in names
     assert 'org/analine/mc/BridgeRuntime.class' in names
     assert 'org/analine/mc/radio/RadioBlocks.class' in names

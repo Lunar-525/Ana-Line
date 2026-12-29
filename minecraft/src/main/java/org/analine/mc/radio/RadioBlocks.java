@@ -11,9 +11,9 @@ public final class RadioBlocks {
     public static final String BLOCK_ENTITY_NAME = "radio_device";
 
     public static final Block CREATIVE_TX_BLOCK = RadioVersionCompat.createRadioBlock(
-            BlockBehaviour.Properties.of().strength(1.5f).lightLevel(state -> 4), true);
+            BlockBehaviour.Properties.of().strength(1.5f).lightLevel(state -> 4).noOcclusion(), true);
     public static final Block CREATIVE_RX_BLOCK = RadioVersionCompat.createRadioBlock(
-            BlockBehaviour.Properties.of().strength(1.5f).lightLevel(state -> 4), false);
+            BlockBehaviour.Properties.of().strength(1.5f).lightLevel(state -> 4).noOcclusion(), false);
 
     public static volatile BlockEntityType<RadioBlockEntity> BLOCK_ENTITY_TYPE;
 
