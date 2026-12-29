@@ -2,11 +2,13 @@
   "1.20.1": {
     "version": "0.92.2+1.20.1",
     "registry": "2.3.3+1802ada577",
-    "sha256": "4500f844c45573d039d68d3963c9885aa9de7712670216e0ad3e5df16c6770fc"
+    "sha256": "4500f844c45573d039d68d3963c9885aa9de7712670216e0ad3e5df16c6770fc",
+    "lifecycle": "2.2.22+1802ada577"
   },
   "1.21.1": {
     "version": "0.116.1+1.21.1",
     "registry": "5.2.0+34f5d91419",
-    "sha256": "7389421e498a2cf1a3fcc821af30ffdc7e3b154ba62475d2d9c8b708420faabe"
+    "sha256": "7389421e498a2cf1a3fcc821af30ffdc7e3b154ba62475d2d9c8b708420faabe",
+    "lifecycle": "2.6.0+0865547519"
   }
 }

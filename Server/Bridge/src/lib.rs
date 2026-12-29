@@ -63,6 +63,8 @@ impl Drop for Registration {
 }
 
 fn serve(mut socket: TcpStream, worlds: Worlds) -> io::Result<()> {
+    // Accepted sockets can inherit nonblocking mode on macOS and Windows.
+    socket.set_nonblocking(false)?;
     socket.set_read_timeout(Some(TIMEOUT))?;
     socket.set_write_timeout(Some(TIMEOUT))?;
     socket.set_nodelay(true)?;
@@ -239,6 +241,8 @@ mod tests {
         let mut input = BufReader::new(socket);
         assert_eq!(line(&mut input).unwrap(), "WELCOME 1");
         assert!(line(&mut input).unwrap().starts_with("REGISTERED "));
+        writeln!(input.get_mut(), "PING").unwrap();
+        assert_eq!(line(&mut input).unwrap(), "PONG");
         assert_eq!(analine_bridge_worlds(), 1);
         analine_bridge_stop();
         assert_eq!(analine_bridge_worlds(), 0);

@@ -24,6 +24,7 @@ dependencies {
             def api = new groovy.json.JsonSlurper().parse(rootProject.file('fabric-api.json'))[mc]
             modImplementation "net.fabricmc:fabric-loader:$release"
             modImplementation "net.fabricmc.fabric-api:fabric-registry-sync-v0:${api.registry}"
+            modImplementation "net.fabricmc.fabric-api:fabric-lifecycle-events-v1:${api.lifecycle}"
             break
         case 'forge': forge "net.minecraftforge:forge:${mc}-${release}"; break
         case 'neoforge': neoForge "net.neoforged:neoforge:$release"; break
