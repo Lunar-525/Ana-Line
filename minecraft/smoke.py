@@ -36,7 +36,9 @@ cmd = ['gradle', '--no-daemon', '--configure-on-demand', '--console=plain',
        '-Ploom.platform=' + args.loader, '-Psmoke', ':' + args.mc + ':runServer']
 if production:
     cmd = ['sh', 'run.sh', 'nogui']
-proc = subprocess.Popen(cmd, cwd=run if production else None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+env = os.environ.copy()
+env['ANALINE_BRIDGE_ENABLED'] = 'false'
+proc = subprocess.Popen(cmd, cwd=run if production else None, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, text=True, start_new_session=True)
 timer = threading.Timer(1200, lambda: os.killpg(proc.pid, signal.SIGTERM))
 timer.start()

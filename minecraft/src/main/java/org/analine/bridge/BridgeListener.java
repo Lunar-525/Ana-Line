@@ -1,0 +1,14 @@
+package org.analine.bridge;
+
+import java.util.List;
+import java.util.UUID;
+
+public interface BridgeListener {
+    default void onStateChanged(BridgeState previous, BridgeState current) {}
+    default void onWelcome(WelcomeInfo welcome) {}
+    default void onWorldRegistered(WorldInfo world, long revision, List<DeviceRecord> existingDevices) {}
+    default void onDeviceUpdated(DeviceRecord device) {}
+    default void onDeviceRemoved(UUID deviceId, UUID worldId, String dimension) {}
+    default void onDeviceSnapshot(UUID worldId, String dimension, List<DeviceRecord> devices) {}
+    default void onError(String code, String message) {}
+}

@@ -1047,9 +1047,10 @@ enum RadioEnvironmentMode: String, CaseIterable, Equatable, Sendable {
     case local
     case webSDR
     case daw
+    case mcHost
 
-    /// True when the local 16-TX / 4-RX RF simulation engine is active (both Local RF and DAW Mode).
-    var usesLocalRF: Bool { self == .local || self == .daw }
+    /// True when the local 16-TX / 4-RX RF simulation engine is active (Local RF, DAW Mode, and MC Host).
+    var usesLocalRF: Bool { self == .local || self == .daw || self == .mcHost }
 }
 
 @MainActor
@@ -1133,6 +1134,7 @@ final class RadioSceneModel: ObservableObject {
     let webSDR = RadioWebSDRManager()
     let daw = RadioDAWManager()
     let multiplayer = RadioMultiplayerManager()
+    let mcHost = RadioMCHostManager()
     let multiplayerStreamBuffer = RadioSceneStreamBuffer()
     private(set) var multiplayerClockOffsetSamples: Int64 = 0
     private(set) var multiplayerSourceStarts: [UUID: Int64] = [:]
@@ -1610,6 +1612,11 @@ final class RadioSceneModel: ObservableObject {
         environmentMode = mode
         webSDR.setEnvironmentActive(mode == .webSDR)
         daw.setActive(mode == .daw)
+        if mode == .mcHost {
+            mcHost.startHost()
+        } else if previous == .mcHost {
+            mcHost.stopHost()
+        }
 
         if mode == .daw {
             if daw.muteLocalMonitorInDAW {
@@ -1630,6 +1637,12 @@ final class RadioSceneModel: ObservableObject {
                 cachedBox.clearDisplays()
                 RadioWebSDRDirectoryStore.shared.refreshIfStale()
                 clock.status = L("Switched electromagnetic environment to Online WebSDR.")
+            } else if mode == .mcHost {
+                if previous == .webSDR {
+                    state?.clearDisplays()
+                    cachedBox.clearDisplays()
+                }
+                clock.status = L("MC Host active · Waiting for Minecraft worlds on 127.0.0.1:19841.")
             } else {
                 if previous == .webSDR {
                     state?.clearDisplays()
@@ -1645,7 +1658,8 @@ final class RadioSceneModel: ObservableObject {
         switch environmentMode {
         case .local: setEnvironmentMode(.webSDR)
         case .webSDR: setEnvironmentMode(.daw)
-        case .daw: setEnvironmentMode(.local)
+        case .daw: setEnvironmentMode(.mcHost)
+        case .mcHost: setEnvironmentMode(.local)
         }
     }
 

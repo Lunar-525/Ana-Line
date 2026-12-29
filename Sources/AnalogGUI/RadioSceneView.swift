@@ -299,6 +299,8 @@ private struct RadioSceneTransport: View {
 
             if model.environmentMode == .local {
                 RadioMultiplayerButton(manager: model.multiplayer)
+            } else if model.environmentMode == .mcHost {
+                RadioMCHostButton(manager: model.mcHost)
             }
 
             if model.environmentMode.usesLocalRF {

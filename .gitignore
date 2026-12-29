@@ -9,6 +9,7 @@
 .swiftpm/
 /build/
 /iOS/build/
+/Server/BridgeServer/target/
 DerivedData/
 *.xcuserstate
 xcuserdata/

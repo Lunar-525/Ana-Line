@@ -1,0 +1,16 @@
+[package]
+name = "analine-bridge-server"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+description = "ANA-LINE Minecraft Bridge WebSocket Server (Phase 1)"
+
+[lib]
+name = "analine_bridge_server"
+path = "src/lib.rs"
+
+[[bin]]
+name = "analine-bridge-server"
+path = "src/main.rs"
+
+[dependencies]

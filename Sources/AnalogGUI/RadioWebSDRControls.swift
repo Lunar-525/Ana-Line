@@ -15,6 +15,7 @@ struct RadioEnvironmentModeButton: View {
     @ObservedObject var model: RadioSceneModel
     @ObservedObject var webSDRState: RadioWebSDRSlotState
     @ObservedObject var dawManager: RadioDAWManager
+    @ObservedObject var mcHostManager: RadioMCHostManager
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
 
@@ -24,6 +25,7 @@ struct RadioEnvironmentModeButton: View {
         self.model = model
         self.webSDRState = model.webSDR.environmentState
         self.dawManager = model.daw
+        self.mcHostManager = model.mcHost
     }
 
     private var mode: RadioEnvironmentMode { model.environmentMode }
@@ -41,6 +43,9 @@ struct RadioEnvironmentModeButton: View {
             }
         case .daw:
             return dawManager.totalConnectedCount > 0 ? Color.green : Color(red: 0.96, green: 0.68, blue: 0.22)
+        case .mcHost:
+            if mcHostManager.errorMessage != nil { return Color.red }
+            return mcHostManager.sessions > 0 ? Color.green : Color(red: 0.96, green: 0.68, blue: 0.22)
         }
     }
 
@@ -49,6 +54,7 @@ struct RadioEnvironmentModeButton: View {
         case .local: return "dot.radiowaves.left.and.right"
         case .webSDR: return "globe"
         case .daw: return "waveform.path.ecg.rectangle"
+        case .mcHost: return "cube.transparent"
         }
     }
 
@@ -57,6 +63,7 @@ struct RadioEnvironmentModeButton: View {
         case .local: return L("Local RF")
         case .webSDR: return L("WebSDR")
         case .daw: return L("DAW Mode")
+        case .mcHost: return L("MC Host")
         }
     }
 
@@ -86,13 +93,24 @@ struct RadioEnvironmentModeButton: View {
                 return L("Waiting VST…")
             }
             return "\(txCount) TX · \(rxCount) RX"
+        case .mcHost:
+            if mcHostManager.starting {
+                return L("Starting…")
+            }
+            if mcHostManager.errorMessage != nil {
+                return L("Error")
+            }
+            if mcHostManager.sessions == 0 {
+                return L("Waiting MC…")
+            }
+            return "\(mcHostManager.sessions) MC · \(mcHostManager.devices.count)D"
         }
     }
 
     private var helpText: String {
         switch mode {
         case .local:
-            return L("Local RF simulation active · Click to switch between Local RF, WebSDR, and DAW Mode")
+            return L("Local RF simulation active · Click to switch between Local RF, WebSDR, DAW Mode, and MC Host")
         case .webSDR:
             if let server = webSDRState.server {
                 return String(format: L("Active WebSDR environment: %@ · Click to switch environment mode"), server.name)
@@ -100,6 +118,8 @@ struct RadioEnvironmentModeButton: View {
             return L("WebSDR electromagnetic environment active · Click to switch environment mode")
         case .daw:
             return L("DAW Mode active · Bridges 16 TX & 4 RX slots with AnaLine Radio TX/RX VST3/AU plugins via lock-free shared memory")
+        case .mcHost:
+            return L("MC Host active · Hosts local ANA-LINE Bridge Server (ws://127.0.0.1:19841/ws) for Minecraft worlds")
         }
     }
 
@@ -119,6 +139,11 @@ struct RadioEnvironmentModeButton: View {
                 model.setEnvironmentMode(.daw)
             } label: {
                 Label(L("DAW Mode (VST3 / AU Bridge)"), systemImage: mode == .daw ? "checkmark.circle.fill" : "waveform.path.ecg.rectangle")
+            }
+            Button {
+                model.setEnvironmentMode(.mcHost)
+            } label: {
+                Label(L("MC Host (Minecraft Bridge)"), systemImage: mode == .mcHost ? "checkmark.circle.fill" : "cube.transparent")
             }
         } label: {
             HStack(spacing: 6) {

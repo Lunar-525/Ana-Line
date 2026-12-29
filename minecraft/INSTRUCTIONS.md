@@ -36,8 +36,14 @@ Forge 1.21.1 的 Loom 开发服仍有 Java 模块冲突。用官方安装器和�
 
 ## 五、Bridge 接入前核对
 
-先读 [Radio 多人协议](../Docs/Radio-Multiplayer-Protocol.md) 和 [现有 C++ 协议实现](../Server/RadioServer/src/protocol.hpp)。
-Phase 1 计划对接 Rust Server。接手时先确认 Rust 服务所在仓库、版本和握手格式，记录与现有协议的差异。
+已阅读 [Radio 多人协议](../Docs/Radio-Multiplayer-Protocol.md) 和 [现有 C++ 协议实现](../Server/RadioServer/src/protocol.hpp)。
+Phase 1 已在本仓库新建零外部依赖的 Rust Bridge Server（`Server/BridgeServer`，版本 `0.1.0`，WebSocket 子协议 `analine-bridge.v1`，默认端口 `19841`），并在 [Bridge 协议文档](../Docs/Bridge-Protocol.md) 中完整记录了握手、版本区间协商、心跳、世界注册、设备状态同步格式及其与 `analine-radio-mp/1` 的差异。
+
+Phase 1 验证范围：
+- `Server/BridgeServer`：`cargo test`（4 项单元测试 + 2 项集成测试）全部通过。
+- Java SDK（`minecraft/src/main/java/org/analine/bridge/`）：已验证 `--release 17`（class major 61）与 `--release 21`（class major 65）编译通过。
+- 端到端验证：`python3 minecraft/test_bridge.py` 实测 Rust Server ↔ Java SDK 握手、协议版本协商/拒绝、鉴权拒绝、心跳保活、断线指数退避重连与自动重同步、世界注册及多客户端设备 UUID 分配/更新/快照/移除广播全部通过。
+- 注：本地环境未安装 Gradle，五目标 Mod JAR 的完整编译与 `verify.py` 校验由 GitHub Actions `minecraft.yml`（已新增 `bridge` 任务）执行。
 
 ## 六、许可与资产
 
@@ -58,12 +64,12 @@ Phase 1 计划对接 Rust Server。接手时先确认 Rust 服务所在仓库、
 
 ### Phase 1 — ANA-LINE Bridge
 
-- [ ] Java SDK
-- [ ] Rust Server 握手
-- [ ] 协议版本协商
-- [ ] 心跳与断线重连
-- [ ] 世界注册
-- [ ] 设备 UUID 与状态同步
+- [x] Java SDK
+- [x] Rust Server 握手
+- [x] 协议版本协商
+- [x] 心跳与断线重连
+- [x] 世界注册
+- [x] 设备 UUID 与状态同步
 
 ### Phase 2 — 第一台无线电
 

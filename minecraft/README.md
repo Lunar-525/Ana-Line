@@ -1,4 +1,4 @@
-# ANA-LINE Minecraft · Phase 0
+# ANA-LINE Minecraft · Phase 0–1
 
 [开发路线与接手说明](INSTRUCTIONS.md)
 
@@ -57,6 +57,22 @@ python3 smoke.py 1.21.1 forge --forge-installer ~/Downloads/forge-1.21.1-52.0.28
 ```
 
 另外四个目标用 Loom 的 runServer。成功标准为启动完成、放置方块、条件执行返回 ANALINE_OK、正常停服。服务器测试没有覆盖客户端渲染、存档重载或在线玩家登录。
+
+## Bridge Server 与 Phase 1 端到端测试
+
+Rust Bridge Server 位于 `../Server/BridgeServer`（零外部依赖，默认监听 `127.0.0.1:19841`，协议见 [Bridge-Protocol.md](../Docs/Bridge-Protocol.md)）。
+运行以下命令可一次性执行 Rust 单元/集成测试、Java 17/21 SDK 编译校验及实时 WebSocket 端到端测试：
+
+```sh
+python3 test_bridge.py
+```
+
+在 Minecraft 服务端中，Mod 默认会自动连接本机 ANA-LINE App 的 **Radio → MC Host**（`ws://127.0.0.1:19841/ws`），无需手动配置任何 JVM 参数；如未开启 MC Host，Mod 会在后台静默退避重连，不影响离线单人或 Phase 0 验收。如需覆盖地址、设置令牌或关闭自动连接，可使用：
+
+```sh
+ANALINE_BRIDGE_URL=ws://127.0.0.1:19841/ws ANALINE_BRIDGE_TOKEN=optional-secret
+# 或关闭自动连接：ANALINE_BRIDGE_ENABLED=false
+```
 
 ## 许可与版权
 

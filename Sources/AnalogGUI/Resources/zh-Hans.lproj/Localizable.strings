@@ -1526,3 +1526,17 @@
 "Click 'Run Suite' or 'Current Scene' to measure real-time DSP latency" = "点击「运行全套」或「测试当前场景」开始测量实时 DSP 延迟";
 "NTSC-M UHF Ch 14 (471.25 MHz)" = "NTSC-M UHF 14 频道（471.25 MHz）";
 "NTSC-M UHF Ch 36 (603.25 MHz)" = "NTSC-M UHF 36 频道（603.25 MHz）";
+
+/* Radio Minecraft Host Mode */
+"MC Host" = "MC 主机";
+"MC Host (Minecraft Bridge)" = "MC 主机（Minecraft 桥接）";
+"Minecraft Host" = "Minecraft 主机";
+"Waiting MC…" = "等待 MC 连接…";
+"MC Host active · Waiting for Minecraft worlds on 127.0.0.1:19841." = "MC 主机模式已启动 · 正在 127.0.0.1:19841 等待 Minecraft 世界连接。";
+"Start the built-in ANA-LINE Bridge Server so local Minecraft worlds with the ANA-LINE mod connect automatically." = "启动内置 ANA-LINE Bridge 服务，装有 ANA-LINE 模组的本地 Minecraft 世界将自动连接并同步。";
+"Allow LAN Minecraft servers (0.0.0.0)" = "允许局域网 Minecraft 服务端连接 (0.0.0.0)";
+"Auth Token (optional)" = "认证令牌（可选）";
+"Starting…" = "启动中…";
+"Start MC Host" = "启动 MC 主机";
+"Stop MC Host" = "停止 MC 主机";
+"Waiting for Minecraft… Open a world with the ANA-LINE mod and place a Signal Test block." = "等待 Minecraft 连接… 打开装有 ANA-LINE 模组的世界并放置 Signal Test 方块即可自动同步。";

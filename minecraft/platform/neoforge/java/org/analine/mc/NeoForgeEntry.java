@@ -9,6 +9,7 @@ import net.neoforged.neoforge.registries.DeferredRegister;
 @Mod(SignalTest.MOD)
 public final class NeoForgeEntry {
     public NeoForgeEntry(IEventBus bus) {
+        BridgeRuntime.configureLoader("neoforge");
         var blocks = DeferredRegister.createBlocks(SignalTest.MOD);
         var items = DeferredRegister.createItems(SignalTest.MOD);
         blocks.register(SignalTest.NAME, () -> SignalTest.BLOCK);

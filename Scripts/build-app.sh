@@ -29,6 +29,12 @@ if [ -f Server/RadioServer/src/main.cpp ]; then
         -o build/RadioServer/AnaLineRadioServer -lpthread
     cp build/RadioServer/AnaLineRadioServer "$APP/MacOS/AnaLineRadioServer"
 fi
+if [ -f Server/BridgeServer/Cargo.toml ] && command -v cargo >/dev/null 2>&1; then
+    mkdir -p build/BridgeServer
+    (cd Server/BridgeServer && cargo build --release)
+    cp Server/BridgeServer/target/release/analine-bridge-server build/BridgeServer/AnaLineBridgeServer
+    cp build/BridgeServer/AnaLineBridgeServer "$APP/MacOS/AnaLineBridgeServer"
+fi
 sed -e "s/__APP_VERSION__/$APP_VERSION/g" -e "s/__BUILD_ID__/$BUILD_ID/g" -e "s/__BUILD_TIME__/$BUILD_TIME/g" \
     -e "s/__BUILD_CONFIGURATION__/$BUILD_CONFIGURATION/g" Scripts/Info.plist > "$APP/Info.plist"
 # The local sample is excluded from version control.

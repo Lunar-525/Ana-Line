@@ -15,6 +15,8 @@ with ZipFile(jar) as archive:
     assert names.intersection(metadata.values()) == {metadata[loader]}
     assert 'assets/analine/blockstates/signal_test.json' in names
     assert 'org/analine/mc/SignalTest.class' in names
+    assert 'org/analine/mc/BridgeRuntime.class' in names
+    assert 'org/analine/bridge/AnaLineBridgeClient.class' in names
     for key, cls in entry.items():
         assert (f'org/analine/mc/{cls}.class' in names) == (key == loader)
     for name in names:

@@ -10,6 +10,7 @@ import net.minecraftforge.registries.ForgeRegistries;
 @Mod(SignalTest.MOD)
 public final class ForgeEntry {
     public ForgeEntry() {
+        BridgeRuntime.configureLoader("forge");
         var bus = FMLJavaModLoadingContext.get().getModEventBus();
         var blocks = DeferredRegister.create(ForgeRegistries.BLOCKS, SignalTest.MOD);
         var items = DeferredRegister.create(ForgeRegistries.ITEMS, SignalTest.MOD);
