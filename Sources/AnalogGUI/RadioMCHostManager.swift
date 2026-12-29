@@ -215,6 +215,8 @@ final class RadioMCHostProcess: @unchecked Sendable {
 private final class MCBridgeEngineRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var wsTask: URLSessionWebSocketTask?
+    private var heartbeatTask: Task<Void, Never>?
+    private var managedTXIDs = Set<UUID>()
     private var managedRXIDs = Set<UUID>()
     private var activeWorldMeta: (worldId: String, dimension: String)?
     private var rxSeqByDevice: [UUID: UInt32] = [:]
@@ -223,14 +225,15 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
 
     var isStreaming: Bool {
         lock.lock()
-        let v = active && wsTask != nil && !managedRXIDs.isEmpty
+        let v = active && wsTask != nil && (!managedRXIDs.isEmpty || !managedTXIDs.isEmpty)
         lock.unlock()
         return v
     }
 
-    func setManagedRX(_ ids: Set<UUID>, world: (String, String)?) {
+    func setManagedStations(txIDs: Set<UUID>, rxIDs: Set<UUID>, world: (String, String)?) {
         lock.lock()
-        managedRXIDs = ids
+        managedTXIDs = txIDs
+        managedRXIDs = rxIDs
         activeWorldMeta = world
         lock.unlock()
     }
@@ -270,17 +273,52 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
             task.send(.string(text)) { _ in }
         }
         receiveNext(task: task, streamBuffer: streamBuffer)
+
+        // Keep-alive ping every 4 seconds so BridgeServer's 15s heartbeat sweeper never evicts us
+        let pingTask = Task.detached { [weak self] in
+            var seq = 1
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard let self, let currentTask = self.activeTask(matching: task) else { break }
+                let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
+                let pingEnv: [String: Any] = [
+                    "type": "ping",
+                    "reqId": "host-ping-\(seq)",
+                    "ts": nowMs,
+                    "payload": ["t0": nowMs]
+                ]
+                seq += 1
+                if let data = try? JSONSerialization.data(withJSONObject: pingEnv),
+                   let text = String(data: data, encoding: .utf8) {
+                    currentTask.send(.string(text)) { _ in }
+                }
+            }
+        }
+        lock.lock()
+        heartbeatTask = pingTask
+        lock.unlock()
+    }
+
+    private func activeTask(matching expected: URLSessionWebSocketTask) -> URLSessionWebSocketTask? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard active, let current = wsTask, current === expected else { return nil }
+        return current
     }
 
     func disconnect() {
         lock.lock()
         let task = wsTask
+        let ping = heartbeatTask
         wsTask = nil
+        heartbeatTask = nil
         active = false
+        managedTXIDs.removeAll()
         managedRXIDs.removeAll()
         rxSeqByDevice.removeAll()
         lastTelemetryAtByDevice.removeAll()
         lock.unlock()
+        ping?.cancel()
         task?.cancel(with: .normalClosure, reason: nil)
     }
 
@@ -401,6 +439,52 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
         }
     }
 
+    func pushTXFrame(
+        txID: UUID,
+        spectrum: TVSpectrum?,
+        powerDBm: Float
+    ) {
+        lock.lock()
+        guard active, let task = wsTask, managedTXIDs.contains(txID) else {
+            lock.unlock()
+            return
+        }
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let lastTel = lastTelemetryAtByDevice[txID] ?? 0
+        guard (nowNs &- lastTel) >= 100_000_000 else { // 10 Hz
+            lock.unlock()
+            return
+        }
+        lastTelemetryAtByDevice[txID] = nowNs
+        let worldMeta = activeWorldMeta
+        lock.unlock()
+
+        let (_, snrDb, wfBins) = computeTelemetry(levelDB: 0.0, spectrum: spectrum)
+        let sText = String(format: "TX %.0fdBm", powerDBm)
+        var payload: [String: Any] = [
+            "deviceId": txID.uuidString.lowercased(),
+            "dimension": worldMeta?.dimension ?? "minecraft:overworld",
+            "rssiDbm": Double(powerDBm),
+            "snrDb": snrDb,
+            "sUnits": min(15.0, max(0.0, Double(powerDBm) / 5.0)),
+            "sText": sText,
+            "overloaded": false,
+            "waterfall": wfBins
+        ]
+        if let wid = worldMeta?.worldId {
+            payload["worldId"] = wid
+        }
+        let env: [String: Any] = [
+            "type": "device_telemetry",
+            "ts": Int64(Date().timeIntervalSince1970 * 1000.0),
+            "payload": payload
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: env),
+           let text = String(data: data, encoding: .utf8) {
+            task.send(.string(text)) { _ in }
+        }
+    }
+
     private func computeTelemetry(levelDB: Float, spectrum: TVSpectrum?) -> (Double, Double, [Int]) {
         let binCount = 64
         guard let power = spectrum?.powerDB, !power.isEmpty else {
@@ -471,6 +555,14 @@ final class RadioMCHostManager: ObservableObject {
             overloaded: overloaded,
             spectrum: spectrum
         )
+    }
+
+    nonisolated func pushTXFrame(
+        txID: UUID,
+        spectrum: TVSpectrum?,
+        powerDBm: Float
+    ) {
+        relay.pushTXFrame(txID: txID, spectrum: spectrum, powerDBm: powerDBm)
     }
 
     deinit {
@@ -623,8 +715,7 @@ final class RadioMCHostManager: ObservableObject {
 
         managedTXIDs = newTXIDs
         managedRXIDs = newRXIDs
-        relay.setManagedRX(newRXIDs, world: world.map { ($0.worldId, $0.dimension) })
-        model.multiplayerStreamBuffer.setActiveStreams(newTXIDs)
+        relay.setManagedStations(txIDs: newTXIDs, rxIDs: newRXIDs, world: world.map { ($0.worldId, $0.dimension) })
         model.applyMultiplayerScene(next)
 
         if (!newTXIDs.isEmpty || !newRXIDs.isEmpty) && !model.clock.playing {

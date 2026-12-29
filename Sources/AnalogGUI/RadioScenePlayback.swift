@@ -911,6 +911,11 @@ final class RadioSceneProducer: @unchecked Sendable {
                     }
                 }
                 if let mcHost = self.mcHost, mcHost.isEngineStreaming {
+                    for tx in settings.transmitters where tx.enabled {
+                        if let spec = frame.transmitSpectra[tx.id] {
+                            mcHost.pushTXFrame(txID: tx.id, spectrum: spec, powerDBm: tx.powerDBm)
+                        }
+                    }
                     for rx in normalReceivers {
                         if let rec = frame.receptions[rx.id] {
                             mcHost.pushRXFrame(
