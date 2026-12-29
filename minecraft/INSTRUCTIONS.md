@@ -1,0 +1,94 @@
+# ANA-LINE Minecraft Mod 开发交接
+
+## 一、当前进度
+
+工作分支为 `mc/phase-0`。Phase 0 尚缺五个目标的单人世界验收。先从 P0 开始。
+复选框表示已验证的进度。按版本记录结果，全部目标通过后再勾选整项。
+
+## 二、支持矩阵
+
+| MC 版本 | Fabric | Forge | NeoForge | 优先级 |
+| --- | --- | --- | --- | --- |
+| 1.20.1 | ✅ | ✅ | — | P0 |
+| 1.21.1 | ✅ | ✅ | ✅ | P1 |
+
+加载器版本见 [targets.json](targets.json)，Fabric 依赖见 [fabric-api.json](fabric-api.json)。
+
+## 三、工程入口
+
+在 `minecraft/` 目录工作。JDK 21、Gradle 8.12.1、Python 3.11+。Stonecutter 管理版本，Architectury Loom 处理加载器构建，使用 Mojang 映射。
+共享代码在 `src/main/java/`，资源在 `src/main/resources/`，平台注册与元数据在 `platform/<loader>/`。
+构建和运行命令见 [README](README.md)。[CI 工作流](../.github/workflows/minecraft.yml) 构建五个 JAR，执行 verify.py 并生成 Prism 包。
+
+## 四、验收记录与下一步
+
+五个目标已完成构建、独立服启动、放置和读回 `analine:signal_test`，日志返回 `ANALINE_OK`。测试未覆盖在线认证或玩家登录。
+Forge 1.21.1 的 Loom 开发服仍有 Java 模块冲突。用官方安装器和构建后的 JAR 验证，其他四个目标使用 Loom 开发服。
+本地沙箱测试使用了禁用 Unix 域套接字探测的临时 Loom 副本。仓库与 CI 使用原版。
+
+打开 Prism 的 `ANA-LINE WIP` 分组，每个实例分别新建允许命令的创造世界，执行 `/give @s analine:signal_test`。
+检查物品名、放置后的模型和发光效果，保存退出后重进，确认方块仍在。记录构建提交、日志和异常。
+
+| 单人世界 | Fabric | Forge | NeoForge |
+| --- | --- | --- | --- |
+| 1.20.1 | 待测 | 待测 | — |
+| 1.21.1 | 待测 | 待测 | 待测 |
+
+## 五、Bridge 接入前核对
+
+先读 [Radio 多人协议](../Docs/Radio-Multiplayer-Protocol.md) 和 [现有 C++ 协议实现](../Server/RadioServer/src/protocol.hpp)。
+Phase 1 计划对接 Rust Server。接手时先确认 Rust 服务所在仓库、版本和握手格式，记录与现有协议的差异。
+
+## 六、许可与资产
+
+代码和构建脚本采用 AGPL-3.0-only。原创美术、音频和品牌资产为 Copyright © 2026 Selenic Luna. All Rights Reserved.
+遵守 [Mod 版权规范](../Docs/MC-Mod-Asset-Copyright-Instructions.md)。不要提交可编辑美术原稿。
+新增加载器时保留双轨许可声明并用 verify.py 检查最终 JAR。第三方素材单独记录在 [第三方许可说明](../THIRD_PARTY_NOTICES.md)。
+
+## 七、实际开发路线
+
+### Phase 0 — 验证工程架构
+
+- [x] 创建多加载器工程
+- [x] 接入 Stonecutter
+- [x] Fabric 和 Forge 同时注册测试方块
+- [x] 验证独立服务器启动
+- [ ] 验证单人世界
+- [x] 建立自动构建矩阵
+
+### Phase 1 — ANA-LINE Bridge
+
+- [ ] Java SDK
+- [ ] Rust Server 握手
+- [ ] 协议版本协商
+- [ ] 心跳与断线重连
+- [ ] 世界注册
+- [ ] 设备 UUID 与状态同步
+
+### Phase 2 — 第一台无线电
+
+- [ ] 放置收发信机
+- [ ] 调节频率
+- [ ] 设置发射功率
+- [ ] PTT
+- [ ] S 表
+- [ ] 实时语音收发
+- [ ] 接入现有 ANA-LINE Radio
+
+### Phase 3 — 电磁环境
+
+- [ ] Seed 地形预测
+- [ ] 存档地形修正
+- [ ] 天线系统
+- [ ] 本底噪声
+- [ ] 信道干扰
+- [ ] 传播路径缓存
+
+### Phase 4 — 模拟电视与工业联动
+
+- [ ] CVBS
+- [ ] 摄像机
+- [ ] CRT
+- [ ] 模拟电视发射机
+- [ ] 外部音视频源
+- [ ] 工业设备电磁干扰
