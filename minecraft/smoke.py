@@ -1,8 +1,9 @@
-"""Use a disposable, localhost-only Loom server. Run from minecraft/."""
+"""Use a disposable, localhost-only server. Run from minecraft/."""
 import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import threading
@@ -12,17 +13,30 @@ cli.add_argument('mc')
 cli.add_argument('loader')
 cli.add_argument('--accept-eula', required=True, action='store_true',
                  help='I agree to https://aka.ms/MinecraftEULA')
+cli.add_argument('--forge-installer', type=Path, help='Official Forge installer JAR for 1.21.1')
 args = cli.parse_args()
 targets = json.loads(Path('targets.json').read_text())
 if args.loader not in targets[args.mc]:
     cli.error('Unsupported loader')
 run = Path('versions', args.mc, 'run', 'smoke-' + args.loader)
+production = args.mc == '1.21.1' and args.loader == 'forge'
+if production:
+    if not args.forge_installer or not args.forge_installer.is_file():
+        cli.error('Forge 1.21.1 requires --forge-installer pointing to the 52.0.28 installer')
+    subprocess.run(['gradle', '--configure-on-demand', '-Ploom.platform=forge', ':1.21.1:build'], check=True)
+    subprocess.run(['python3', 'verify.py', args.mc, args.loader], check=True)
 run.mkdir(parents=True, exist_ok=False)
+if production:
+    subprocess.run(['java', '-jar', str(args.forge_installer.resolve()), '--installServer'], cwd=run, check=True)
+    (run / 'mods').mkdir(exist_ok=True)
+    shutil.copy2('versions/1.21.1/build/forge/libs/analine-1.21.1-forge-0.1.0.jar', run / 'mods')
 (run / 'eula.txt').write_text('eula=true\n')
-(run / 'server.properties').write_text('server-ip=127.0.0.1\nserver-port=0\nlevel-type=minecraft:flat\nview-distance=3\nsimulation-distance=3\n')
+(run / 'server.properties').write_text('server-ip=127.0.0.1\nserver-port=0\nview-distance=3\nsimulation-distance=3\n')
 cmd = ['gradle', '--no-daemon', '--configure-on-demand', '--console=plain',
        '-Ploom.platform=' + args.loader, '-Psmoke', ':' + args.mc + ':runServer']
-proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+if production:
+    cmd = ['sh', 'run.sh', 'nogui']
+proc = subprocess.Popen(cmd, cwd=run if production else None, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT, text=True, start_new_session=True)
 timer = threading.Timer(1200, lambda: os.killpg(proc.pid, signal.SIGTERM))
 timer.start()

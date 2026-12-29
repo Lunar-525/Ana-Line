@@ -45,3 +45,13 @@ python3 prism.py "$HOME/Library/Application Support/PrismLauncher" --jars ./jars
 CI 的 ANA-LINE-WIP-Prism 压缩包包含已配置的独立数据目录 PrismLauncher、安装脚本和 jars。
 使用已有启动器时，在解压目录按上述命令运行脚本合并分组，切勿直接覆盖原有 instgroups.json。
 使用独立数据目录时，可以在启动 Prism 时用 --dir 指向解压后的 PrismLauncher 目录。
+
+### Forge 1.21.1 的服务端验证
+
+当前 Loom 的 1.21.1 Forge 开发服启动路径存在 Java 模块冲突。此组合改用官方 Forge 52.0.28 安装器，在新目录中安装独立服并加载构建后的 JAR。请先从 Forge 官网取得对应版本的官方安装器，确认同意 EULA 后执行以下命令。
+
+```sh
+python3 smoke.py 1.21.1 forge --forge-installer ~/Downloads/forge-1.21.1-52.0.28-installer.jar --accept-eula
+```
+
+另外四个目标用 Loom 的 runServer。成功标准为启动完成、放置方块、条件执行返回 ANALINE_OK、正常停服。服务器测试没有覆盖客户端渲染、存档重载或在线玩家登录。
