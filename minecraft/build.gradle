@@ -44,9 +44,7 @@ processResources {
 }
 
 if (loader == 'fabric') {
-    loom {
-        accessWidenerPath = rootProject.file('platform/fabric/resources/analine.accesswidener')
-    }
+    loom.accessWidenerPath.set(rootProject.file('platform/fabric/resources/analine.accesswidener'))
 }
 
 if (providers.gradleProperty('smoke').isPresent()) {
