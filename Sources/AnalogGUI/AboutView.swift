@@ -4,6 +4,7 @@ struct AnaLineAboutCommands: Commands {
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
+        BridgeCommands()
         CommandGroup(replacing: .appInfo) {
             Button(L("About Ana-Line")) { openWindow(id: "about") }
         }

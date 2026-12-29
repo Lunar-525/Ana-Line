@@ -13,6 +13,7 @@ if [ "$#" -gt 1 ]; then
     printf 'Usage: sh Scripts/build-app.sh [release|debug]\n' >&2
     exit 2
 fi
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release --lib --manifest-path Server/Bridge/Cargo.toml --target-dir build/Bridge
 swift build -c "$BUILD_CONFIGURATION"
 BIN_DIR=$(swift build -c "$BUILD_CONFIGURATION" --show-bin-path)
 APP="build/AnaLine.app/Contents"
@@ -20,6 +21,9 @@ APP_VERSION=${APP_VERSION:-0.2.0-alpha.1}
 BUILD_ID=$(printf '%X' "$(date +%s)")
 BUILD_TIME=$(date '+%Y-%m-%d %H:%M:%S %z')
 mkdir -p "$APP/MacOS" "$APP/Resources"
+mkdir -p "$APP/Frameworks"
+cp build/Bridge/release/libanaline_bridge.dylib "$APP/Frameworks/"
+codesign --force --sign - "$APP/Frameworks/libanaline_bridge.dylib"
 cp "$BIN_DIR/AnaLine" "$APP/MacOS/AnaLine.next"
 mv -f "$APP/MacOS/AnaLine.next" "$APP/MacOS/AnaLine"
 if [ -f Server/RadioServer/src/main.cpp ]; then

@@ -1,0 +1,46 @@
+name: ANA-LINE Bridge
+on:
+  push:
+    paths: ['Server/Bridge/**', 'Sources/AnalogGUI/BridgeCommands.swift', 'Sources/AnalogGUI/AboutView.swift', 'Scripts/build-app.sh', '.github/workflows/bridge.yml', 'minecraft/src/main/java/org/analine/bridge/**', 'minecraft/tests/**']
+  pull_request:
+    paths: ['Server/Bridge/**', 'minecraft/**', 'Sources/AnalogGUI/BridgeCommands.swift', 'Scripts/build-app.sh', '.github/workflows/bridge.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  standalone:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --manifest-path Server/Bridge/Cargo.toml
+      - run: cargo build --release --locked --manifest-path Server/Bridge/Cargo.toml
+      - shell: bash
+        run: |
+          mkdir dist
+          cp LICENSE dist/
+          if [ "$RUNNER_OS" = Windows ]; then ext=.exe; else ext=; fi
+          cp Server/Bridge/target/release/analine-bridge$ext dist/
+          if [ "$RUNNER_OS" != Windows ]; then chmod +x dist/analine-bridge; fi
+          tar -czf bridge.tar.gz -C dist .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: analine-bridge-${{ runner.os }}-${{ runner.arch }}
+          path: bridge.tar.gz
+  mac-app:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh Scripts/build-app.sh debug
+      - run: |
+          codesign --verify --deep build/AnaLine.app
+          python3 - <<'PY'
+          import ctypes
+          bridge = ctypes.CDLL('build/AnaLine.app/Contents/Frameworks/libanaline_bridge.dylib')
+          bridge.analine_bridge_start.restype = ctypes.c_uint16
+          assert bridge.analine_bridge_start(0) != 0
+          bridge.analine_bridge_stop()
+          PY

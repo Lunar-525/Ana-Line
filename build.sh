@@ -12,7 +12,7 @@ Usage: ./build.sh [--release | --debug] [--test] [--open]
   --help     Show this help.
 
 Output: build/AnaLine.app
-Requires macOS and a Swift 6 toolchain. FFmpeg is a runtime dependency.
+Requires macOS, Swift 6 and Rust stable with Cargo. FFmpeg is a runtime dependency.
 EOF
 }
 
