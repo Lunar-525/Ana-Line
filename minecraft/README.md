@@ -55,3 +55,14 @@ python3 smoke.py 1.21.1 forge --forge-installer ~/Downloads/forge-1.21.1-52.0.28
 ```
 
 另外四个目标用 Loom 的 runServer。成功标准为启动完成、放置方块、条件执行返回 ANALINE_OK、正常停服。服务器测试没有覆盖客户端渲染、存档重载或在线玩家登录。
+
+## 许可与版权
+
+源代码、构建脚本和文档使用 [GNU AGPLv3](../LICENSE)（AGPL-3.0-only）。
+
+`assets/analine/` 下的原创美术、模型、音频和品牌资产不在 AGPLv3 授权范围内。
+Copyright © 2026 Selenic Luna. All Rights Reserved.
+
+分发修改版时请移除或替换官方美术与品牌标识。整合包收录及原创资源包的使用范围见
+[Mod 资产许可](src/main/resources/assets/analine/LICENSE)、[美术版权声明](../LICENSE-ASSETS.txt)
+和[商标政策](../TRADEMARK.md)。第三方资源遵循各自的许可。

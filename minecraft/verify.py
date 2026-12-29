@@ -25,6 +25,11 @@ with ZipFile(jar) as archive:
             json.loads(archive.read(name))
     raw = archive.read(metadata[loader]).decode()
     assert mc in raw and '${' not in raw
+    meta = json.loads(raw) if loader == 'fabric' else tomllib.loads(raw)
+    assert meta['license'] == 'AGPL-3.0-only (Code), All Rights Reserved (Assets)'
+    for notice in ('LICENSE', 'LICENSE-ASSETS.txt', 'TRADEMARK.md', 'assets/analine/LICENSE'):
+        source = Path('src/main/resources' if notice.startswith('assets/') else '..') / notice
+        assert notice in names and archive.read(notice) == source.read_bytes(), notice
     if loader != 'fabric':
-        assert tomllib.loads(raw)['mods'][0]['modId'] == 'analine'
+        assert meta['mods'][0]['modId'] == 'analine'
 print(jar)

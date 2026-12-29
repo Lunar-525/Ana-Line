@@ -45,3 +45,10 @@ processResources {
 if (providers.gradleProperty('smoke').isPresent()) {
     loom.runs.server.runDir("run/smoke-$loader")
 }
+
+// Loom remaps the jar with its notices intact. verify.py checks the final archive.
+tasks.named('jar') {
+    from(rootProject.file('../LICENSE'))
+    from(rootProject.file('../LICENSE-ASSETS.txt'))
+    from(rootProject.file('../TRADEMARK.md'))
+}

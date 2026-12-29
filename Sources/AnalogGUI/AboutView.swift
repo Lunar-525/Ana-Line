@@ -49,6 +49,11 @@ struct AnaLineAboutView: View {
             Link("OnAir contributors: https://github.com/adswill/OnAir/blob/main/CONTRIBUTORS.md",
                  destination: URL(string: "https://github.com/adswill/OnAir/blob/main/CONTRIBUTORS.md")!)
                 .font(.caption2)
+            Text("Copyright © 2026 Selenic Luna · Artwork & Brand Marks: All Rights Reserved")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.top, 4)
         }
         .padding(40)
         .frame(width: 440)

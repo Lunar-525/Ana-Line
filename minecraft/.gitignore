@@ -4,3 +4,13 @@ run/
 versions/
 *.log
 __pycache__/
+# Proprietary raw art sources (keep local or in a private repository)
+*.bbmodel
+*.aseprite
+*.ase
+*.psd
+*.psb
+*.xcf
+*.kra
+*.blend
+*.blend1

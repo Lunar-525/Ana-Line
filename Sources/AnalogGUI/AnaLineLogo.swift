@@ -1,3 +1,9 @@
+// Copyright © 2026 Selenic Luna.
+// The AnaLine / ANA-LINE wordmarks and vector artwork paths in this file are
+// proprietary brand marks (All Rights Reserved) and are NOT granted under GNU
+// AGPLv3 (see LICENSE-ASSETS.txt and TRADEMARK.md; GNU AGPLv3 §7(c), §7(e)).
+// Forks distributing modified versions must remove or replace these brand marks.
+
 import SwiftUI
 
 extension EditingTool {

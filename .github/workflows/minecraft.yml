@@ -52,6 +52,8 @@ jobs:
           merge-multiple: true
       - name: Prepare Prism profiles and local installer
         run: |
+          cp LICENSE LICENSE-ASSETS.txt TRADEMARK.md bundle/
+          cp minecraft/src/main/resources/assets/analine/LICENSE bundle/LICENSE-MOD-ASSETS.txt
           cp minecraft/{prism.py,targets.json,fabric-api.json,README.md} bundle/
           python3 bundle/prism.py bundle/PrismLauncher --jars bundle/jars
           python3 - <<'PY'

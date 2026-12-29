@@ -1,0 +1,19 @@
+Copyright © 2026 Selenic Luna. All Rights Reserved.
+
+All original artwork, textures, 3D models, block/item icons, GUI graphics,
+particles, sounds, and brand marks under `assets/analine/` are proprietary
+assets of Selenic Luna and are NOT covered by the GNU AGPLv3 license that
+applies to the mod's source code.
+
+Without prior written permission from Selenic Luna:
+  - You may NOT copy, modify, extract, redistribute, sublicense, or reuse
+    these assets in other mods, forks, resource packs, or commercial works.
+  - Forks distributing modified builds of the AGPLv3 source code must remove
+    or replace these proprietary assets and official brand marks.
+
+Permitted community uses:
+  - Unmodified official builds of ANA-LINE may be included in public modpacks
+    with attribution and without rehosting outside official distribution platforms.
+  - Players may create and distribute original, from-scratch resource packs
+    targeting ANA-LINE asset paths, provided no original ANA-LINE textures or
+    models are copied or redistributed.

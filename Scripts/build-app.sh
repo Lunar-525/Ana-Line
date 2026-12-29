@@ -38,7 +38,7 @@ fi
 cp Design/Icon/AnaLine.icns "$APP/Resources/AnaLine.icns"
 cp -R Assets/FilmLuts "$APP/Resources/"
 cp -R Assets/LUTLibrary "$APP/Resources/"
-cp LICENSE THIRD_PARTY_NOTICES.md "$APP/Resources/"
+cp LICENSE LICENSE-ASSETS.txt TRADEMARK.md THIRD_PARTY_NOTICES.md "$APP/Resources/"
 mkdir -p "$APP/Resources/ThirdParty/CHOWTape"
 cp ThirdParty/CHOWTape/LICENSE ThirdParty/CHOWTape/NOTICE.md "$APP/Resources/ThirdParty/CHOWTape/"
 mkdir -p "$APP/Resources/ThirdParty/OnAir"

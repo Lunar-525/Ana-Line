@@ -238,9 +238,10 @@ iOS 会话格式与 macOS `.analine` 不直接兼容；当前也不包含桌面�
 - [使用说明与命令行配方](Docs/Usage.md)（部分 GUI 描述保留旧版流程，以当前界面和上述专项文档为准）
 - [待处理技术债](Docs/Technical-debt.md)、[参考项目](Docs/References.md)
 
-## 许可
+## 许可与版权
 
-原创代码、文档与设计文件采用 **[GNU AGPLv3](LICENSE)**（中文译文见 [LICENSE_zh-cn.txt](LICENSE_zh-cn.txt)，为非官方译文，以英文原文为准）。
+- **原创代码与文档**：采用 **[GNU AGPLv3](LICENSE)**（中文译文见 [LICENSE_zh-cn.txt](LICENSE_zh-cn.txt)，为非官方译文，以英文原文为准）。
+- **原创美术、品牌标识与设计文件**：**Copyright © 2026 Selenic Luna. All Rights Reserved.** `Design/`、`Website/assets/`、官方图标与截图，以及 `Sources/AnalogGUI/AnaLineLogo.swift`、`Sources/AnalogGUI/AsyncAlterMark.swift` 中的官方品牌矢量图形**不在 GNU AGPLv3 授权范围内**。未经书面许可，禁止复制、修改、再分发或用于其他项目/商业用途；修改版分发须移除或替换官方品牌标识。详见 [LICENSE-ASSETS.txt](LICENSE-ASSETS.txt) 与 [TRADEMARK.md](TRADEMARK.md)。
 
 第三方 LUT 与素材保留各自许可，**不在本项目的 AGPL 授权范围内**：来源、许可证与参考用途汇总于[第三方许可说明](THIRD_PARTY_NOTICES.md)与[参考项目列表](Docs/References.md)。部分 LUT 上游仅提供集合级许可声明，单项资源的权利链仍未核实。
 
