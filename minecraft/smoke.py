@@ -19,7 +19,7 @@ if args.loader not in targets[args.mc]:
 run = Path('versions', args.mc, 'run', 'smoke-' + args.loader)
 run.mkdir(parents=True, exist_ok=False)
 (run / 'eula.txt').write_text('eula=true\n')
-(run / 'server.properties').write_text('server-ip=127.0.0.1\nserver-port=0\nview-distance=3\nsimulation-distance=3\n')
+(run / 'server.properties').write_text('server-ip=127.0.0.1\nserver-port=0\nlevel-type=minecraft:flat\nview-distance=3\nsimulation-distance=3\n')
 cmd = ['gradle', '--no-daemon', '--configure-on-demand', '--console=plain',
        '-Ploom.platform=' + args.loader, '-Psmoke', ':' + args.mc + ':runServer']
 proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -32,8 +32,8 @@ try:
         print(line, end='', flush=True)
         if 'Done (' in line and not started:
             started = True
-            proc.stdin.write('setblock 0 90 0 analine:signal_test\n'
-                             'execute if block 0 90 0 analine:signal_test run say ANALINE_OK\nstop\n')
+            proc.stdin.write('setblock ~ 90 ~ analine:signal_test\n'
+                             'execute if block ~ 90 ~ analine:signal_test run say ANALINE_OK\nstop\n')
             proc.stdin.flush()
         if started and '[Server] ANALINE_OK' in line:
             passed = True

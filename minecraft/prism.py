@@ -1,6 +1,8 @@
 """Create five ANA-LINE instances while Prism is closed."""
 import argparse
 import json
+import hashlib
+from urllib.request import urlopen
 from pathlib import Path
 import shutil
 import tempfile
@@ -9,6 +11,18 @@ HERE = Path(__file__).resolve().parent
 UID = {'fabric': 'net.fabricmc.fabric-loader', 'forge': 'net.minecraftforge',
        'neoforge': 'net.neoforged'}
 GROUP = 'ANA-LINE WIP'
+
+
+def fabric_api(mc):
+    spec = json.loads((HERE / 'fabric-api.json').read_text())[mc]
+    version = spec['version']
+    filename = f'fabric-api-{version}.jar'
+    url = f'https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/{version}/{filename}'
+    with urlopen(url, timeout=60) as response:
+        payload = response.read()
+    if hashlib.sha256(payload).hexdigest() != spec['sha256']:
+        raise ValueError(f'Checksum mismatch for {filename}')
+    return filename, payload
 
 
 def install(root, jars):
@@ -41,6 +55,7 @@ def install(root, jars):
             if jar and not jar.is_file():
                 raise FileNotFoundError(jar)
             plan.append((folder, pack, jar, f'ANA-LINE {mc} {loader}'))
+    apis = {mc: fabric_api(mc) for mc in targets} if jars else {}
     for folder, pack, jar, name in plan:
         if not folder.exists():
             folder.mkdir()
@@ -50,6 +65,9 @@ def install(root, jars):
         mods = folder / '.minecraft' / 'mods'
         mods.mkdir(parents=True, exist_ok=True)
         if jar:
+            if folder.name.endswith('-fabric'):
+                filename, payload = apis[pack['components'][0]['version']]
+                (mods / filename).write_bytes(payload)
             shutil.copy2(jar, mods / jar.name)
         if folder.name not in ids:
             ids.append(folder.name)

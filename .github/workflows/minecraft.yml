@@ -37,3 +37,36 @@ jobs:
           name: analine-${{ matrix.mc }}-${{ matrix.loader }}
           path: minecraft/versions/${{ matrix.mc }}/build/${{ matrix.loader }}/libs/analine-*.jar
           if-no-files-found: error
+  prism:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: analine-*
+          path: bundle/jars
+          merge-multiple: true
+      - name: Prepare Prism profiles and local installer
+        run: |
+          cp minecraft/{prism.py,targets.json,fabric-api.json,README.md} bundle/
+          python3 bundle/prism.py bundle/PrismLauncher --jars bundle/jars
+          python3 - <<'PY'
+          import json, pathlib
+          root = pathlib.Path('bundle/PrismLauncher')
+          ids = json.loads((root/'instgroups.json').read_text())['groups']['ANA-LINE WIP']['instances']
+          assert len(set(ids)) == len(ids) == 5
+          for instance in ids:
+              mods = root/'instances'/instance/'.minecraft'/'mods'
+              assert len(list(mods.glob('analine-*.jar'))) == 1
+              assert len(list(mods.glob('fabric-api-*.jar'))) == int(instance.endswith('-fabric'))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ANA-LINE-WIP-Prism
+          include-hidden-files: true
+          path: bundle/
+          if-no-files-found: error

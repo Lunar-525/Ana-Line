@@ -2,7 +2,7 @@
 
 独立 Gradle 工程。使用 JDK 21、Gradle 8.12.1、Python 3.11+。
 Stonecutter 管理版本，Architectury Loom 使用 Mojang 映射，每次选择一个加载器。
-共享方块在 src/main，平台注册入口和元数据在 platform。无需安装 Architectury API。
+共享方块在 src/main，平台注册入口和元数据在 platform。Fabric 需要 Fabric API 的 registry-sync 模块。无需安装 Architectury API。
 targets.json 固定五个组合。1.20.1 输出 Java 17 字节码，1.21.1 输出 Java 21 字节码。
 
 ## 在 minecraft 目录构建
@@ -31,7 +31,7 @@ python3 smoke.py 1.20.1 fabric --accept-eula
 ## Prism Launcher 与单人验收
 
 关闭 Prism，确认使用默认 instances 子目录。将五个 CI 压缩包中的 jar 放到同一目录。
-以下是 macOS 默认路径。省略 --jars 可先建空实例。脚本备份已有分组，拒绝接管同名实例。
+以下是 macOS 默认路径。使用 --jars 时会从 Fabric Maven 下载并验证两版 Fabric API。省略 --jars 可先建空实例。脚本备份已有分组，拒绝接管同名实例。
 
 ```sh
 python3 prism.py "$HOME/Library/Application Support/PrismLauncher" --jars ./jars
@@ -41,3 +41,7 @@ python3 prism.py "$HOME/Library/Application Support/PrismLauncher" --jars ./jars
 选择对应 Java，进入允许命令的新创造世界，执行 `/give @s analine:signal_test`。
 放置橙色发光方块，检查物品名、方块模型与光照，保存退出，重新进入确认方块仍存在。
 逐项记录客户端日志及测试结果。不要跨加载器复用存档。
+
+CI 的 ANA-LINE-WIP-Prism 压缩包包含已配置的独立数据目录 PrismLauncher、安装脚本和 jars。
+使用已有启动器时，在解压目录按上述命令运行脚本合并分组，切勿直接覆盖原有 instgroups.json。
+使用独立数据目录时，可以在启动 Prism 时用 --dir 指向解压后的 PrismLauncher 目录。
