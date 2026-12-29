@@ -81,6 +81,12 @@ Phase 1 验证范围：
 - [x] 实时语音收发（`ALMP` 40 字节二进制 PCM16LE 帧 + `BridgeVoiceAudio` 48 kHz 麦克风/扬声器）
 - [x] 接入现有 ANA-LINE Radio（`MC 主机` 模式自动映射 `RadioSceneTX` / `RadioSceneRX` 并回传遥测与解调音频）
 
+### Phase 2.5 — 中继台（MC Repeater，下阶段优先）
+
+- [ ] 新增中继台方块与持久化 `BlockEntity`（配置上行接收频率 `rxHz`、下行发射频率 `txHz`、频差/异频模式、静噪门限 `squelchDbm` / `snrThresholdDb`、发射功率、挂机延迟 `hangTimeMs`、尾音/呼号信标）
+- [ ] ANA-LINE App `MC 主机` 侧将中继台映射为成对的 RX + TX 槽位：静噪打开时自动把 RX 解调音频低延迟环回注入对应 TX（带防自激隔离/频差校验与挂机尾音），实现山顶/高塔中继覆盖
+- [ ] 中继台 GUI 显示上行 S 表、静噪状态（`IDLE` / `REPEATING` / `HANG`）、实时瀑布图及频差快捷设置
+
 ### Phase 3 — 电磁环境
 
 - [ ] Seed 地形预测
