@@ -1,0 +1,53 @@
+Copyright © 2026 Selenic Luna. All Rights Reserved.
+
+PROPRIETARY ARTWORK & DESIGN ASSETS LICENSE
+===========================================
+
+This notice governs all original artwork, brand marks, visual design assets,
+and promotional media in this repository ("Proprietary Assets"), including but
+not limited to:
+
+  - All files under `Design/` (logos, wordmarks, icons, `.icns` / `.iconset`,
+    laser-marking vectors, previews, and promotional / Insider graphics)
+  - All files under `Website/assets/` (brand SVGs, icons, and promotional media)
+  - Original screenshots and rendered previews in `Assets/` and `iOS/Reports/`
+    (such as `Assets/screenshot.png`, `Assets/engine-performance.png`,
+    `Assets/iphone14pro-performance.png`, `iOS/Reports/about-panel-preview.png`)
+  - Native vector logo/mark artwork data embedded in UI code for rendering the
+    official brand marks (`Sources/AnalogGUI/AnaLineLogo.swift`,
+    `Sources/AnalogGUI/AsyncAlterMark.swift`), as further detailed in
+    `TRADEMARK.md`
+  - Any future original artwork, textures, 3D models, icons, GUI assets, or
+    audio assets added to official subprojects (including the Minecraft mod
+    under `minecraft/src/main/resources/assets/analine/`)
+
+EXCLUSION FROM GNU AGPLv3
+-------------------------
+
+The Proprietary Assets listed above are NOT licensed under the GNU Affero
+General Public License v3.0 (`LICENSE`) that applies to original source code
+and documentation in this repository.
+
+RESTRICTIONS
+------------
+
+Without prior written permission from Selenic Luna:
+
+  1. You may NOT copy, reproduce, modify, adapt, translate, redistribute,
+     sublicense, sell, or otherwise use the Proprietary Assets in whole or in
+     part in other projects, forks, derivative works, or commercial products.
+  2. You may NOT extract brand logos, icons, textures, models, or promotional
+     graphics for reuse outside unmodified official releases of AnaLine.
+  3. Unmodified official distributions of AnaLine may include and display
+     these Proprietary Assets solely as part of running the official software.
+  4. If you fork, modify, and redistribute the AGPLv3 source code, you must
+     remove or replace all official logos, icons, and brand marks in accordance
+     with `TRADEMARK.md`.
+
+THIRD-PARTY & LOCAL MATERIALS
+-----------------------------
+
+Third-party LUTs (`Assets/LUTLibrary/`, `Assets/FilmLuts/`), third-party
+software components (`ThirdParty/`), and local untracked test samples are NOT
+owned by Selenic Luna and remain subject to their respective upstream licenses
+and notices (see `THIRD_PARTY_NOTICES.md`).

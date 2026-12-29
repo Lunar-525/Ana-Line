@@ -1,6 +1,6 @@
 # 第三方许可说明
 
-根目录的 [GNU AGPLv3 许可证](LICENSE) 适用于 AnaLine 原创代码、文档和设计文件，不重新授权第三方资源、上游文档、许可证或本地测试素材。中文译文见 [LICENSE_zh-cn.txt](LICENSE_zh-cn.txt)，为非官方译文，以英文原文为准。第三方权利与具体许可以上游通知为准。项目未声明所有文件均适用 AGPLv3，也未将单纯的算法参考视作程序依赖。
+根目录的 [GNU AGPLv3 许可证](LICENSE) 仅适用于 AnaLine 原创源代码与技术文档，**不适用于**原创美术、品牌标识与设计文件（`Design/`、`Website/assets/` 等均保留全部权利，Copyright © 2026 Selenic Luna，见 [LICENSE-ASSETS.txt](LICENSE-ASSETS.txt) 与 [TRADEMARK.md](TRADEMARK.md)），也不重新授权第三方资源、上游文档、许可证或本地测试素材。中文译文见 [LICENSE_zh-cn.txt](LICENSE_zh-cn.txt)，为非官方译文，以英文原文为准。第三方权利与具体许可以上游通知为准。项目未声明所有文件均适用 AGPLv3，也未将单纯的算法参考视作程序依赖。
 
 ## 随项目提供的 LUT
 
