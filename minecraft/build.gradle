@@ -43,6 +43,12 @@ processResources {
     filesMatching(['fabric.mod.json', 'META-INF/*.toml','pack.mcmeta']) { expand(props) }
 }
 
+if (loader == 'fabric') {
+    loom {
+        accessWidenerPath = rootProject.file('platform/fabric/resources/analine.accesswidener')
+    }
+}
+
 if (providers.gradleProperty('smoke').isPresent()) {
     loom.runs.server.runDir("run/smoke-$loader")
 }
