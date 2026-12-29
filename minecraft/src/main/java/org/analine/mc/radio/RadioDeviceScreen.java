@@ -4,6 +4,8 @@ import java.util.List;
 import java.util.Locale;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Renderable;
+import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
@@ -17,8 +19,8 @@ import org.analine.mc.BridgeRuntime;
  */
 public final class RadioDeviceScreen extends Screen {
     private static final int KEY_V = 86;
-    private static final int PANEL_W = 380;
-    private static final int PANEL_H = 228;
+    private static final int PANEL_W = 400;
+    private static final int PANEL_H = 236;
 
     private final BlockPos blockPos;
     private final RadioDeviceData data;
@@ -65,15 +67,15 @@ public final class RadioDeviceScreen extends Screen {
         // Mode selector
         int my = top + 102;
         addBtn(x, my, 22, 18, "<", () -> { data.cycleMode(-1); sync(); });
-        addBtn(x + 112, my, 22, 18, ">", () -> { data.cycleMode(1); sync(); });
+        addBtn(x + 122, my, 22, 18, ">", () -> { data.cycleMode(1); sync(); });
 
         // Antenna type selector
         int ay = top + 134;
         addBtn(x, ay, 22, 18, "<", () -> { data.cycleAntennaType(-1); sync(); });
-        addBtn(x + 198, ay, 22, 18, ">", () -> { data.cycleAntennaType(1); sync(); });
+        addBtn(x + 206, ay, 22, 18, ">", () -> { data.cycleAntennaType(1); sync(); });
 
         // Antenna angles & gain
-        int agy = top + 166;
+        int agy = top + 170;
         addBtn(x, agy, 26, 18, "Az-", () -> { data.setAzimuthDeg(data.azimuthDeg() - 15); sync(); });
         addBtn(x + 28, agy, 26, 18, "Az+", () -> { data.setAzimuthDeg(data.azimuthDeg() + 15); sync(); });
         addBtn(x + 60, agy, 26, 18, "El-", () -> { data.setElevationDeg(data.elevationDeg() - 10); sync(); });
@@ -82,7 +84,7 @@ public final class RadioDeviceScreen extends Screen {
         addBtn(x + 148, agy, 26, 18, "G+", () -> { data.setAntennaGainDbi(data.antennaGainDbi() + 3); sync(); });
 
         // Bottom controls: Power + PTT (TX) / Audio Monitor (RX)
-        int by = top + 198;
+        int by = top + 204;
         addBtn(x, by, 72, 20, data.powered() ? "PWR: ON" : "PWR: OFF", () -> {
             data.setPowered(!data.powered());
             if (!data.powered() && data.ptt()) {
@@ -150,8 +152,12 @@ public final class RadioDeviceScreen extends Screen {
         int left = (this.width - PANEL_W) / 2;
         int top = (this.height - PANEL_H) / 2;
 
-        // Main dark console background
-        g.fill(left, top, left + PANEL_W, top + PANEL_H, 0xEE14171C);
+        // Crisp translucent backdrop (avoids MC 1.21.1 super.render() blurring our panel/text)
+        g.fill(0, 0, this.width, this.height, 0x88000000);
+
+        // Main dark console background + subtle border
+        g.fill(left - 1, top - 1, left + PANEL_W + 1, top + PANEL_H + 1, 0xFF2B313B);
+        g.fill(left, top, left + PANEL_W, top + PANEL_H, 0xF014171C);
         g.fill(left, top, left + PANEL_W, top + 2, data.isTransmitter() ? 0xFFFF9A2E : 0xFF39D3FF);
 
         // Header
@@ -173,20 +179,25 @@ public final class RadioDeviceScreen extends Screen {
         g.drawString(this.font, "MODE: " + data.mode(), left + 38, top + 107, 0xFFE6EDF3, false);
 
         // Antenna label
-        g.drawString(this.font, "ANT: " + data.antennaType(), left + 36, top + 139, 0xFFE6EDF3, false);
+        g.drawString(this.font, "ANT: " + data.antennaType(), left + 38, top + 139, 0xFFE6EDF3, false);
 
         // Antenna angles readout
         String ang = String.format(Locale.ROOT, "Az %.0f°  El %+.0f°  Gain %+.1f dBi",
                 data.azimuthDeg(), data.elevationDeg(), data.antennaGainDbi());
-        g.drawString(this.font, ang, left + 10, top + 155, 0xFFAAB4C0, false);
+        g.drawString(this.font, ang, left + 10, top + 158, 0xFFAAB4C0, false);
 
         // Right column: S-Meter + Live Waterfall
-        int rx = left + 240;
-        int rw = 128;
-        renderSMeter(g, rx, top + 24, rw);
-        renderWaterfall(g, rx, top + 76, rw, 112);
+        int rx = left + 250;
+        int rw = 138;
+        renderSMeter(g, rx, top + 22, rw);
+        renderWaterfall(g, rx, top + 82, rw, 110);
 
-        super.render(g, mouseX, mouseY, partialTick);
+        // Render widgets on top without triggering 1.21.1's post-blur pass
+        for (GuiEventListener child : this.children()) {
+            if (child instanceof Renderable renderable) {
+                renderable.render(g, mouseX, mouseY, partialTick);
+            }
+        }
     }
 
     private void renderSMeter(GuiGraphics g, int x, int y, int w) {
