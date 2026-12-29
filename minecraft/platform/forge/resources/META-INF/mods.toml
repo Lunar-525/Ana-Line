@@ -1,0 +1,14 @@
+modLoader="javafml"
+loaderVersion="[47,)"
+license="AGPL-3.0-only"
+[[mods]]
+modId="analine"
+version="${modVersion}"
+displayName="ANA-LINE"
+description="Analog signal test block"
+[[dependencies.analine]]
+modId="minecraft"
+mandatory=true
+versionRange="[${mc}]"
+ordering="NONE"
+side="BOTH"
