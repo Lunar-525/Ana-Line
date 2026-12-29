@@ -535,6 +535,7 @@ final class RadioMCHostManager: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var managedTXIDs = Set<UUID>()
     private var managedRXIDs = Set<UUID>()
+    private var savedLocalSettings: RadioSceneSettings?
     private var lastSyncedSignature = ""
 
     nonisolated var isEngineStreaming: Bool {
@@ -565,7 +566,24 @@ final class RadioMCHostManager: ObservableObject {
         relay.pushTXFrame(txID: txID, spectrum: spectrum, powerDBm: powerDBm)
     }
 
+    nonisolated(unsafe) private var terminationObserver: NSObjectProtocol?
+
+    init() {
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.stopHost()
+            }
+        }
+    }
+
     deinit {
+        if let obs = terminationObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
         pollTask?.cancel()
         relay.disconnect()
         hostProcess.stop()
@@ -660,9 +678,12 @@ final class RadioMCHostManager: ObservableObject {
         lastSyncedSignature = sig
 
         let seaLevel = world?.seaLevel ?? 63
+        if savedLocalSettings == nil {
+            savedLocalSettings = model.settings
+        }
         var next = model.settings
-        next.transmitters.removeAll { managedTXIDs.contains($0.id) }
-        next.receivers.removeAll { managedRXIDs.contains($0.id) }
+        next.transmitters.removeAll()
+        next.receivers.removeAll()
 
         var newTXIDs = Set<UUID>()
         var newRXIDs = Set<UUID>()
@@ -709,6 +730,9 @@ final class RadioMCHostManager: ObservableObject {
             }
         }
 
+        if next.receivers.isEmpty, let fallbackRX = savedLocalSettings?.receivers.first {
+            next.receivers.append(fallbackRX)
+        }
         if !newTXIDs.isEmpty || !newRXIDs.isEmpty {
             next.propagation.dimension = .twoD
         }
@@ -724,17 +748,16 @@ final class RadioMCHostManager: ObservableObject {
     }
 
     private func clearManagedSceneStations() {
-        guard let model = sceneModel, (!managedTXIDs.isEmpty || !managedRXIDs.isEmpty) else {
-            managedTXIDs.removeAll()
-            managedRXIDs.removeAll()
-            return
-        }
-        var next = model.settings
-        next.transmitters.removeAll { managedTXIDs.contains($0.id) }
-        next.receivers.removeAll { managedRXIDs.contains($0.id) }
         managedTXIDs.removeAll()
         managedRXIDs.removeAll()
+        guard let model = sceneModel else {
+            savedLocalSettings = nil
+            return
+        }
         model.multiplayerStreamBuffer.clearAll()
-        model.applyMultiplayerScene(next)
+        if let restored = savedLocalSettings {
+            savedLocalSettings = nil
+            model.applyMultiplayerScene(restored)
+        }
     }
 }
