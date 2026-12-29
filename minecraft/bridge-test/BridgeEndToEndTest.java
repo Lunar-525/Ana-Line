@@ -8,12 +8,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
+import org.analine.bridge.AlmpAudioFrame;
 import org.analine.bridge.AnaLineBridgeClient;
 import org.analine.bridge.BridgeConfig;
 import org.analine.bridge.BridgeListener;
 import org.analine.bridge.BridgeState;
 import org.analine.bridge.DevicePos;
 import org.analine.bridge.DeviceRecord;
+import org.analine.bridge.DeviceTelemetry;
 import org.analine.bridge.WelcomeInfo;
 import org.analine.bridge.WorldInfo;
 
@@ -72,7 +74,11 @@ public final class BridgeEndToEndTest {
         CountDownLatch peerSawUpsert = new CountDownLatch(1);
         CountDownLatch peerSawPatch = new CountDownLatch(1);
         CountDownLatch peerSawRemove = new CountDownLatch(1);
+        CountDownLatch peerSawTelemetry = new CountDownLatch(1);
+        CountDownLatch peerSawAudio = new CountDownLatch(1);
         AtomicReference<DeviceRecord> peerDevice = new AtomicReference<>();
+        AtomicReference<DeviceTelemetry> peerTel = new AtomicReference<>();
+        AtomicReference<AlmpAudioFrame> peerAudio = new AtomicReference<>();
 
         try (AnaLineBridgeClient c1 = new AnaLineBridgeClient(
                 BridgeConfig.builder(endpoint)
@@ -106,6 +112,18 @@ public final class BridgeEndToEndTest {
                 @Override
                 public void onDeviceRemoved(UUID deviceId, UUID worldId, String dimension) {
                     peerSawRemove.countDown();
+                }
+
+                @Override
+                public void onDeviceTelemetry(DeviceTelemetry telemetry) {
+                    peerTel.set(telemetry);
+                    peerSawTelemetry.countDown();
+                }
+
+                @Override
+                public void onAudioFrame(AlmpAudioFrame frame) {
+                    peerAudio.set(frame);
+                    peerSawAudio.countDown();
                 }
             });
 
@@ -159,6 +177,26 @@ public final class BridgeEndToEndTest {
             List<DeviceRecord> snap = c2.requestDeviceSnapshot(worldId, "minecraft:overworld").get(5, TimeUnit.SECONDS);
             assertEq(1, snap.size(), "snapshot size");
             assertEq(created.deviceId(), snap.get(0).deviceId(), "snapshot deviceId");
+
+            // Telemetry (S-meter + waterfall) relay c1 -> c2
+            c1.sendTelemetry(new DeviceTelemetry(
+                    created.deviceId(), worldId, "minecraft:overworld",
+                    -63.0, 22.5, 10.5, "S9+10", false, new int[]{10, 40, 180, 255}
+            ));
+            assertTrue(peerSawTelemetry.await(5, TimeUnit.SECONDS), "peer received telemetry");
+            assertEq("S9+10", peerTel.get().sText(), "telemetry S-meter");
+            assertEq(4, peerTel.get().waterfallBins().length, "telemetry waterfall bins");
+
+            // ALMP binary voice audio relay c1 -> c2
+            byte[] pcm = new byte[]{1, 2, 3, 4, 5, 6, 7, 8};
+            c1.sendAudioFrame(new AlmpAudioFrame(
+                    AlmpAudioFrame.FRAME_TX_LIVE_AUDIO, AlmpAudioFrame.CODEC_PCM_S16LE,
+                    AlmpAudioFrame.FLAG_DISCONTINUITY, created.deviceId(), 7, 48000L, pcm
+            ));
+            assertTrue(peerSawAudio.await(5, TimeUnit.SECONDS), "peer received ALMP audio");
+            assertEq(7, peerAudio.get().seq(), "ALMP seq");
+            assertEq(8, peerAudio.get().payload().length, "ALMP payload len");
+            System.out.println("[OK] device_telemetry (S-meter/waterfall) & ALMP binary voice relay");
 
             // Device remove
             c1.removeDevice(created.deviceId()).get(5, TimeUnit.SECONDS);

@@ -1,10 +1,12 @@
 package org.analine.mc;
 
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
-import net.neoforged.fml.common.Mod;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
 import net.neoforged.neoforge.registries.DeferredRegister;
+import org.analine.mc.radio.RadioBlocks;
 
 @Mod(SignalTest.MOD)
 public final class NeoForgeEntry {
@@ -12,9 +14,21 @@ public final class NeoForgeEntry {
         BridgeRuntime.configureLoader("neoforge");
         var blocks = DeferredRegister.createBlocks(SignalTest.MOD);
         var items = DeferredRegister.createItems(SignalTest.MOD);
+        var blockEntities = DeferredRegister.create(BuiltInRegistries.BLOCK_ENTITY_TYPE, SignalTest.MOD);
+
         blocks.register(SignalTest.NAME, () -> SignalTest.BLOCK);
         items.register(SignalTest.NAME, () -> new BlockItem(SignalTest.BLOCK, new Item.Properties()));
+
+        blocks.register(RadioBlocks.CREATIVE_TX_NAME, () -> RadioBlocks.CREATIVE_TX_BLOCK);
+        items.register(RadioBlocks.CREATIVE_TX_NAME, () -> new BlockItem(RadioBlocks.CREATIVE_TX_BLOCK, new Item.Properties()));
+
+        blocks.register(RadioBlocks.CREATIVE_RX_NAME, () -> RadioBlocks.CREATIVE_RX_BLOCK);
+        items.register(RadioBlocks.CREATIVE_RX_NAME, () -> new BlockItem(RadioBlocks.CREATIVE_RX_BLOCK, new Item.Properties()));
+
+        blockEntities.register(RadioBlocks.BLOCK_ENTITY_NAME, RadioBlocks::createBlockEntityType);
+
         blocks.register(bus);
         items.register(bus);
+        blockEntities.register(bus);
     }
 }

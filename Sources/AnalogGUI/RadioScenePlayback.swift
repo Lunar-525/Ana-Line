@@ -767,14 +767,16 @@ final class RadioSceneProducer: @unchecked Sendable {
     let state: RadioSceneStateBox
     let webSDR: RadioWebSDRManager?
     let dawIO: RadioDAWIO?
+    let mcHost: RadioMCHostManager?
     private var nextDAWTick: ContinuousClock.Instant?
     private var lastTXDataTime: ContinuousClock.Instant?
     private var activeBounceSessionId: Int32 = -1
     private var offlineSettings: RadioSceneSettings?
-    init(state: RadioSceneStateBox, processor: RadioSceneProcessor, audio: RadioSceneAudioOutput, webSDR: RadioWebSDRManager? = nil, dawIO: RadioDAWIO? = nil) {
+    init(state: RadioSceneStateBox, processor: RadioSceneProcessor, audio: RadioSceneAudioOutput, webSDR: RadioWebSDRManager? = nil, dawIO: RadioDAWIO? = nil, mcHost: RadioMCHostManager? = nil) {
         self.state = state
         self.webSDR = webSDR
         self.dawIO = dawIO
+        self.mcHost = mcHost
         self.processor = processor; self.audio = audio; self.firstSample = state.firstSample
     }
     func start() {
@@ -906,6 +908,19 @@ final class RadioSceneProducer: @unchecked Sendable {
                     }
                     if let seq = runOfflineSeq {
                         dawIO.completeOfflineRequest(seq: seq)
+                    }
+                }
+                if let mcHost = self.mcHost, mcHost.isEngineStreaming {
+                    for rx in normalReceivers {
+                        if let rec = frame.receptions[rx.id] {
+                            mcHost.pushRXFrame(
+                                rxID: rx.id,
+                                samples: rec.samples,
+                                levelDB: rec.levelDB,
+                                overloaded: rec.overloaded,
+                                spectrum: rec.spectrum
+                            )
+                        }
                     }
                 }
                 if !isOffline {
@@ -1145,6 +1160,7 @@ final class RadioSceneModel: ObservableObject {
     init() {
         multiplayer.attach(to: self)
         daw.attach(to: self)
+        mcHost.attach(to: self)
     }
 
     func applyDAWAutomation(from io: RadioDAWIO) -> (changedTX: [Int], changedRX: [Int]) {
@@ -2778,7 +2794,7 @@ final class RadioSceneModel: ObservableObject {
         cachedBox = box
         self.state = box
         let producer = RadioSceneProducer(state: box,
-            processor: RadioSceneProcessor(startSample: firstSample), audio: audio, webSDR: webSDR, dawIO: daw.io)
+            processor: RadioSceneProcessor(startSample: firstSample), audio: audio, webSDR: webSDR, dawIO: daw.io, mcHost: mcHost)
         self.producer = producer
         tvRuntime.startPlayback(model: self)
         task = Task { [weak self] in

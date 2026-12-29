@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import AnalogCore
 
 struct MCBridgeWorldState: Codable, Identifiable, Equatable {
     let worldId: String
@@ -20,6 +21,53 @@ struct MCBridgeDevicePos: Codable, Equatable {
     let z: Int
 }
 
+enum MCBridgeAnyJSON: Codable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case null
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            self = .null
+        } else if let b = try? c.decode(Bool.self) {
+            self = .bool(b)
+        } else if let d = try? c.decode(Double.self) {
+            self = .number(d)
+        } else if let s = try? c.decode(String.self) {
+            self = .string(s)
+        } else {
+            self = .null
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try c.encode(s)
+        case .number(let d): try c.encode(d)
+        case .bool(let b): try c.encode(b)
+        case .null: try c.encodeNil()
+        }
+    }
+
+    var stringValue: String? {
+        if case .string(let s) = self { return s }
+        return nil
+    }
+
+    var doubleValue: Double? {
+        if case .number(let d) = self { return d }
+        return nil
+    }
+
+    var boolValue: Bool? {
+        if case .bool(let b) = self { return b }
+        return nil
+    }
+}
+
 struct MCBridgeDeviceState: Codable, Identifiable, Equatable {
     let deviceId: String
     let worldId: String
@@ -27,8 +75,21 @@ struct MCBridgeDeviceState: Codable, Identifiable, Equatable {
     let kind: String
     let pos: MCBridgeDevicePos
     let revision: Int
+    let state: [String: MCBridgeAnyJSON]?
 
     var id: String { deviceId }
+
+    var uuid: UUID? { UUID(uuidString: deviceId) }
+    var frequencyHz: Double { state?["frequencyHz"]?.doubleValue ?? RadioSceneSettings.defaultFrequencyHz }
+    var powerDbm: Float { Float(state?["powerDbm"]?.doubleValue ?? Double(RadioRFCalibration.defaultTXPowerDBm)) }
+    var gainDb: Float { Float(state?["gainDb"]?.doubleValue ?? Double(RadioRFCalibration.defaultRXGainDB)) }
+    var modeName: String { state?["mode"]?.stringValue ?? RadioSceneMode.fm.rawValue }
+    var antennaTypeName: String { state?["antennaType"]?.stringValue ?? RadioAntennaType.isotropic.rawValue }
+    var azimuthDeg: Double { state?["azimuthDeg"]?.doubleValue ?? 0.0 }
+    var elevationDeg: Double { state?["elevationDeg"]?.doubleValue ?? 0.0 }
+    var antennaGainDbi: Double? { state?["antennaGainDbi"]?.doubleValue }
+    var powered: Bool { state?["powered"]?.boolValue ?? true }
+    var ptt: Bool { state?["ptt"]?.boolValue ?? false }
 }
 
 private struct MCBridgeServerSnapshot: Codable {
@@ -150,6 +211,226 @@ final class RadioMCHostProcess: @unchecked Sendable {
     }
 }
 
+/// Lock-protected real-time WebSocket relay shared between the DSP render thread and MC Host UI.
+private final class MCBridgeEngineRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var wsTask: URLSessionWebSocketTask?
+    private var managedRXIDs = Set<UUID>()
+    private var activeWorldMeta: (worldId: String, dimension: String)?
+    private var rxSeqByDevice: [UUID: UInt32] = [:]
+    private var lastTelemetryAtByDevice: [UUID: UInt64] = [:]
+    private var active = false
+
+    var isStreaming: Bool {
+        lock.lock()
+        let v = active && wsTask != nil && !managedRXIDs.isEmpty
+        lock.unlock()
+        return v
+    }
+
+    func setManagedRX(_ ids: Set<UUID>, world: (String, String)?) {
+        lock.lock()
+        managedRXIDs = ids
+        activeWorldMeta = world
+        lock.unlock()
+    }
+
+    func connect(port: UInt16, authToken: String, streamBuffer: RadioSceneStreamBuffer?) {
+        disconnect()
+        guard let url = URL(string: "ws://127.0.0.1:\(port)/ws") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("analine-bridge.v1", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        let task = URLSession.shared.webSocketTask(with: req)
+        lock.lock()
+        wsTask = task
+        active = true
+        lock.unlock()
+        task.resume()
+
+        // Send hello with platform="analine-host" so BridgeServer forwards audio & telemetry
+        var helloPayload: [String: Any] = [
+            "minProtocolVersion": 1,
+            "maxProtocolVersion": 1,
+            "clientName": "analine-app-host",
+            "platform": "analine-host",
+            "modVersion": "0.1.0",
+            "mcVersion": "host"
+        ]
+        if !authToken.isEmpty {
+            helloPayload["authToken"] = authToken
+        }
+        let env: [String: Any] = [
+            "type": "hello",
+            "reqId": "host-hello",
+            "ts": Int64(Date().timeIntervalSince1970 * 1000.0),
+            "payload": helloPayload
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: env),
+           let text = String(data: data, encoding: .utf8) {
+            task.send(.string(text)) { _ in }
+        }
+        receiveNext(task: task, streamBuffer: streamBuffer)
+    }
+
+    func disconnect() {
+        lock.lock()
+        let task = wsTask
+        wsTask = nil
+        active = false
+        managedRXIDs.removeAll()
+        rxSeqByDevice.removeAll()
+        lastTelemetryAtByDevice.removeAll()
+        lock.unlock()
+        task?.cancel(with: .normalClosure, reason: nil)
+    }
+
+    private func receiveNext(task: URLSessionWebSocketTask, streamBuffer: RadioSceneStreamBuffer?) {
+        task.receive { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .success(let message):
+                if case .data(let raw) = message {
+                    self.handleIncomingAlmp(raw, streamBuffer: streamBuffer)
+                }
+                self.lock.lock()
+                let stillActive = self.active && self.wsTask === task
+                self.lock.unlock()
+                if stillActive {
+                    self.receiveNext(task: task, streamBuffer: streamBuffer)
+                }
+            case .failure:
+                break
+            }
+        }
+    }
+
+    private func handleIncomingAlmp(_ data: Data, streamBuffer: RadioSceneStreamBuffer?) {
+        guard let streamBuffer, data.count >= 40 else { return }
+        guard data[0] == 0x41, data[1] == 0x4C, data[2] == 0x4D, data[3] == 0x50,
+              data[4] == 1, data[5] == 1, data[6] == 3 else {
+            return
+        }
+        let flags = data[7]
+        let uuidBytes = Array(data[8..<24])
+        let uuid = NSUUID(uuidBytes: uuidBytes) as UUID
+        let payloadLen = Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 36, as: UInt32.self).littleEndian })
+        guard payloadLen > 0, data.count == 40 + payloadLen else { return }
+        let pcm = data.subdata(in: 40..<(40 + payloadLen))
+        let channels = (flags & 0x01) != 0 ? 2 : 1
+        let reset = (flags & 0x02) != 0
+        streamBuffer.enqueuePCM16(txID: uuid, pcm16LE: pcm, channels: channels, reset: reset)
+    }
+
+    func pushRXFrame(
+        rxID: UUID,
+        samples: [Float],
+        levelDB: Float,
+        overloaded: Bool,
+        spectrum: TVSpectrum?
+    ) {
+        lock.lock()
+        guard active, let task = wsTask, managedRXIDs.contains(rxID) else {
+            lock.unlock()
+            return
+        }
+        let seq = rxSeqByDevice[rxID] ?? 0
+        rxSeqByDevice[rxID] = seq &+ 1
+        let nowNs = DispatchTime.now().uptimeNanoseconds
+        let lastTel = lastTelemetryAtByDevice[rxID] ?? 0
+        let shouldSendTelemetry = (nowNs &- lastTel) >= 100_000_000 // 10 Hz
+        if shouldSendTelemetry {
+            lastTelemetryAtByDevice[rxID] = nowNs
+        }
+        let worldMeta = activeWorldMeta
+        lock.unlock()
+
+        // 1. Send ALMP RX_DEMOD_AUDIO (frameType=2, codec=3 PCM16LE mono 48kHz)
+        if !samples.isEmpty {
+            var frame = Data(capacity: 40 + samples.count * 2)
+            frame.append(contentsOf: [0x41, 0x4C, 0x4D, 0x50, 1, 2, 3, 0])
+            var u = rxID.uuid
+            withUnsafeBytes(of: &u) { frame.append(contentsOf: $0) }
+            var seqLE = seq.littleEndian
+            withUnsafeBytes(of: &seqLE) { frame.append(contentsOf: $0) }
+            var sampleLE = Int64(Date().timeIntervalSince1970 * 48_000.0).littleEndian
+            withUnsafeBytes(of: &sampleLE) { frame.append(contentsOf: $0) }
+            var lenLE = UInt32(samples.count * 2).littleEndian
+            withUnsafeBytes(of: &lenLE) { frame.append(contentsOf: $0) }
+            for s in samples {
+                let clamped = max(-1.0, min(1.0, s.isFinite ? s : 0.0))
+                var i16 = Int16(clamped * 32767.0).littleEndian
+                withUnsafeBytes(of: &i16) { frame.append(contentsOf: $0) }
+            }
+            task.send(.data(frame)) { _ in }
+        }
+
+        // 2. Throttled S-meter + SNR + 64-bin waterfall telemetry
+        if shouldSendTelemetry {
+            let (rssiDbm, snrDb, wfBins) = computeTelemetry(levelDB: levelDB, spectrum: spectrum)
+            let sUnits = max(0.0, min(15.0, (rssiDbm + 127.0) / 6.0))
+            let sText: String
+            if rssiDbm >= -73.0 {
+                let over = Int(((rssiDbm + 73.0) / 10.0).rounded()) * 10
+                sText = over > 0 ? "S9+\(over)" : "S9"
+            } else {
+                let sInt = max(0, min(9, Int(sUnits.rounded())))
+                sText = "S\(sInt)"
+            }
+            var payload: [String: Any] = [
+                "deviceId": rxID.uuidString.lowercased(),
+                "dimension": worldMeta?.dimension ?? "minecraft:overworld",
+                "rssiDbm": rssiDbm,
+                "snrDb": snrDb,
+                "sUnits": sUnits,
+                "sText": sText,
+                "overloaded": overloaded,
+                "waterfall": wfBins
+            ]
+            if let wid = worldMeta?.worldId {
+                payload["worldId"] = wid
+            }
+            let env: [String: Any] = [
+                "type": "device_telemetry",
+                "ts": Int64(Date().timeIntervalSince1970 * 1000.0),
+                "payload": payload
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: env),
+               let text = String(data: data, encoding: .utf8) {
+                task.send(.string(text)) { _ in }
+            }
+        }
+    }
+
+    private func computeTelemetry(levelDB: Float, spectrum: TVSpectrum?) -> (Double, Double, [Int]) {
+        let binCount = 64
+        guard let power = spectrum?.powerDB, !power.isEmpty else {
+            let rssi = Double(max(-127.0, min(-10.0, levelDB - 40.0)))
+            return (rssi, max(0.0, rssi + 115.0), [Int](repeating: 0, count: binCount))
+        }
+        var bins = [Int](repeating: 0, count: binCount)
+        var peak: Float = -150.0
+        var sortedSample: [Float] = []
+        sortedSample.reserveCapacity(binCount)
+        for i in 0..<binCount {
+            let start = (i * power.count) / binCount
+            let end = max(start + 1, ((i + 1) * power.count) / binCount)
+            var m: Float = -150.0
+            for j in start..<min(end, power.count) {
+                let v = power[j]
+                if v.isFinite && v > m { m = v }
+            }
+            if m > peak { peak = m }
+            sortedSample.append(m)
+            let norm = (m + 130.0) / 110.0
+            bins[i] = max(0, min(255, Int((norm * 255.0).rounded())))
+        }
+        sortedSample.sort()
+        let floor = sortedSample[sortedSample.count / 3]
+        let snr = Double(max(0.0, peak - floor))
+        return (Double(peak), snr, bins)
+    }
+}
+
 @MainActor
 final class RadioMCHostManager: ObservableObject {
     static let defaultPort: UInt16 = 19841
@@ -164,12 +445,42 @@ final class RadioMCHostManager: ObservableObject {
     @Published private(set) var devices: [MCBridgeDeviceState] = []
     @Published private(set) var errorMessage: String?
 
+    private weak var sceneModel: RadioSceneModel?
     private let hostProcess = RadioMCHostProcess()
+    private let relay = MCBridgeEngineRelay()
     private var pollTask: Task<Void, Never>?
+    private var managedTXIDs = Set<UUID>()
+    private var managedRXIDs = Set<UUID>()
+    private var lastSyncedSignature = ""
+
+    nonisolated var isEngineStreaming: Bool {
+        relay.isStreaming
+    }
+
+    nonisolated func pushRXFrame(
+        rxID: UUID,
+        samples: [Float],
+        levelDB: Float,
+        overloaded: Bool,
+        spectrum: TVSpectrum?
+    ) {
+        relay.pushRXFrame(
+            rxID: rxID,
+            samples: samples,
+            levelDB: levelDB,
+            overloaded: overloaded,
+            spectrum: spectrum
+        )
+    }
 
     deinit {
         pollTask?.cancel()
+        relay.disconnect()
         hostProcess.stop()
+    }
+
+    func attach(to model: RadioSceneModel) {
+        self.sceneModel = model
     }
 
     func startHost(port: UInt16 = RadioMCHostManager.defaultPort, allowLAN: Bool = false, authToken: String = "") {
@@ -189,6 +500,11 @@ final class RadioMCHostManager: ObservableObject {
                 self.lanAddresses = allowLAN
                     ? radioMultiplayerLocalIPv4Addresses().map { "ws://\($0):\(actualPort)/ws" }
                     : []
+                self.relay.connect(
+                    port: actualPort,
+                    authToken: trimmedToken,
+                    streamBuffer: self.sceneModel?.multiplayerStreamBuffer
+                )
                 self.startPolling(port: actualPort)
             } catch {
                 self.starting = false
@@ -201,6 +517,8 @@ final class RadioMCHostManager: ObservableObject {
     func stopHost() {
         pollTask?.cancel()
         pollTask = nil
+        relay.disconnect()
+        clearManagedSceneStations()
         hostProcess.stop()
         running = false
         starting = false
@@ -210,6 +528,7 @@ final class RadioMCHostManager: ObservableObject {
         sessions = 0
         activeWorld = nil
         devices = []
+        lastSyncedSignature = ""
         errorMessage = nil
     }
 
@@ -225,15 +544,106 @@ final class RadioMCHostManager: ObservableObject {
                     let snap = try JSONDecoder().decode(MCBridgeServerSnapshot.self, from: data)
                     await MainActor.run {
                         guard let self, self.running else { return }
-                        self.sessions = snap.sessions
+                        // Exclude the app's own internal analine-host engine session from displayed MC session count
+                        self.sessions = max(0, snap.sessions - 1)
                         self.activeWorld = snap.world ?? snap.worlds.first
-                        self.devices = snap.devices.sorted { $0.deviceId < $1.deviceId }
+                        let sorted = snap.devices.sorted { $0.deviceId < $1.deviceId }
+                        self.devices = sorted
+                        self.syncDevicesToRadioScene(sorted, world: self.activeWorld)
                     }
                 } catch {
                     // Ignore transient poll errors while starting or shutting down
                 }
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
+    }
+
+    private func syncDevicesToRadioScene(_ devices: [MCBridgeDeviceState], world: MCBridgeWorldState?) {
+        guard let model = sceneModel, model.environmentMode == .mcHost else { return }
+        let sig = devices.map { "\($0.deviceId):\($0.revision)" }.joined(separator: ",")
+        if sig == lastSyncedSignature {
+            return
+        }
+        lastSyncedSignature = sig
+
+        let seaLevel = world?.seaLevel ?? 63
+        var next = model.settings
+        next.transmitters.removeAll { managedTXIDs.contains($0.id) }
+        next.receivers.removeAll { managedRXIDs.contains($0.id) }
+
+        var newTXIDs = Set<UUID>()
+        var newRXIDs = Set<UUID>()
+
+        for dev in devices {
+            guard let id = dev.uuid else { continue }
+            let posXKm = max(-10.0, min(10.0, Double(dev.pos.x) / 1000.0))
+            let posYKm = max(-10.0, min(10.0, Double(dev.pos.z) / 1000.0))
+            let heightM = max(2.0, min(300.0, Double(dev.pos.y - seaLevel) + 2.0))
+            let mode = RadioSceneMode(rawValue: dev.modeName) ?? .fm
+            var ant = RadioAntennaSettings(type: RadioAntennaType(rawValue: dev.antennaTypeName) ?? .isotropic)
+            ant.azimuthDegrees = max(0.0, min(360.0, dev.azimuthDeg))
+            ant.elevationDegrees = max(-90.0, min(90.0, dev.elevationDeg))
+            if let g = dev.antennaGainDbi {
+                ant.peakGainDBi = max(-30.0, min(50.0, g))
+            }
+
+            if dev.kind == "creative_tx" {
+                guard next.transmitters.count < RadioSceneSettings.transmitterSlots else { continue }
+                var tx = RadioSceneTX(id: id)
+                tx.enabled = dev.powered && dev.ptt
+                tx.mode = mode
+                tx.carrierHz = max(RadioSceneSettings.minFrequencyHz, min(RadioSceneSettings.maxFrequencyHz, dev.frequencyHz))
+                tx.powerDBm = max(RadioSceneTX.powerRangeDBm.lowerBound, min(RadioSceneTX.powerRangeDBm.upperBound, dev.powerDbm))
+                tx.positionKm = posXKm
+                tx.positionYKm = posYKm
+                tx.heightM = heightM
+                tx.antenna = ant
+                next.transmitters.append(tx)
+                newTXIDs.insert(id)
+            } else if dev.kind == "creative_rx" {
+                guard next.receivers.count < RadioSceneSettings.receiverSlots else { continue }
+                var rx = RadioSceneRX(id: id)
+                rx.enabled = dev.powered
+                rx.mode = mode
+                rx.tuningHz = max(RadioSceneSettings.minFrequencyHz, min(RadioSceneSettings.maxFrequencyHz, dev.frequencyHz))
+                rx.gainDB = max(RadioRFCalibration.rxGainRangeDB.lowerBound, min(RadioRFCalibration.rxGainRangeDB.upperBound, dev.gainDb))
+                rx.positionKm = posXKm
+                rx.positionYKm = posYKm
+                rx.heightM = min(150.0, heightM)
+                rx.antenna = ant
+                next.receivers.append(rx)
+                newRXIDs.insert(id)
+            }
+        }
+
+        if !newTXIDs.isEmpty || !newRXIDs.isEmpty {
+            next.propagation.dimension = .twoD
+        }
+
+        managedTXIDs = newTXIDs
+        managedRXIDs = newRXIDs
+        relay.setManagedRX(newRXIDs, world: world.map { ($0.worldId, $0.dimension) })
+        model.multiplayerStreamBuffer.setActiveStreams(newTXIDs)
+        model.applyMultiplayerScene(next)
+
+        if (!newTXIDs.isEmpty || !newRXIDs.isEmpty) && !model.clock.playing {
+            model.play()
+        }
+    }
+
+    private func clearManagedSceneStations() {
+        guard let model = sceneModel, (!managedTXIDs.isEmpty || !managedRXIDs.isEmpty) else {
+            managedTXIDs.removeAll()
+            managedRXIDs.removeAll()
+            return
+        }
+        var next = model.settings
+        next.transmitters.removeAll { managedTXIDs.contains($0.id) }
+        next.receivers.removeAll { managedRXIDs.contains($0.id) }
+        managedTXIDs.removeAll()
+        managedRXIDs.removeAll()
+        model.multiplayerStreamBuffer.clearAll()
+        model.applyMultiplayerScene(next)
     }
 }

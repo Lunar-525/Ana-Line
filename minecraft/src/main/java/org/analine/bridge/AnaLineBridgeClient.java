@@ -1,7 +1,9 @@
 package org.analine.bridge;
 
+import java.io.ByteArrayOutputStream;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -38,6 +40,7 @@ public final class AnaLineBridgeClient implements AutoCloseable {
     private final AtomicReference<WorldInfo> activeWorld = new AtomicReference<>();
     private final ConcurrentHashMap<UUID, DeviceRecord> knownDevices = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DeviceRecord> localDevices = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, DeviceTelemetry> telemetryByDevice = new ConcurrentHashMap<>();
 
     private final AtomicReference<BridgeState> state = new AtomicReference<>(BridgeState.DISCONNECTED);
     private final AtomicReference<WelcomeInfo> welcomeInfo = new AtomicReference<>();
@@ -93,6 +96,42 @@ public final class AnaLineBridgeClient implements AutoCloseable {
 
     public Collection<DeviceRecord> knownDevices() {
         return Collections.unmodifiableCollection(knownDevices.values());
+    }
+
+    public DeviceTelemetry latestTelemetry(UUID deviceId) {
+        return deviceId == null ? null : telemetryByDevice.get(deviceId);
+    }
+
+    public void sendTelemetry(DeviceTelemetry telemetry) {
+        Objects.requireNonNull(telemetry, "telemetry");
+        WebSocket ws = this.socket;
+        if (ws == null || state.get() != BridgeState.CONNECTED) {
+            return;
+        }
+        String encoded = BridgeJson.stringify(
+                BridgeProtocol.envelope(BridgeProtocol.TYPE_DEVICE_TELEMETRY, null, telemetry.toPayload())
+        );
+        try {
+            synchronized (sendLock) {
+                ws.sendText(encoded, true).join();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    public void sendAudioFrame(AlmpAudioFrame frame) {
+        Objects.requireNonNull(frame, "frame");
+        WebSocket ws = this.socket;
+        if (ws == null || state.get() != BridgeState.CONNECTED) {
+            return;
+        }
+        ByteBuffer encoded = frame.encode();
+        try {
+            synchronized (sendLock) {
+                ws.sendBinary(encoded, true).join();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     public CompletableFuture<WelcomeInfo> connect() {
@@ -513,8 +552,16 @@ public final class AnaLineBridgeClient implements AutoCloseable {
                 UUID worldId = UUID.fromString(BridgeJson.getString(payload, "worldId", ""));
                 String dim = BridgeJson.getString(payload, "dimension", "minecraft:overworld");
                 knownDevices.remove(devId);
+                telemetryByDevice.remove(devId);
                 for (BridgeListener l : listeners) {
                     l.onDeviceRemoved(devId, worldId, dim);
+                }
+            }
+            case BridgeProtocol.TYPE_DEVICE_TELEMETRY -> {
+                DeviceTelemetry tel = DeviceTelemetry.fromPayload(payload);
+                telemetryByDevice.put(tel.deviceId(), tel);
+                for (BridgeListener l : listeners) {
+                    l.onDeviceTelemetry(tel);
                 }
             }
             default -> {
@@ -553,6 +600,7 @@ public final class AnaLineBridgeClient implements AutoCloseable {
 
     private final class SocketHandler implements WebSocket.Listener {
         private final StringBuilder buffer = new StringBuilder();
+        private final ByteArrayOutputStream binaryBuffer = new ByteArrayOutputStream();
 
         @Override
         public void onOpen(WebSocket webSocket) {
@@ -566,6 +614,25 @@ public final class AnaLineBridgeClient implements AutoCloseable {
                 String full = buffer.toString();
                 buffer.setLength(0);
                 handleIncomingText(full);
+            }
+            webSocket.request(1);
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onBinary(WebSocket webSocket, ByteBuffer data, boolean last) {
+            byte[] chunk = new byte[data.remaining()];
+            data.get(chunk);
+            binaryBuffer.writeBytes(chunk);
+            if (last) {
+                byte[] full = binaryBuffer.toByteArray();
+                binaryBuffer.reset();
+                AlmpAudioFrame frame = AlmpAudioFrame.decode(full);
+                if (frame != null) {
+                    for (BridgeListener l : listeners) {
+                        l.onAudioFrame(frame);
+                    }
+                }
             }
             webSocket.request(1);
             return null;

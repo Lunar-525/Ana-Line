@@ -50,6 +50,7 @@ struct SessionEntry {
     last_seen: Instant,
     worlds: HashSet<WorldKey>,
     handshaken: bool,
+    is_host_engine: bool,
 }
 
 struct SharedState {
@@ -96,7 +97,9 @@ impl SharedState {
         self.sessions
             .values()
             .filter(|s| {
-                s.handshaken && s.session_id != exclude_session && s.worlds.contains(key)
+                s.handshaken
+                    && s.session_id != exclude_session
+                    && (s.is_host_engine || s.worlds.contains(key))
             })
             .map(|s| Arc::clone(&s.writer))
             .collect()
@@ -348,6 +351,7 @@ fn handle_connection(
                 last_seen: Instant::now(),
                 worlds: HashSet::new(),
                 handshaken: false,
+                is_host_engine: false,
             },
         );
     }
@@ -390,7 +394,12 @@ fn handle_connection(
                     let _ = write_ws_frame(&mut w, Opcode::Pong, &frame.payload, None);
                 }
             }
-            Opcode::Pong | Opcode::Binary => {}
+            Opcode::Pong => {}
+            Opcode::Binary => {
+                if handshaken {
+                    handle_binary_audio(&session_id, &frame.payload, &state);
+                }
+            }
             Opcode::Text => {
                 let text = match std::str::from_utf8(&frame.payload) {
                     Ok(t) => t,
@@ -486,6 +495,7 @@ fn handle_text_message(
         "device_patch" => handle_device_patch(session_id, req_id, payload, state, writer),
         "device_remove" => handle_device_remove(session_id, req_id, payload, state, writer),
         "device_sync_request" => handle_device_sync_request(req_id, payload, state, writer),
+        "device_telemetry" => handle_device_telemetry(session_id, payload, state),
         other => {
             send_json(
                 writer,
@@ -565,8 +575,14 @@ fn handle_hello(
                 return true;
             }
         }
+        let is_host = payload
+            .get("platform")
+            .and_then(JsonValue::as_str)
+            .map(|p| p == "analine-host")
+            .unwrap_or(false);
         if let Some(entry) = guard.sessions.get_mut(session_id) {
             entry.handshaken = true;
+            entry.is_host_engine = is_host;
             entry.last_seen = Instant::now();
         }
         (
@@ -580,6 +596,8 @@ fn handle_hello(
     caps.push("world_registry");
     caps.push("device_sync");
     caps.push("clock_sync");
+    caps.push("telemetry");
+    caps.push("live_audio");
 
     let mut resp = JsonValue::object();
     resp.insert("sessionId", session_id);
@@ -1066,4 +1084,60 @@ fn handle_device_sync_request(
     resp.insert("dimension", dimension);
     resp.insert("devices", JsonValue::Array(devices));
     send_json(writer, &make_envelope("device_snapshot", req_id, resp));
+}
+
+fn handle_device_telemetry(
+    session_id: &str,
+    payload: &JsonValue,
+    state: &Arc<Mutex<SharedState>>,
+) {
+    let peers: Vec<Arc<Mutex<TcpStream>>> = {
+        let guard = state.lock().unwrap();
+        guard
+            .sessions
+            .values()
+            .filter(|s| s.handshaken && s.session_id != session_id)
+            .map(|s| Arc::clone(&s.writer))
+            .collect()
+    };
+    if peers.is_empty() {
+        return;
+    }
+    let msg = make_envelope("device_telemetry", None, payload.clone());
+    for peer in peers {
+        send_json(&peer, &msg);
+    }
+}
+
+fn handle_binary_audio(
+    session_id: &str,
+    payload: &[u8],
+    state: &Arc<Mutex<SharedState>>,
+) {
+    // Validate 40-byte ALMP header: magic "ALMP", version 1, frameType 1 (TX) or 2 (RX)
+    if payload.len() < 40 || &payload[0..4] != b"ALMP" || payload[4] != 1 {
+        return;
+    }
+    let frame_type = payload[5];
+    if frame_type != 1 && frame_type != 2 {
+        return;
+    }
+    let payload_len = u32::from_le_bytes([payload[36], payload[37], payload[38], payload[39]]) as usize;
+    if payload_len > 65_536 || payload.len() != 40 + payload_len {
+        return;
+    }
+    let peers: Vec<Arc<Mutex<TcpStream>>> = {
+        let guard = state.lock().unwrap();
+        guard
+            .sessions
+            .values()
+            .filter(|s| s.handshaken && s.session_id != session_id)
+            .map(|s| Arc::clone(&s.writer))
+            .collect()
+    };
+    for peer in peers {
+        if let Ok(mut w) = peer.lock() {
+            let _ = write_ws_frame(&mut w, Opcode::Binary, payload, None);
+        }
+    }
 }

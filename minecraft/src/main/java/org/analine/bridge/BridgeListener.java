@@ -10,5 +10,7 @@ public interface BridgeListener {
     default void onDeviceUpdated(DeviceRecord device) {}
     default void onDeviceRemoved(UUID deviceId, UUID worldId, String dimension) {}
     default void onDeviceSnapshot(UUID worldId, String dimension, List<DeviceRecord> devices) {}
+    default void onDeviceTelemetry(DeviceTelemetry telemetry) {}
+    default void onAudioFrame(AlmpAudioFrame frame) {}
     default void onError(String code, String message) {}
 }

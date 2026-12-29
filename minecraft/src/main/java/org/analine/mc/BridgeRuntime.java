@@ -4,29 +4,42 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import org.analine.bridge.AlmpAudioFrame;
 import org.analine.bridge.AnaLineBridgeClient;
 import org.analine.bridge.BridgeConfig;
+import org.analine.bridge.BridgeListener;
 import org.analine.bridge.BridgeState;
+import org.analine.bridge.BridgeVoiceAudio;
 import org.analine.bridge.DevicePos;
 import org.analine.bridge.DeviceRecord;
+import org.analine.bridge.DeviceTelemetry;
 import org.analine.bridge.WorldInfo;
+import org.analine.mc.radio.RadioDeviceData;
 
 /**
- * Server-side Minecraft lifecycle bridge connecting in-world ANA-LINE blocks
+ * Server/client lifecycle bridge connecting in-world ANA-LINE blocks (SignalTest, Creative TX, Creative RX)
  * to the local ANA-LINE App MC Host (ws://127.0.0.1:19841/ws by default).
- * Override via ANALINE_BRIDGE_URL / -Danaline.bridge.url, or disable via
- * ANALINE_BRIDGE_ENABLED=false / -Danaline.bridge.enabled=false.
  */
 public final class BridgeRuntime {
     private static final String DEFAULT_BRIDGE_URL = "ws://127.0.0.1:19841/ws";
+    private static final int WATERFALL_ROWS = 48;
     private static final Object LOCK = new Object();
     private static final AtomicBoolean SHUTDOWN_HOOK_ADDED = new AtomicBoolean(false);
+    private static final ConcurrentHashMap<UUID, DeviceTelemetry> TELEMETRY = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<UUID, Deque<int[]>> WATERFALL = new ConcurrentHashMap<>();
+    private static final BridgeVoiceAudio VOICE = new BridgeVoiceAudio();
 
     private static volatile String loaderName = "unknown";
     private static volatile String activeWorldKey;
@@ -72,11 +85,83 @@ public final class BridgeRuntime {
         active.removeDevice(deviceId).exceptionally(err -> null);
     }
 
+    public static void syncRadioDevice(ServerLevel level, BlockPos pos, RadioDeviceData data) {
+        AnaLineBridgeClient active = ensureConnected(level);
+        if (active == null || data == null) {
+            return;
+        }
+        WorldInfo world = registerWorldIfNeeded(active, level);
+        DeviceRecord record = new DeviceRecord(
+                data.deviceId(),
+                world.worldId(),
+                world.dimension(),
+                data.kind(),
+                new DevicePos(pos.getX(), pos.getY(), pos.getZ()),
+                0L,
+                data.toStateMap()
+        );
+        active.trackAndSyncDevice(record);
+    }
+
+    public static void patchRadioDevice(RadioDeviceData data) {
+        AnaLineBridgeClient active = client;
+        if (active == null || data == null || active.state() != BridgeState.CONNECTED) {
+            return;
+        }
+        active.patchDevice(data.deviceId(), null, data.toStateMap()).exceptionally(err -> null);
+    }
+
+    public static void removeRadioDevice(ServerLevel level, UUID deviceId) {
+        AnaLineBridgeClient active = client;
+        if (active == null || deviceId == null) {
+            return;
+        }
+        TELEMETRY.remove(deviceId);
+        WATERFALL.remove(deviceId);
+        active.removeDevice(deviceId).exceptionally(err -> null);
+    }
+
+    public static DeviceTelemetry latestTelemetry(UUID deviceId) {
+        return deviceId == null ? null : TELEMETRY.get(deviceId);
+    }
+
+    public static List<int[]> waterfallHistory(UUID deviceId) {
+        if (deviceId == null) {
+            return Collections.emptyList();
+        }
+        Deque<int[]> q = WATERFALL.get(deviceId);
+        if (q == null) {
+            return Collections.emptyList();
+        }
+        synchronized (q) {
+            return new ArrayList<>(q);
+        }
+    }
+
+    public static void startVoiceCapture(UUID txDeviceId) {
+        AnaLineBridgeClient active = client;
+        if (active == null || txDeviceId == null) {
+            return;
+        }
+        VOICE.startCapture(txDeviceId, active::sendAudioFrame);
+    }
+
+    public static void stopVoiceCapture() {
+        VOICE.stopCapture();
+    }
+
+    public static void setMonitoringRx(UUID rxDeviceId) {
+        VOICE.setMonitoringRx(rxDeviceId);
+    }
+
     public static void shutdown() {
+        VOICE.shutdown();
         synchronized (LOCK) {
             AnaLineBridgeClient active = client;
             client = null;
             activeWorldKey = null;
+            TELEMETRY.clear();
+            WATERFALL.clear();
             if (active != null) {
                 active.close();
             }
@@ -117,6 +202,27 @@ public final class BridgeRuntime {
                     .reconnectBackoffMs(1_000L, 5_000L)
                     .build();
             AnaLineBridgeClient created = new AnaLineBridgeClient(config);
+            created.addListener(new BridgeListener() {
+                @Override
+                public void onDeviceTelemetry(DeviceTelemetry telemetry) {
+                    TELEMETRY.put(telemetry.deviceId(), telemetry);
+                    int[] bins = telemetry.waterfallBins();
+                    if (bins.length > 0) {
+                        Deque<int[]> q = WATERFALL.computeIfAbsent(telemetry.deviceId(), k -> new ArrayDeque<>());
+                        synchronized (q) {
+                            q.addFirst(bins);
+                            while (q.size() > WATERFALL_ROWS) {
+                                q.removeLast();
+                            }
+                        }
+                    }
+                }
+
+                @Override
+                public void onAudioFrame(AlmpAudioFrame frame) {
+                    VOICE.playRxFrame(frame);
+                }
+            });
             client = created;
             if (SHUTDOWN_HOOK_ADDED.compareAndSet(false, true)) {
                 Runtime.getRuntime().addShutdownHook(new Thread(BridgeRuntime::shutdown, "analine-bridge-shutdown"));

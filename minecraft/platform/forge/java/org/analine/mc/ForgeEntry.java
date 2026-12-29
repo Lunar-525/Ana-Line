@@ -6,6 +6,7 @@ import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 import net.minecraftforge.registries.DeferredRegister;
 import net.minecraftforge.registries.ForgeRegistries;
+import org.analine.mc.radio.RadioBlocks;
 
 @Mod(SignalTest.MOD)
 public final class ForgeEntry {
@@ -14,9 +15,21 @@ public final class ForgeEntry {
         var bus = FMLJavaModLoadingContext.get().getModEventBus();
         var blocks = DeferredRegister.create(ForgeRegistries.BLOCKS, SignalTest.MOD);
         var items = DeferredRegister.create(ForgeRegistries.ITEMS, SignalTest.MOD);
+        var blockEntities = DeferredRegister.create(ForgeRegistries.BLOCK_ENTITY_TYPES, SignalTest.MOD);
+
         blocks.register(SignalTest.NAME, () -> SignalTest.BLOCK);
         items.register(SignalTest.NAME, () -> new BlockItem(SignalTest.BLOCK, new Item.Properties()));
+
+        blocks.register(RadioBlocks.CREATIVE_TX_NAME, () -> RadioBlocks.CREATIVE_TX_BLOCK);
+        items.register(RadioBlocks.CREATIVE_TX_NAME, () -> new BlockItem(RadioBlocks.CREATIVE_TX_BLOCK, new Item.Properties()));
+
+        blocks.register(RadioBlocks.CREATIVE_RX_NAME, () -> RadioBlocks.CREATIVE_RX_BLOCK);
+        items.register(RadioBlocks.CREATIVE_RX_NAME, () -> new BlockItem(RadioBlocks.CREATIVE_RX_BLOCK, new Item.Properties()));
+
+        blockEntities.register(RadioBlocks.BLOCK_ENTITY_NAME, RadioBlocks::createBlockEntityType);
+
         blocks.register(bus);
         items.register(bus);
+        blockEntities.register(bus);
     }
 }

@@ -1,1 +1,5 @@
-{"block.analine.signal_test":"ANA-LINE 信号测试方块"}
+{
+  "block.analine.signal_test": "ANA-LINE 信号测试方块",
+  "block.analine.creative_tx": "ANA-LINE 创造发射机 (TX)",
+  "block.analine.creative_rx": "ANA-LINE 创造接收机 (RX)"
+}

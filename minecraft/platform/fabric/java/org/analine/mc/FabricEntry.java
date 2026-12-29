@@ -5,14 +5,24 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.Block;
+import org.analine.mc.radio.RadioBlocks;
 
 public final class FabricEntry implements ModInitializer {
     @Override
     public void onInitialize() {
         BridgeRuntime.configureLoader("fabric");
-        String id = SignalTest.MOD + ":" + SignalTest.NAME;
-        Registry.register(BuiltInRegistries.BLOCK, id, SignalTest.BLOCK);
-        Registry.register(BuiltInRegistries.ITEM, id,
-                new BlockItem(SignalTest.BLOCK, new Item.Properties()));
+        registerBlock(SignalTest.NAME, SignalTest.BLOCK);
+        registerBlock(RadioBlocks.CREATIVE_TX_NAME, RadioBlocks.CREATIVE_TX_BLOCK);
+        registerBlock(RadioBlocks.CREATIVE_RX_NAME, RadioBlocks.CREATIVE_RX_BLOCK);
+        Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE,
+                SignalTest.MOD + ":" + RadioBlocks.BLOCK_ENTITY_NAME,
+                RadioBlocks.createBlockEntityType());
+    }
+
+    private static void registerBlock(String name, Block block) {
+        String id = SignalTest.MOD + ":" + name;
+        Registry.register(BuiltInRegistries.BLOCK, id, block);
+        Registry.register(BuiltInRegistries.ITEM, id, new BlockItem(block, new Item.Properties()));
     }
 }

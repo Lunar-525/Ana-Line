@@ -73,13 +73,13 @@ Phase 1 验证范围：
 
 ### Phase 2 — 第一台无线电
 
-- [ ] 放置收发信机
-- [ ] 调节频率
-- [ ] 设置发射功率
-- [ ] PTT
-- [ ] S 表
-- [ ] 实时语音收发
-- [ ] 接入现有 ANA-LINE Radio
+- [x] 放置收发信机（`analine:creative_tx` / `analine:creative_rx` + 持久化 `RadioBlockEntity`）
+- [x] 调节频率（`RadioDeviceScreen` 粗/细步进调频 + `device_patch` 实时同步）
+- [x] 设置发射功率（TX 0–70 dBm / 1 mW–10 kW 任意功率，RX -20–+80 dB 增益，全调制模式与全天线参数）
+- [x] PTT（GUI 按钮 + `V` 键按住发射）
+- [x] S 表（`device_telemetry` 反向推送 RSSI / SNR / S 值与 64×48 实时瀑布图）
+- [x] 实时语音收发（`ALMP` 40 字节二进制 PCM16LE 帧 + `BridgeVoiceAudio` 48 kHz 麦克风/扬声器）
+- [x] 接入现有 ANA-LINE Radio（`MC 主机` 模式自动映射 `RadioSceneTX` / `RadioSceneRX` 并回传遥测与解调音频）
 
 ### Phase 3 — 电磁环境
 

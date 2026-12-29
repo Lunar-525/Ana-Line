@@ -30,6 +30,7 @@ dependencies {
     }
 }
 sourceSets.main {
+    java.srcDir rootProject.file("version-compat/$mc/java")
     java.srcDir rootProject.file("platform/$loader/java")
     resources.srcDir rootProject.file("platform/$loader/resources")
 }

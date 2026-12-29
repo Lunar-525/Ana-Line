@@ -186,7 +186,27 @@ Bridge Server 同一时间仅维护**单个活跃 World**（新世界注册时�
 - **S → Subscribers `device_state` / `device_removed`**
   - 服务端校验设备所属世界已注册、UUID 合法后递增 `revision`，向同 `(worldId, dimension)` 的在线会话广播 `device_state` 或 `device_removed`，并在发给请求者的消息中携带原 `reqId`。
 
-### 5.5 错误消息
+### 5.5 设备遥测（S 表 / SNR / 瀑布图）与实时语音帧（Phase 2）
+
+- **Host → MC `device_telemetry`**（JSON 控制帧，约 10 Hz）：
+  ```json
+  {
+    "deviceId": "550e8400-e29b-41d4-a716-446655440000",
+    "worldId": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
+    "dimension": "minecraft:overworld",
+    "rssiDbm": -63.0,
+    "snrDb": 22.5,
+    "sUnits": 10.5,
+    "sText": "S9+10",
+    "overloaded": false,
+    "waterfall": [12, 18, 42, 180]
+  }
+  ```
+- **双向 `ALMP` 二进制实时语音帧**（WebSocket Binary Frame，固定 40 字节小端帧头 + 48 kHz 单声道 PCM16LE 载荷）：
+  - `magic = "ALMP"`，`version = 1`，`frameType = 1`（MC TX 麦克风上行）或 `2`（ANA-LINE RX 解调下行），`codec = 3`（`PCM_S16LE`），`deviceId`（RFC 4122 16 字节），`seq`（u32 LE），`serverSample`（i64 LE），`payloadLen`（u32 LE）。
+  - Bridge Server 对合法 `ALMP` 帧执行零 DSP 低延迟转发（不回环发送者）。
+
+### 5.6 错误消息
 
 - **S → C `error`**
   ```json
