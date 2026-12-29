@@ -195,23 +195,18 @@ private struct RadioMCHostPopover: View {
 
             HStack(spacing: 12) {
                 statPill(title: "SESSIONS", value: "\(manager.sessions)")
-                statPill(title: "WORLDS", value: "\(manager.worlds.count)")
+                statPill(title: "WORLD", value: manager.activeWorld == nil ? "0" : "1")
                 statPill(title: "DEVICES", value: "\(manager.devices.count)")
             }
 
             Divider().opacity(0.25)
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("WORLDS (\(manager.worlds.count))")
+            VStack(alignment: .leading, spacing: 5) {
+                Text("ACTIVE WORLD")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
                     .foregroundStyle(TVPropagationPalette.muted)
-                if manager.worlds.isEmpty {
-                    Text(L("Waiting for Minecraft… Open a world with the ANA-LINE mod and place a Signal Test block."))
-                        .font(.system(size: 10))
-                        .foregroundStyle(TVPropagationPalette.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    ForEach(manager.worlds) { world in
+                if let world = manager.activeWorld {
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Circle()
                                 .fill(Color(red: 0.25, green: 0.88, blue: 0.45))
@@ -223,7 +218,36 @@ private struct RadioMCHostPopover: View {
                                 .foregroundStyle(TVPropagationPalette.muted)
                             Spacer()
                         }
+                        if let seed = world.seed {
+                            let seedText = String(seed)
+                            HStack(spacing: 6) {
+                                Text("SEED")
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(TVPropagationPalette.muted)
+                                Text(seedText)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(accent)
+                                    .textSelection(.enabled)
+                                Spacer()
+                                Button(copiedEndpoint == seedText ? L("Copied") : L("Copy")) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(seedText, forType: .string)
+                                    copiedEndpoint = seedText
+                                }
+                                .font(.system(size: 9, design: .monospaced))
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                            }
+                        }
                     }
+                    .padding(7)
+                    .background(Color.black.opacity(0.3))
+                    .cornerRadius(4)
+                } else {
+                    Text(L("Waiting for Minecraft… Open a world with the ANA-LINE mod and place a Signal Test block."))
+                        .font(.system(size: 10))
+                        .foregroundStyle(TVPropagationPalette.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
 

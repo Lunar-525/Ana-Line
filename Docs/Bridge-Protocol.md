@@ -117,7 +117,9 @@ ANA-LINE Bridge 协议用于连接 Minecraft 服务端 Mod（Fabric / Forge / Ne
 - 客户端按 `heartbeatIntervalMs` 发送 `ping`；若超过 `heartbeatTimeoutMs` 未收到 `pong`，主动断开并进入指数退避重连（`1s -> 2s -> 4s -> 8s -> 15s`）。
 - 重连握手成功后，Java SDK 自动重新发送已注册的世界列表与本地设备状态。
 
-### 5.3 世界注册
+### 5.3 世界注册（单活跃 World 窗口）
+
+Bridge Server 同一时间仅维护**单个活跃 World**（新世界注册时自动替换旧世界并清理旧世界设备）。当 Mod 运行在服务端（`ServerLevel`）时，需携带原始 `seed` 字段以便后续地形与传播计算。
 
 - **C → S `world_register`**
   ```json
@@ -125,6 +127,7 @@ ANA-LINE Bridge 协议用于连接 Minecraft 服务端 Mod（Fabric / Forge / Ne
     "worldId": "3f2504e0-4f89-41d3-9a0c-0305e82c3301",
     "dimension": "minecraft:overworld",
     "worldName": "world",
+    "seed": -4172144997902289642,
     "seedHash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "seaLevel": 63,
     "minY": -64,

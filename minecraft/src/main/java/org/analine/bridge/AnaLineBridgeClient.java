@@ -35,7 +35,7 @@ public final class AnaLineBridgeClient implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final List<BridgeListener> listeners = new CopyOnWriteArrayList<>();
     private final ConcurrentHashMap<String, CompletableFuture<Map<String, Object>>> pending = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, WorldInfo> registeredWorlds = new ConcurrentHashMap<>();
+    private final AtomicReference<WorldInfo> activeWorld = new AtomicReference<>();
     private final ConcurrentHashMap<UUID, DeviceRecord> knownDevices = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DeviceRecord> localDevices = new ConcurrentHashMap<>();
 
@@ -159,7 +159,11 @@ public final class AnaLineBridgeClient implements AutoCloseable {
 
     public CompletableFuture<List<DeviceRecord>> registerWorld(WorldInfo world) {
         Objects.requireNonNull(world, "world");
-        registeredWorlds.put(world.key(), world);
+        WorldInfo prev = activeWorld.getAndSet(world);
+        if (prev != null && !prev.key().equals(world.key())) {
+            localDevices.clear();
+            knownDevices.clear();
+        }
         if (state.get() != BridgeState.CONNECTED) {
             return CompletableFuture.completedFuture(Collections.emptyList());
         }
@@ -180,7 +184,11 @@ public final class AnaLineBridgeClient implements AutoCloseable {
     public CompletableFuture<Void> unregisterWorld(UUID worldId, String dimension) {
         Objects.requireNonNull(worldId, "worldId");
         Objects.requireNonNull(dimension, "dimension");
-        registeredWorlds.remove(worldId + "|" + dimension);
+        String targetKey = worldId + "|" + dimension;
+        WorldInfo current = activeWorld.get();
+        if (current != null && current.key().equals(targetKey)) {
+            activeWorld.compareAndSet(current, null);
+        }
         if (state.get() != BridgeState.CONNECTED) {
             return CompletableFuture.completedFuture(null);
         }
@@ -375,22 +383,21 @@ public final class AnaLineBridgeClient implements AutoCloseable {
     }
 
     private void resyncAfterConnect() {
-        if (registeredWorlds.isEmpty() && localDevices.isEmpty()) {
+        WorldInfo world = activeWorld.get();
+        if (world == null && localDevices.isEmpty()) {
             return;
         }
         scheduler.execute(() -> {
-            List<CompletableFuture<?>> worldFutures = new ArrayList<>();
-            for (WorldInfo world : registeredWorlds.values()) {
-                worldFutures.add(registerWorld(world).exceptionally(err -> Collections.emptyList()));
-            }
-            CompletableFuture.allOf(worldFutures.toArray(new CompletableFuture[0]))
-                    .whenComplete((ignored, err) -> {
-                        for (DeviceRecord dev : localDevices.values()) {
-                            if (state.get() == BridgeState.CONNECTED) {
-                                upsertDevice(dev).exceptionally(e -> null);
-                            }
-                        }
-                    });
+            CompletableFuture<?> worldFut = world != null
+                    ? registerWorld(world).exceptionally(err -> Collections.emptyList())
+                    : CompletableFuture.completedFuture(Collections.emptyList());
+            worldFut.whenComplete((ignored, err) -> {
+                for (DeviceRecord dev : localDevices.values()) {
+                    if (state.get() == BridgeState.CONNECTED) {
+                        upsertDevice(dev).exceptionally(e -> null);
+                    }
+                }
+            });
         });
     }
 

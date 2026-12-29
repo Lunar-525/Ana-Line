@@ -6,9 +6,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -28,10 +26,10 @@ import org.analine.bridge.WorldInfo;
 public final class BridgeRuntime {
     private static final String DEFAULT_BRIDGE_URL = "ws://127.0.0.1:19841/ws";
     private static final Object LOCK = new Object();
-    private static final Set<String> REGISTERED_WORLDS = ConcurrentHashMap.newKeySet();
     private static final AtomicBoolean SHUTDOWN_HOOK_ADDED = new AtomicBoolean(false);
 
     private static volatile String loaderName = "unknown";
+    private static volatile String activeWorldKey;
     private static volatile AnaLineBridgeClient client;
 
     private BridgeRuntime() {}
@@ -78,7 +76,7 @@ public final class BridgeRuntime {
         synchronized (LOCK) {
             AnaLineBridgeClient active = client;
             client = null;
-            REGISTERED_WORLDS.clear();
+            activeWorldKey = null;
             if (active != null) {
                 active.close();
             }
@@ -130,7 +128,8 @@ public final class BridgeRuntime {
 
     private static WorldInfo registerWorldIfNeeded(AnaLineBridgeClient active, ServerLevel level) {
         WorldInfo info = buildWorldInfo(level);
-        if (REGISTERED_WORLDS.add(info.key())) {
+        if (!info.key().equals(activeWorldKey)) {
+            activeWorldKey = info.key();
             active.registerWorld(info).exceptionally(err -> null);
         }
         return info;
@@ -138,7 +137,8 @@ public final class BridgeRuntime {
 
     private static WorldInfo buildWorldInfo(ServerLevel level) {
         String levelName = level.getServer().getWorldData().getLevelName();
-        String seedHash = sha256Hex(Long.toString(level.getSeed()));
+        long rawSeed = level.getSeed();
+        String seedHash = sha256Hex(Long.toString(rawSeed));
         String dimension = level.dimension().location().toString();
         UUID worldId = UUID.nameUUIDFromBytes(
                 ("analine:world:" + levelName + ":" + seedHash).getBytes(StandardCharsets.UTF_8)
@@ -147,6 +147,7 @@ public final class BridgeRuntime {
                 worldId,
                 dimension,
                 levelName,
+                rawSeed,
                 seedHash,
                 level.getSeaLevel(),
                 level.getMinBuildHeight(),

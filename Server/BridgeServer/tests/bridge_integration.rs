@@ -112,18 +112,23 @@ fn handshake_version_negotiation_world_and_device_sync() {
         Some(123456789)
     );
 
-    // Register world on both clients
+    // Register world on both clients (with server seed)
     let world_id = new_uuid_v4();
     for client in [&mut c1, &mut c2] {
         let mut w = JsonValue::object();
         w.insert("worldId", world_id.as_str());
         w.insert("dimension", "minecraft:overworld");
         w.insert("worldName", "TestWorld");
+        w.insert("seed", -4172144997902289642i64);
         send_msg(client, &make_envelope("world_register", Some("w1"), w));
         let reg = recv_msg(client);
         assert_eq!(
             reg.get("type").and_then(JsonValue::as_str),
             Some("world_registered")
+        );
+        assert_eq!(
+            reg.get("payload").and_then(|p| p.get("seed")).and_then(JsonValue::as_i64),
+            Some(-4172144997902289642i64)
         );
     }
 

@@ -55,7 +55,7 @@ struct SessionEntry {
 struct SharedState {
     config: ServerConfig,
     sessions: HashMap<String, SessionEntry>,
-    worlds: HashMap<WorldKey, WorldRecord>,
+    active_world: Option<WorldRecord>,
     devices: BTreeMap<String, DeviceRecord>,
 }
 
@@ -64,9 +64,20 @@ impl SharedState {
         Self {
             config,
             sessions: HashMap::new(),
-            worlds: HashMap::new(),
+            active_world: None,
             devices: BTreeMap::new(),
         }
+    }
+
+    fn has_world(&self, key: &WorldKey) -> bool {
+        self.active_world
+            .as_ref()
+            .map(|w| w.world_id == key.world_id && w.dimension == key.dimension)
+            .unwrap_or(false)
+    }
+
+    fn world_count(&self) -> usize {
+        usize::from(self.active_world.is_some())
     }
 
     fn devices_in_world(&self, key: &WorldKey) -> Vec<JsonValue> {
@@ -181,7 +192,7 @@ impl BridgeServer {
         let guard = self.state.lock().unwrap();
         ServerStats {
             sessions: guard.sessions.len(),
-            worlds: guard.worlds.len(),
+            worlds: guard.world_count(),
             devices: guard.devices.len(),
         }
     }
@@ -252,7 +263,7 @@ fn handle_connection(
                 obj.insert("minProtocolVersion", SERVER_MIN_PROTOCOL);
                 obj.insert("maxProtocolVersion", SERVER_MAX_PROTOCOL);
                 obj.insert("sessions", guard.sessions.len());
-                obj.insert("worlds", guard.worlds.len());
+                obj.insert("worlds", guard.world_count());
                 obj.insert("devices", guard.devices.len());
                 obj.to_json_string()
             };
@@ -267,16 +278,23 @@ fn handle_connection(
                 obj.insert("subprotocol", SUBPROTOCOL);
                 obj.insert("sessions", guard.sessions.len());
                 let mut worlds = JsonValue::array();
-                for w in guard.worlds.values() {
+                if let Some(w) = &guard.active_world {
                     let mut wj = JsonValue::object();
                     wj.insert("worldId", w.world_id.as_str());
                     wj.insert("dimension", w.dimension.as_str());
                     wj.insert("worldName", w.world_name.as_str());
+                    if let Some(seed) = w.seed {
+                        wj.insert("seed", seed);
+                    }
+                    wj.insert("seedHash", w.seed_hash.as_str());
                     wj.insert("seaLevel", w.sea_level);
                     wj.insert("minY", w.min_y);
                     wj.insert("maxY", w.max_y);
                     wj.insert("revision", w.revision);
+                    obj.insert("world", wj.clone());
                     worlds.push(wj);
+                } else {
+                    obj.insert("world", JsonValue::Null);
                 }
                 obj.insert("worlds", worlds);
                 let mut devices = JsonValue::array();
@@ -628,6 +646,7 @@ fn handle_world_register(
         .and_then(JsonValue::as_str)
         .unwrap_or("world")
         .to_string();
+    let seed = payload.get("seed").and_then(JsonValue::as_i64);
     let seed_hash = payload
         .get("seedHash")
         .and_then(JsonValue::as_str)
@@ -647,34 +666,40 @@ fn handle_world_register(
 
     let (revision, devices) = {
         let mut guard = state.lock().unwrap();
-        let rev = match guard.worlds.get_mut(&key) {
-            Some(existing) => {
-                existing.world_name = world_name;
-                existing.seed_hash = seed_hash;
-                existing.sea_level = sea_level;
-                existing.min_y = min_y;
-                existing.max_y = max_y;
-                existing.revision += 1;
-                existing.revision
+        let same_world = guard.has_world(&key);
+        let rev = if same_world {
+            let existing = guard.active_world.as_mut().unwrap();
+            existing.world_name = world_name;
+            if seed.is_some() {
+                existing.seed = seed;
             }
-            None => {
-                guard.worlds.insert(
-                    key.clone(),
-                    WorldRecord {
-                        world_id: world_id.clone(),
-                        dimension: dimension.clone(),
-                        world_name,
-                        seed_hash,
-                        sea_level,
-                        min_y,
-                        max_y,
-                        revision: 1,
-                    },
-                );
-                1
+            existing.seed_hash = seed_hash;
+            existing.sea_level = sea_level;
+            existing.min_y = min_y;
+            existing.max_y = max_y;
+            existing.revision += 1;
+            existing.revision
+        } else {
+            // Only maintain a single active world window; replace previous world and clear stale devices.
+            guard.devices.clear();
+            for sess in guard.sessions.values_mut() {
+                sess.worlds.clear();
             }
+            guard.active_world = Some(WorldRecord {
+                world_id: world_id.clone(),
+                dimension: dimension.clone(),
+                world_name,
+                seed,
+                seed_hash,
+                sea_level,
+                min_y,
+                max_y,
+                revision: 1,
+            });
+            1
         };
         if let Some(sess) = guard.sessions.get_mut(session_id) {
+            sess.worlds.clear();
             sess.worlds.insert(key.clone());
         }
         (rev, guard.devices_in_world(&key))
@@ -683,6 +708,9 @@ fn handle_world_register(
     let mut resp = JsonValue::object();
     resp.insert("worldId", world_id);
     resp.insert("dimension", dimension);
+    if let Some(s) = seed {
+        resp.insert("seed", s);
+    }
     resp.insert("revision", revision);
     resp.insert("devices", JsonValue::Array(devices));
     send_json(writer, &make_envelope("world_registered", req_id, resp));
@@ -826,7 +854,7 @@ fn handle_device_upsert(
 
     let (record_json, peers) = {
         let mut guard = state.lock().unwrap();
-        if !guard.worlds.contains_key(&key) {
+        if !guard.has_world(&key) {
             send_json(
                 writer,
                 &make_error(
@@ -1023,7 +1051,7 @@ fn handle_device_sync_request(
     };
     let devices = {
         let guard = state.lock().unwrap();
-        if !guard.worlds.contains_key(&key) {
+        if !guard.has_world(&key) {
             send_json(
                 writer,
                 &make_error(req_id, "WORLD_NOT_REGISTERED", "world not registered", None),

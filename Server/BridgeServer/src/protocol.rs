@@ -156,6 +156,7 @@ pub struct WorldRecord {
     pub world_id: String,
     pub dimension: String,
     pub world_name: String,
+    pub seed: Option<i64>,
     pub seed_hash: String,
     pub sea_level: i64,
     pub min_y: i64,

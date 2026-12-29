@@ -5,6 +5,7 @@ struct MCBridgeWorldState: Codable, Identifiable, Equatable {
     let worldId: String
     let dimension: String
     let worldName: String
+    let seed: Int64?
     let seaLevel: Int
     let minY: Int
     let maxY: Int
@@ -34,6 +35,7 @@ private struct MCBridgeServerSnapshot: Codable {
     let serverVersion: String
     let subprotocol: String
     let sessions: Int
+    let world: MCBridgeWorldState?
     let worlds: [MCBridgeWorldState]
     let devices: [MCBridgeDeviceState]
 }
@@ -158,7 +160,7 @@ final class RadioMCHostManager: ObservableObject {
     @Published private(set) var endpointDisplay = ""
     @Published private(set) var lanAddresses: [String] = []
     @Published private(set) var sessions = 0
-    @Published private(set) var worlds: [MCBridgeWorldState] = []
+    @Published private(set) var activeWorld: MCBridgeWorldState?
     @Published private(set) var devices: [MCBridgeDeviceState] = []
     @Published private(set) var errorMessage: String?
 
@@ -206,7 +208,7 @@ final class RadioMCHostManager: ObservableObject {
         endpointDisplay = ""
         lanAddresses = []
         sessions = 0
-        worlds = []
+        activeWorld = nil
         devices = []
         errorMessage = nil
     }
@@ -224,7 +226,7 @@ final class RadioMCHostManager: ObservableObject {
                     await MainActor.run {
                         guard let self, self.running else { return }
                         self.sessions = snap.sessions
-                        self.worlds = snap.worlds.sorted { $0.id < $1.id }
+                        self.activeWorld = snap.world ?? snap.worlds.first
                         self.devices = snap.devices.sorted { $0.deviceId < $1.deviceId }
                     }
                 } catch {
