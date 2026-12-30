@@ -246,6 +246,7 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
     private var activeWorldMeta: (worldId: String, dimension: String)?
     private var rxSeqByDevice: [UUID: UInt32] = [:]
     private var lastTelemetryAtByDevice: [UUID: UInt64] = [:]
+    private var lastRFMetricsByDevice: [UUID: (rssi: Double, snr: Double, bins: [Int])] = [:]
     private var active = false
 
     static func pairedTxUUID(for deviceId: UUID) -> UUID {
@@ -419,6 +420,7 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
         managedRXIDs.removeAll()
         rxSeqByDevice.removeAll()
         lastTelemetryAtByDevice.removeAll()
+        lastRFMetricsByDevice.removeAll()
         lock.unlock()
         ping?.cancel()
         task?.cancel(with: .normalClosure, reason: nil)
@@ -485,7 +487,28 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
         lock.unlock()
 
         // 1. Run Lua controller if this RX belongs to a programmable transceiver/repeater
-        let (rssiDbm, snrDb, wfBins) = computeTelemetry(levelDB: levelDB, spectrum: spectrum)
+        // Only recompute RF RSSI/SNR/waterfall when an actual RF spectrum is present;
+        // on intermediate DSP frames (spectrum == nil), reuse the last RF measurement so
+        // FM open-squelch audio noise (levelDB) never falsely trips squelch or blanks the waterfall.
+        let rssiDbm: Double
+        let snrDb: Double
+        let wfBins: [Int]
+        if let spec = spectrum, !spec.powerDB.isEmpty {
+            let computed = computeTelemetry(levelDB: levelDB, spectrum: spec)
+            rssiDbm = computed.0
+            snrDb = computed.1
+            wfBins = computed.2
+            lock.lock()
+            lastRFMetricsByDevice[rxID] = (rssiDbm, snrDb, wfBins)
+            lock.unlock()
+        } else {
+            lock.lock()
+            let cached = lastRFMetricsByDevice[rxID]
+            lock.unlock()
+            rssiDbm = cached?.rssi ?? -130.0
+            snrDb = cached?.snr ?? 0.0
+            wfBins = cached?.bins ?? [Int](repeating: 0, count: 64)
+        }
         let sUnits = max(0.0, min(15.0, (rssiDbm + 127.0) / 6.0))
         var scriptedStatus: String? = nil
         var txKeyToggle: (UUID, Bool)? = nil
