@@ -2,7 +2,7 @@
 
 ## 一、当前进度
 
-工作分支为 `mc/phase-0`。Phase 0 尚缺五个目标的单人世界验收。先从 P0 开始。
+电台分层工作分支为 `mc/radio-layers`，基于 `mc/phase-0`。详见 [Host 配置与电台接口](RADIO.md)。Phase 0 尚缺五个目标的单人世界验收。先从 P0 开始。
 复选框表示已验证的进度。按版本记录结果，全部目标通过后再勾选整项。
 
 ## 二、支持矩阵
@@ -74,12 +74,19 @@ Phase 1 验证范围：
 ### Phase 2 — 第一台无线电
 
 - [x] 放置收发信机（`analine:creative_tx` / `analine:creative_rx` + 持久化 `RadioBlockEntity`）
-- [x] 调节频率（`RadioDeviceScreen` 粗/细步进调频 + `device_patch` 实时同步）
+- [x] 调节频率（`RadioDeviceScreen` 粗/细步进调频 + 服务端通过 `device_upsert` 同步完整状态）
 - [x] 设置发射功率（TX 0–70 dBm / 1 mW–10 kW 任意功率，RX -20–+80 dB 增益，全调制模式与全天线参数）
 - [x] PTT（GUI 按钮 + `V` 键按住发射）
 - [x] S 表（`device_telemetry` 反向推送 RSSI / SNR / S 值与 64×48 实时瀑布图）
 - [x] 实时语音收发（`ALMP` 40 字节二进制 PCM16LE 帧 + `BridgeVoiceAudio` 48 kHz 麦克风/扬声器）
 - [x] 接入现有 ANA-LINE Radio（`MC 主机` 模式自动映射 `RadioSceneTX` / `RadioSceneRX` 并回传遥测与解调音频）
+
+### Phase 2 补充 — 电台分层
+
+- [x] Host URL 保存、非法输入保护、损坏配置回退。Java 17 测试通过。
+- [x] Rust 与 Java SDK 的主世界和下界重连、设备 UUID 与天线参数恢复。[CI #16](https://github.com/Lunar-525/Ana-Line/actions/runs/52789643406) 的 bridge 作业通过。
+- [ ] 五个目标实机验收配置入口、资源包面板、区块卸载和旧面板写入保护。App 的单维度场景筛选也需在 macOS 验收。
+- [ ] 独立服多人编辑消息。当前独立服报告设备，远程玩家界面仅预览。先评估 Balm 的版本和加载器依赖。
 
 ### Phase 2.5 — 中继台（MC Repeater，下阶段优先）
 

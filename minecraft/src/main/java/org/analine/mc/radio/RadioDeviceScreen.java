@@ -9,7 +9,6 @@ import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import org.analine.bridge.DeviceTelemetry;
-import org.analine.mc.BridgeRuntime;
 
 /**
  * Interactive Creative TX / Creative RX radio control screen with frequency tuning,
@@ -101,10 +100,10 @@ public final class RadioDeviceScreen extends Screen {
         } else {
             addBtn(x + 78, by, 118, 20, monitorAudio ? "AUDIO: ON" : "AUDIO: MUTE", () -> {
                 monitorAudio = !monitorAudio;
-                BridgeRuntime.setMonitoringRx(monitorAudio ? data.deviceId() : null);
+                session.monitor(monitorAudio);
                 init();
             });
-            BridgeRuntime.setMonitoringRx(monitorAudio ? data.deviceId() : null);
+            session.monitor(monitorAudio);
         }
 
         addBtn(left + PANEL_W - 60, by, 50, 20, "Close", this::onClose);
@@ -133,12 +132,12 @@ public final class RadioDeviceScreen extends Screen {
     }
 
     @Override
-    public void onClose() {
+    public void removed() {
         if (data.isTransmitter() && data.ptt()) {
             setPtt(false);
         }
-        BridgeRuntime.setMonitoringRx(null);
-        super.onClose();
+        session.monitor(false);
+        super.removed();
     }
 
     @Override
@@ -160,7 +159,7 @@ public final class RadioDeviceScreen extends Screen {
         g.fill(left, top, left + PANEL_W, top + 2, session.panel().accent());
 
         // Header
-        String title = session.panel().title()
+        String title = (session.preview() ? "[PREVIEW] " : "") + session.panel().title()
                 + "  [" + data.deviceId().toString().substring(0, 8) + "]";
         g.drawString(this.font, title, left + 10, top + 8, 0xFFF2F5F8, false);
 
@@ -200,7 +199,7 @@ public final class RadioDeviceScreen extends Screen {
     }
 
     private void renderSMeter(GuiGraphics g, int x, int y, int w) {
-        DeviceTelemetry tel = BridgeRuntime.latestTelemetry(data.deviceId());
+        DeviceTelemetry tel = session.telemetry();
         g.drawString(this.font, "S-METER", x, y, 0xFF9AA5B1, false);
         g.fill(x, y + 11, x + w, y + 23, 0xFF0A0D12);
 
@@ -221,7 +220,7 @@ public final class RadioDeviceScreen extends Screen {
         g.drawString(this.font, "WATERFALL", x, y - 10, 0xFF9AA5B1, false);
         g.fill(x, y, x + w, y + h, 0xFF080B10);
 
-        List<int[]> rows = BridgeRuntime.waterfallHistory(data.deviceId());
+        List<int[]> rows = session.waterfall();
         int rowCount = Math.min(rows.size(), 48);
         int cellH = Math.max(1, h / 48);
         for (int r = 0; r < rowCount; r++) {
@@ -269,12 +268,8 @@ public final class RadioDeviceScreen extends Screen {
     }
 
     private void setPtt(boolean active) {
-        data.setPtt(active);
-        if (active && data.powered()) {
-            BridgeRuntime.startVoiceCapture(data.deviceId());
-        } else {
-            BridgeRuntime.stopVoiceCapture();
-        }
+        data.setPtt(active && data.powered());
+        session.microphone(data.ptt());
         sync();
     }
 

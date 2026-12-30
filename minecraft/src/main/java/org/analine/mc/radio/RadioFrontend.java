@@ -3,7 +3,10 @@ package org.analine.mc.radio;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.io.IOException;
+import java.util.List;
 import java.util.Map;
+import org.analine.bridge.DeviceTelemetry;
+import org.analine.mc.BridgeRuntime;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -16,7 +19,27 @@ import net.minecraft.core.registries.BuiltInRegistries;
 public final class RadioFrontend {
     public record Panel(String title, int background, int accent, int frequency) {}
     public record Session(BlockPos pos, RadioDeviceData initial, Panel panel,
-                          Consumer<RadioDeviceData> submit) {}
+                          Consumer<RadioDeviceData> submit, boolean preview) {
+        public DeviceTelemetry telemetry() {
+            return preview ? null : BridgeRuntime.latestTelemetry(initial.deviceId());
+        }
+
+        public List<int[]> waterfall() {
+            return preview ? List.of() : BridgeRuntime.waterfallHistory(initial.deviceId());
+        }
+
+        public void monitor(boolean enabled) {
+            if (!preview && !initial.isTransmitter()) {
+                BridgeRuntime.setMonitoringRx(enabled ? initial.deviceId() : null);
+            }
+        }
+
+        public void microphone(boolean enabled) {
+            if (preview || !initial.isTransmitter()) return;
+            if (enabled) BridgeRuntime.startVoiceCapture(initial.deviceId());
+            else BridgeRuntime.stopVoiceCapture();
+        }
+    }
 
     private static final Map<String, Function<Session, Screen>> FACTORIES = new ConcurrentHashMap<>();
 
@@ -29,7 +52,7 @@ public final class RadioFrontend {
         }
     }
 
-    static Screen create(BlockPos pos, RadioDeviceData initial, Consumer<RadioDeviceData> submit) {
+    static Screen create(BlockPos pos, RadioDeviceData initial, boolean preview, Consumer<RadioDeviceData> submit) {
         boolean tx = initial.isTransmitter();
         Panel panel = new Panel(tx ? "CREATIVE TX" : "CREATIVE RX", 0xF014171C,
                 tx ? 0xFFFF9A2E : 0xFF39D3FF, 0xFF8BE9FD);
@@ -50,7 +73,7 @@ public final class RadioFrontend {
             }
         }
         return FACTORIES.getOrDefault(factory, RadioDeviceScreen::new)
-                .apply(new Session(pos, initial, panel, submit));
+                .apply(new Session(pos, initial, panel, submit, preview));
     }
 
     private static int color(JsonObject json, String key, int fallback) {

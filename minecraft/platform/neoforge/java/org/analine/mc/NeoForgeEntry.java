@@ -35,8 +35,9 @@ public final class NeoForgeEntry {
 
     private static final class Client {
         static void register(net.neoforged.fml.ModContainer container) {
-            container.registerExtensionPoint(net.neoforged.neoforge.client.gui.IConfigScreenFactory.class,
-                    () -> (mod, parent) -> new HostConfigScreen(parent));
+            net.neoforged.neoforge.client.gui.IConfigScreenFactory factory =
+                    (mod, parent) -> new HostConfigScreen(parent);
+            container.registerExtensionPoint(net.neoforged.neoforge.client.gui.IConfigScreenFactory.class, factory);
         }
     }
 }

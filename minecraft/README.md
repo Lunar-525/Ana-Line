@@ -1,6 +1,6 @@
-# ANA-LINE Minecraft · Phase 0–1
+# ANA-LINE Minecraft · Radio
 
-[开发路线与接手说明](INSTRUCTIONS.md)
+[开发路线与接手说明](INSTRUCTIONS.md) · [Host 配置、换肤与电台接口](RADIO.md)
 
 独立 Gradle 工程。使用 JDK 21、Gradle 8.12.1、Python 3.11+。
 Stonecutter 管理版本，Architectury Loom 使用 Mojang 映射，每次选择一个加载器。

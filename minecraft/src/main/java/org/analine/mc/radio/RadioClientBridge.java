@@ -16,7 +16,7 @@ public final class RadioClientBridge {
         BlockPos pos = target.immutable();
         if (server == null) {
             mc.player.displayClientMessage(Component.literal("ANA-LINE: local preview only"), true);
-            mc.setScreen(RadioFrontend.create(pos, fallback.copy(), ignored -> {}));
+            mc.setScreen(RadioFrontend.create(pos, fallback.copy(), true, ignored -> {}));
             return;
         }
         var playerId = mc.player.getUUID();
@@ -30,7 +30,7 @@ public final class RadioClientBridge {
             var id = initial.deviceId();
             mc.execute(() -> {
                 if (mc.level != world || mc.screen != previous || mc.player == null) return;
-                mc.setScreen(RadioFrontend.create(pos, initial, edit -> {
+                mc.setScreen(RadioFrontend.create(pos, initial, false, edit -> {
                     if (mc.level != world || mc.getSingleplayerServer() != server) return;
                     var snapshot = edit.copy();
                     server.execute(() -> RadioBackend.submit(level, pos,
