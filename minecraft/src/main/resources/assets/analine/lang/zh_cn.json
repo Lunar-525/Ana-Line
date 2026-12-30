@@ -12,5 +12,7 @@
   "block.analine.classic_trx_ax101": "ANA-LINE 经典收发机 (AX-101)",
   "block.analine.classic_trx_ax520": "ANA-LINE 经典收发机 (AX-520)",
   "block.analine.classic_trx_ax730": "ANA-LINE 经典收发机 (AX-730)",
-  "block.analine.creative_trx": "ANA-LINE 创造收发机 (CR-9000)"
+  "block.analine.creative_trx": "ANA-LINE 创造收发机 (CR-9000)",
+  "itemGroup.analine.core": "ANA-LINE 核心",
+  "itemGroup.analine.pack.basic": "ANA-LINE: Basic 电台包"
 }

@@ -42,6 +42,7 @@ with ZipFile(jar) as archive:
     assert 'org/analine/mc/SignalTest.class' in names
     assert 'org/analine/mc/BridgeRuntime.class' in names
     assert 'org/analine/mc/radio/RadioBlocks.class' in names
+    assert 'org/analine/mc/radio/RadioCreativeTabs.class' in names
     assert 'org/analine/mc/radio/RadioBlockEntity.class' in names
     assert 'org/analine/mc/radio/RadioDeviceScreen.class' in names
     assert 'org/analine/mc/radio/RepeaterChunkForcer.class' in names

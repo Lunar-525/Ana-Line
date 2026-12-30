@@ -12,5 +12,7 @@
   "block.analine.classic_trx_ax101": "ANA-LINE AX-101 Transceiver",
   "block.analine.classic_trx_ax520": "ANA-LINE AX-520 Transceiver",
   "block.analine.classic_trx_ax730": "ANA-LINE AX-730 Transceiver",
-  "block.analine.creative_trx": "ANA-LINE CR-9000 Transceiver"
+  "block.analine.creative_trx": "ANA-LINE CR-9000 Transceiver",
+  "itemGroup.analine.core": "ANA-LINE",
+  "itemGroup.analine.pack.basic": "ANA-LINE: Basic"
 }

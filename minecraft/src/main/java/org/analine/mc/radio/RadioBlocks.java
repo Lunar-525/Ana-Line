@@ -48,6 +48,20 @@ public final class RadioBlocks {
         return new BasicBlockDef(name, kind, role, block);
     }
 
+    public static Block blockForKind(String kind) {
+        if (kind == null) return null;
+        String shortKind = kind.startsWith("analine:") ? kind.substring("analine:".length()) : kind;
+        if (CREATIVE_TX_NAME.equals(shortKind)) return CREATIVE_TX_BLOCK;
+        if (CREATIVE_RX_NAME.equals(shortKind)) return CREATIVE_RX_BLOCK;
+        if (REPEATER_NAME.equals(shortKind)) return REPEATER_BLOCK;
+        for (BasicBlockDef def : BASIC_BLOCKS) {
+            if (def.name().equals(shortKind) || def.kind().equals(kind)) {
+                return def.block();
+            }
+        }
+        return null;
+    }
+
     public static BlockEntityType<RadioBlockEntity> createBlockEntityType() {
         List<Block> allBlocks = new ArrayList<>();
         allBlocks.add(CREATIVE_TX_BLOCK);
