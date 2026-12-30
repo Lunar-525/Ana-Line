@@ -17,14 +17,21 @@ public final class RadioDeviceRegistry {
         List<String> allModes = Arrays.asList(RadioDeviceData.MODES);
         List<String> allAntennas = Arrays.asList(RadioDeviceData.ANTENNA_TYPES);
         SPECS.put("creative_tx", new RadioDeviceSpec(
-                "creative_tx", true,
+                "creative_tx", RadioDeviceSpec.Role.TX,
                 RadioDeviceData.MIN_FREQ_HZ, RadioDeviceData.MAX_FREQ_HZ,
                 RadioDeviceData.MIN_POWER_DBM, RadioDeviceData.MAX_POWER_DBM,
                 RadioDeviceData.MIN_GAIN_DB, RadioDeviceData.MAX_GAIN_DB,
                 allModes, allAntennas
         ));
         SPECS.put("creative_rx", new RadioDeviceSpec(
-                "creative_rx", false,
+                "creative_rx", RadioDeviceSpec.Role.RX,
+                RadioDeviceData.MIN_FREQ_HZ, RadioDeviceData.MAX_FREQ_HZ,
+                RadioDeviceData.MIN_POWER_DBM, RadioDeviceData.MAX_POWER_DBM,
+                RadioDeviceData.MIN_GAIN_DB, RadioDeviceData.MAX_GAIN_DB,
+                allModes, allAntennas
+        ));
+        SPECS.put("repeater", new RadioDeviceSpec(
+                "repeater", RadioDeviceSpec.Role.TRX,
                 RadioDeviceData.MIN_FREQ_HZ, RadioDeviceData.MAX_FREQ_HZ,
                 RadioDeviceData.MIN_POWER_DBM, RadioDeviceData.MAX_POWER_DBM,
                 RadioDeviceData.MIN_GAIN_DB, RadioDeviceData.MAX_GAIN_DB,

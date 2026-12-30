@@ -44,11 +44,11 @@ edit.setFrequencyHz(100_000_000);
 session.submit().accept(edit);
 ```
 
-这是已有 TX/RX 的展示和控件扩展接口。附属 Mod 还可通过 `RadioDeviceRegistry.register(new RadioDeviceSpec(...))` 注册自定义设备类型、频段范围、功率/增益边界与允许的调制模式/天线类型，`RadioBackend.submit` 会自动按注册规范执行服务端校验：
+这是已有 TX/RX/TRX 的展示和控件扩展接口。附属 Mod 还可通过 `RadioDeviceRegistry.register(new RadioDeviceSpec(...))` 注册自定义设备类型、硬件角色（`RadioDeviceSpec.Role.RX` / `TX` / `TRX`，仅由开发者配置，玩家 GUI 不可更改）、频段范围、功率/增益边界与允许的调制模式/天线类型，`RadioBackend.submit` 会自动按注册规范执行服务端校验：
 
 ```java
 RadioDeviceRegistry.register(new RadioDeviceSpec(
-        "myradio:vhf_handheld", true,
+        "myradio:vhf_handheld", RadioDeviceSpec.Role.TRX,
         144_000_000.0, 148_000_000.0,
         0.0, 37.0, // 1 mW – 5 W
         -20.0, 40.0,
@@ -56,6 +56,13 @@ RadioDeviceRegistry.register(new RadioDeviceSpec(
         List.of("Quarter-wave whip", "Half-wave dipole")
 ));
 ```
+
+## Lua 脚本控制与中继台（Phase 2.5）
+
+- `analine:repeater` 注册为 `RadioDeviceSpec.Role.TRX`，在 ANA-LINE App `MC 主机` 侧映射为成对的 RX + TX 节点，由沙箱 Lua 解释器（`RadioLuaRuntime`，每帧 10,000 指令预算）驱动。
+- 脚本入口为 `on_rx_frame(rx, tx, radio)`，提供 `rx.rssi` / `rx.snr` / `rx.freq` / `rx.mode` / `rx.s_units`，可读写 `tx.enabled` / `tx.freq` / `tx.power` / `tx.mode`，并调用 `radio.param(key, default)`、`radio.route_audio(gain)`、`radio.unroute_audio()`、`radio.beep(hz, ms)`、`radio.timer_reset(name, ms)`、`radio.timer_expired(name)`、`radio.set_status(text)`。
+- 开启 `CHUNK: FORCED` 时，`RepeaterChunkForcer` 通过引用计数的 `ServerLevel.setChunkForced` 保持中继台所在区块常驻加载，破坏方块或关闭强加载后自动释放。
+- **方块运行与声学规则**：方块状态通过 NBT 持久化，区块加载后无需打开 GUI 即自动保持运行，区块卸载后停止；声音由世界中的通电 RX/TRX 方块发出（24 格距离衰减与立体声定位），玩家听到的电台声音会与麦克风采集混合后送入 TX；纯 TX 方块仅在玩家交互 GUI 且处于可交互范围内才允许发射，关闭 GUI 或离开方块即自动停止 PTT。
 
 多人联机（局域网与独立服）中，远程玩家打开面板后会通过独立的 `player` Bridge 会话向服务端发送 `device_control`，由 `RadioBackend` 在主线程校验距离、权限、UUID、PTT 持有者冲突后广播给所有客户端与 Host，玩家掉线时自动释放 PTT。
 

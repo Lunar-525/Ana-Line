@@ -30,6 +30,7 @@ import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.analine.mc.radio.RadioBlockEntity;
 import org.analine.mc.radio.RadioClientBridge;
+import org.analine.mc.radio.RadioDeviceSpec;
 
 /**
  * Minecraft 1.20.1 compatibility adapter for RadioBlockEntity NBT and Block interaction.
@@ -50,8 +51,17 @@ public final class RadioVersionCompat {
         return new RadioBlockEntity120(pos, state, transmitter);
     }
 
+    public static RadioBlockEntity createBlockEntity(BlockPos pos, BlockState state, String kind, RadioDeviceSpec.Role role) {
+        return new RadioBlockEntity120(pos, state, kind, role);
+    }
+
     public static Block createRadioBlock(BlockBehaviour.Properties properties, boolean transmitter) {
-        return transmitter ? new CreativeTxBlock120(properties) : new CreativeRxBlock120(properties);
+        return transmitter ? new CreativeTxBlock120(properties)
+                : new CreativeRxBlock120(properties, "creative_rx", RadioDeviceSpec.Role.RX);
+    }
+
+    public static Block createRepeaterBlock(BlockBehaviour.Properties properties) {
+        return new CreativeRxBlock120(properties, "repeater", RadioDeviceSpec.Role.TRX);
     }
 
     private static VoxelShape txShapeFor(Direction facing) {
@@ -66,6 +76,10 @@ public final class RadioVersionCompat {
     private static final class RadioBlockEntity120 extends RadioBlockEntity {
         private RadioBlockEntity120(BlockPos pos, BlockState state, boolean transmitter) {
             super(pos, state, transmitter);
+        }
+
+        private RadioBlockEntity120(BlockPos pos, BlockState state, String kind, RadioDeviceSpec.Role role) {
+            super(pos, state, kind, role);
         }
 
         @Override
@@ -87,8 +101,13 @@ public final class RadioVersionCompat {
     }
 
     private static final class CreativeRxBlock120 extends Block implements EntityBlock {
-        private CreativeRxBlock120(Properties properties) {
+        private final String kind;
+        private final RadioDeviceSpec.Role role;
+
+        private CreativeRxBlock120(Properties properties, String kind, RadioDeviceSpec.Role role) {
             super(properties);
+            this.kind = kind;
+            this.role = role;
             this.registerDefaultState(this.stateDefinition.any().setValue(FACING, Direction.NORTH));
         }
 
@@ -119,7 +138,7 @@ public final class RadioVersionCompat {
 
         @Override
         public BlockEntity newBlockEntity(BlockPos pos, BlockState state) {
-            return createBlockEntity(pos, state, false);
+            return createBlockEntity(pos, state, kind, role);
         }
 
         @Override

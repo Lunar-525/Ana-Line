@@ -4,12 +4,12 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Public specification for a radio device type (built-in or third-party addon mod).
- * Defines allowed frequency band, power/gain bounds, modulation modes, and antenna types.
+ * Developer-configured specification for a radio device type (built-in or third-party addon mod).
+ * The hardware role (RX, TX, or TRX) is fixed by the developer here and is not user-editable in GUI.
  */
 public record RadioDeviceSpec(
         String kind,
-        boolean transmitter,
+        Role role,
         double minFreqHz,
         double maxFreqHz,
         double minPowerDbm,
@@ -19,8 +19,34 @@ public record RadioDeviceSpec(
         List<String> allowedModes,
         List<String> allowedAntennas
 ) {
+    public enum Role {
+        RX,
+        TX,
+        TRX;
+
+        public boolean hasTx() { return this == TX || this == TRX; }
+        public boolean hasRx() { return this == RX || this == TRX; }
+    }
+
+    public RadioDeviceSpec(
+            String kind,
+            boolean transmitter,
+            double minFreqHz,
+            double maxFreqHz,
+            double minPowerDbm,
+            double maxPowerDbm,
+            double minGainDb,
+            double maxGainDb,
+            List<String> allowedModes,
+            List<String> allowedAntennas
+    ) {
+        this(kind, transmitter ? Role.TX : Role.RX, minFreqHz, maxFreqHz, minPowerDbm, maxPowerDbm,
+                minGainDb, maxGainDb, allowedModes, allowedAntennas);
+    }
+
     public RadioDeviceSpec {
         Objects.requireNonNull(kind, "kind");
+        Objects.requireNonNull(role, "role");
         if (!kind.matches("[a-z0-9_.-]+(:[a-z0-9_./-]+)?")) {
             throw new IllegalArgumentException("Invalid device kind: " + kind);
         }
@@ -37,8 +63,12 @@ public record RadioDeviceSpec(
         }
     }
 
+    public boolean transmitter() {
+        return role.hasTx();
+    }
+
     public boolean supports(RadioDeviceData data) {
-        if (data == null || data.isTransmitter() != transmitter) {
+        if (data == null || data.role() != role) {
             return false;
         }
         if (!allowedModes.contains(data.mode()) || !allowedAntennas.contains(data.antennaType())) {
@@ -48,16 +78,30 @@ public record RadioDeviceSpec(
                 || data.frequencyHz() < minFreqHz || data.frequencyHz() > maxFreqHz) {
             return false;
         }
-        if (transmitter) {
-            return Double.isFinite(data.powerDbm())
-                    && data.powerDbm() >= minPowerDbm && data.powerDbm() <= maxPowerDbm;
+        if (role == Role.TRX) {
+            if (!Double.isFinite(data.txFrequencyHz())
+                    || data.txFrequencyHz() < minFreqHz || data.txFrequencyHz() > maxFreqHz) {
+                return false;
+            }
         }
-        return Double.isFinite(data.gainDb())
-                && data.gainDb() >= minGainDb && data.gainDb() <= maxGainDb;
+        if (role.hasTx()) {
+            if (!Double.isFinite(data.powerDbm())
+                    || data.powerDbm() < minPowerDbm || data.powerDbm() > maxPowerDbm) {
+                return false;
+            }
+        }
+        if (role.hasRx()) {
+            if (!Double.isFinite(data.gainDb())
+                    || data.gainDb() < minGainDb || data.gainDb() > maxGainDb) {
+                return false;
+            }
+        }
+        return true;
     }
 
     public void clamp(RadioDeviceData data) {
         data.setFrequencyHz(Math.max(minFreqHz, Math.min(maxFreqHz, data.frequencyHz())));
+        data.setTxFrequencyHz(Math.max(minFreqHz, Math.min(maxFreqHz, data.txFrequencyHz())));
         data.setPowerDbm(Math.max(minPowerDbm, Math.min(maxPowerDbm, data.powerDbm())));
         data.setGainDb(Math.max(minGainDb, Math.min(maxGainDb, data.gainDb())));
         if (!allowedModes.contains(data.mode())) {

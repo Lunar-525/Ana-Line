@@ -6,8 +6,8 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Pure-Java configuration model for ANA-LINE Creative TX and Creative RX blocks.
- * Field names and enum strings align 1:1 with AnalogCore's RadioSceneTX / RadioSceneRX / RadioAntennaSettings.
+ * Pure-Java configuration model for ANA-LINE radio blocks (TX, RX, and developer-defined TRX/Repeater).
+ * Field names and enum strings align 1:1 with AnalogCore's RadioSceneTX / RadioSceneRX / RadioLuaRuntime.
  */
 public final class RadioDeviceData {
     public static final double MIN_FREQ_HZ = 1_800_000.0;
@@ -16,6 +16,8 @@ public final class RadioDeviceData {
     public static final double MAX_POWER_DBM = 70.0;
     public static final double MIN_GAIN_DB = -20.0;
     public static final double MAX_GAIN_DB = 80.0;
+
+    public static final String[] SCRIPT_PRESETS = {"repeater", "cw_beacon", "custom"};
 
     public static final String[] MODES = {
             "FM", "NBFM", "WFM", "AM", "USB", "LSB", "DSB-SC", "VSB",
@@ -32,8 +34,10 @@ public final class RadioDeviceData {
     };
 
     private UUID deviceId;
-    private final boolean transmitter;
+    private final String kind;
+    private final RadioDeviceSpec.Role role;
     private double frequencyHz = 100_060_000.0;
+    private double txFrequencyHz = 100_660_000.0; // +600 kHz default repeater offset
     private double powerDbm = 40.0; // 10 W
     private double gainDb = 30.0;
     private String mode = "FM";
@@ -43,15 +47,33 @@ public final class RadioDeviceData {
     private double antennaGainDbi = 0.0;
     private boolean powered = true;
     private boolean ptt = false;
+    private boolean forceLoad = false;
+    private double squelchDbm = -95.0;
+    private double snrMinDb = 6.0;
+    private double hangMs = 1200.0;
+    private String scriptPreset = "repeater";
+    private String luaScript = "";
 
     public RadioDeviceData(UUID deviceId, boolean transmitter) {
+        this(deviceId, transmitter ? "creative_tx" : "creative_rx",
+                transmitter ? RadioDeviceSpec.Role.TX : RadioDeviceSpec.Role.RX);
+    }
+
+    public RadioDeviceData(UUID deviceId, String kind, RadioDeviceSpec.Role role) {
         this.deviceId = deviceId == null ? UUID.randomUUID() : deviceId;
-        this.transmitter = transmitter;
+        this.kind = kind == null ? "creative_tx" : kind;
+        this.role = role == null ? RadioDeviceSpec.Role.TX : role;
+        if (this.role == RadioDeviceSpec.Role.TRX) {
+            this.frequencyHz = 145_000_000.0;
+            this.txFrequencyHz = 145_600_000.0;
+            this.forceLoad = true;
+        }
     }
 
     public RadioDeviceData copy() {
-        RadioDeviceData c = new RadioDeviceData(deviceId, transmitter);
+        RadioDeviceData c = new RadioDeviceData(deviceId, kind, role);
         c.frequencyHz = frequencyHz;
+        c.txFrequencyHz = txFrequencyHz;
         c.powerDbm = powerDbm;
         c.gainDb = gainDb;
         c.mode = mode;
@@ -61,12 +83,19 @@ public final class RadioDeviceData {
         c.antennaGainDbi = antennaGainDbi;
         c.powered = powered;
         c.ptt = ptt;
+        c.forceLoad = forceLoad;
+        c.squelchDbm = squelchDbm;
+        c.snrMinDb = snrMinDb;
+        c.hangMs = hangMs;
+        c.scriptPreset = scriptPreset;
+        c.luaScript = luaScript;
         return c;
     }
 
     public void copyFrom(RadioDeviceData other) {
         this.deviceId = other.deviceId;
         this.frequencyHz = clamp(other.frequencyHz, MIN_FREQ_HZ, MAX_FREQ_HZ);
+        this.txFrequencyHz = clamp(other.txFrequencyHz, MIN_FREQ_HZ, MAX_FREQ_HZ);
         this.powerDbm = clamp(other.powerDbm, MIN_POWER_DBM, MAX_POWER_DBM);
         this.gainDb = clamp(other.gainDb, MIN_GAIN_DB, MAX_GAIN_DB);
         this.mode = other.mode == null || other.mode.isEmpty() ? "FM" : other.mode;
@@ -76,15 +105,27 @@ public final class RadioDeviceData {
         this.antennaGainDbi = clamp(other.antennaGainDbi, -30.0, 50.0);
         this.powered = other.powered;
         this.ptt = other.ptt;
+        this.forceLoad = other.forceLoad;
+        this.squelchDbm = clamp(other.squelchDbm, -140.0, 0.0);
+        this.snrMinDb = clamp(other.snrMinDb, 0.0, 40.0);
+        this.hangMs = clamp(other.hangMs, 0.0, 10_000.0);
+        this.scriptPreset = other.scriptPreset == null || other.scriptPreset.isEmpty() ? "repeater" : other.scriptPreset;
+        this.luaScript = other.luaScript == null ? "" : other.luaScript;
     }
 
-    public String kind() { return transmitter ? "creative_tx" : "creative_rx"; }
+    public String kind() { return kind; }
+    public RadioDeviceSpec.Role role() { return role; }
     public UUID deviceId() { return deviceId; }
     public void setDeviceId(UUID id) { if (id != null) this.deviceId = id; }
-    public boolean isTransmitter() { return transmitter; }
+    public boolean isTransmitter() { return role == RadioDeviceSpec.Role.TX; }
+    public boolean isReceiver() { return role == RadioDeviceSpec.Role.RX; }
+    public boolean isTrx() { return role == RadioDeviceSpec.Role.TRX; }
 
     public double frequencyHz() { return frequencyHz; }
     public void setFrequencyHz(double hz) { this.frequencyHz = clamp(hz, MIN_FREQ_HZ, MAX_FREQ_HZ); }
+
+    public double txFrequencyHz() { return txFrequencyHz; }
+    public void setTxFrequencyHz(double hz) { this.txFrequencyHz = clamp(hz, MIN_FREQ_HZ, MAX_FREQ_HZ); }
 
     public double powerDbm() { return powerDbm; }
     public void setPowerDbm(double dbm) { this.powerDbm = clamp(dbm, MIN_POWER_DBM, MAX_POWER_DBM); }
@@ -113,22 +154,57 @@ public final class RadioDeviceData {
     public boolean ptt() { return ptt; }
     public void setPtt(boolean p) { this.ptt = p; }
 
+    public boolean forceLoad() { return forceLoad; }
+    public void setForceLoad(boolean f) { this.forceLoad = f; }
+
+    public double squelchDbm() { return squelchDbm; }
+    public void setSquelchDbm(double dbm) { this.squelchDbm = clamp(dbm, -140.0, 0.0); }
+
+    public double snrMinDb() { return snrMinDb; }
+    public void setSnrMinDb(double db) { this.snrMinDb = clamp(db, 0.0, 40.0); }
+
+    public double hangMs() { return hangMs; }
+    public void setHangMs(double ms) { this.hangMs = clamp(ms, 0.0, 10_000.0); }
+
+    public String scriptPreset() { return scriptPreset; }
+    public void setScriptPreset(String p) { if (p != null && !p.isEmpty()) this.scriptPreset = p; }
+
+    public String luaScript() { return luaScript; }
+    public void setLuaScript(String s) { this.luaScript = s == null ? "" : (s.length() > 4096 ? s.substring(0, 4096) : s); }
+
     public void cycleMode(int delta) {
         int idx = indexOf(MODES, mode);
-        int next = Math.floorMod(idx + delta, MODES.length);
-        mode = MODES[next];
+        mode = MODES[Math.floorMod(idx + delta, MODES.length)];
     }
 
     public void cycleAntennaType(int delta) {
         int idx = indexOf(ANTENNA_TYPES, antennaType);
-        int next = Math.floorMod(idx + delta, ANTENNA_TYPES.length);
-        antennaType = ANTENNA_TYPES[next];
+        antennaType = ANTENNA_TYPES[Math.floorMod(idx + delta, ANTENNA_TYPES.length)];
+    }
+
+    public void cycleScriptPreset(int delta) {
+        int idx = indexOf(SCRIPT_PRESETS, scriptPreset);
+        scriptPreset = SCRIPT_PRESETS[Math.floorMod(idx + delta, SCRIPT_PRESETS.length)];
     }
 
     public Map<String, Object> toStateMap() {
         Map<String, Object> map = new LinkedHashMap<>();
+        map.put("role", role.name());
         map.put("frequencyHz", frequencyHz);
-        if (transmitter) {
+        if (role == RadioDeviceSpec.Role.TRX) {
+            map.put("rxFrequencyHz", frequencyHz);
+            map.put("txFrequencyHz", txFrequencyHz);
+            map.put("powerDbm", powerDbm);
+            map.put("gainDb", gainDb);
+            map.put("squelchDbm", squelchDbm);
+            map.put("snrMinDb", snrMinDb);
+            map.put("hangMs", hangMs);
+            map.put("scriptPreset", scriptPreset);
+            if (!luaScript.isEmpty()) {
+                map.put("luaScript", luaScript);
+            }
+            map.put("forceLoad", forceLoad);
+        } else if (role == RadioDeviceSpec.Role.TX) {
             map.put("powerDbm", powerDbm);
             map.put("ptt", ptt);
         } else {

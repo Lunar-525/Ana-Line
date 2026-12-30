@@ -1,0 +1,8 @@
+{
+  "variants": {
+    "facing=north": { "model": "analine:block/repeater" },
+    "facing=east":  { "model": "analine:block/repeater", "y": 90 },
+    "facing=south": { "model": "analine:block/repeater", "y": 180 },
+    "facing=west":  { "model": "analine:block/repeater", "y": 270 }
+  }
+}

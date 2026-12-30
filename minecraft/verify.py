@@ -16,11 +16,14 @@ with ZipFile(jar) as archive:
     assert 'assets/analine/blockstates/signal_test.json' in names
     assert 'assets/analine/blockstates/creative_tx.json' in names
     assert 'assets/analine/blockstates/creative_rx.json' in names
+    assert 'assets/analine/blockstates/repeater.json' in names
     for asset in (
         'assets/analine/models/block/creative_tx.json',
         'assets/analine/models/block/creative_tx_lower.json',
         'assets/analine/models/block/creative_tx_upper.json',
         'assets/analine/models/block/creative_rx.json',
+        'assets/analine/models/block/repeater.json',
+        'assets/analine/models/item/repeater.json',
         'assets/analine/textures/block/creative_tx_cabinet.png',
         'assets/analine/textures/block/creative_tx_front.png',
         'assets/analine/textures/block/creative_tx_interior.png',
@@ -35,6 +38,8 @@ with ZipFile(jar) as archive:
     assert 'org/analine/mc/radio/RadioBlocks.class' in names
     assert 'org/analine/mc/radio/RadioBlockEntity.class' in names
     assert 'org/analine/mc/radio/RadioDeviceScreen.class' in names
+    assert 'org/analine/mc/radio/RepeaterChunkForcer.class' in names
+    assert 'org/analine/mc/radio/WorldRadioAudio.class' in names
     assert 'org/analine/bridge/AnaLineBridgeClient.class' in names
     for key, cls in entry.items():
         assert (f'org/analine/mc/{cls}.class' in names) == (key == loader)

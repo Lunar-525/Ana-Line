@@ -16,13 +16,29 @@ public record DeviceTelemetry(
         double sUnits,
         String sText,
         boolean overloaded,
-        int[] waterfallBins
+        int[] waterfallBins,
+        String status
 ) {
+    public DeviceTelemetry(
+            UUID deviceId,
+            UUID worldId,
+            String dimension,
+            double rssiDbm,
+            double snrDb,
+            double sUnits,
+            String sText,
+            boolean overloaded,
+            int[] waterfallBins
+    ) {
+        this(deviceId, worldId, dimension, rssiDbm, snrDb, sUnits, sText, overloaded, waterfallBins, "");
+    }
+
     public DeviceTelemetry {
         Objects.requireNonNull(deviceId, "deviceId");
         dimension = dimension == null ? "minecraft:overworld" : dimension;
         sText = sText == null ? "S0" : sText;
         waterfallBins = waterfallBins == null ? new int[0] : waterfallBins.clone();
+        status = status == null ? "" : status;
     }
 
     public Map<String, Object> toPayload() {
@@ -37,6 +53,9 @@ public record DeviceTelemetry(
         map.put("sUnits", sUnits);
         map.put("sText", sText);
         map.put("overloaded", overloaded);
+        if (!status.isEmpty()) {
+            map.put("status", status);
+        }
         List<Integer> bins = new ArrayList<>(waterfallBins.length);
         for (int b : waterfallBins) {
             bins.add(Math.max(0, Math.min(255, b)));
@@ -55,6 +74,7 @@ public record DeviceTelemetry(
         double sUnits = toDouble(payload.get("sUnits"), 0.0);
         String sText = BridgeJson.getString(payload, "sText", "S0");
         boolean overloaded = Boolean.TRUE.equals(payload.get("overloaded"));
+        String status = BridgeJson.getString(payload, "status", "");
         List<Object> rawWf = BridgeJson.getList(payload, "waterfall");
         int[] bins = new int[rawWf != null ? rawWf.size() : 0];
         if (rawWf != null) {
@@ -63,7 +83,7 @@ public record DeviceTelemetry(
                 bins[i] = v instanceof Number ? Math.max(0, Math.min(255, ((Number) v).intValue())) : 0;
             }
         }
-        return new DeviceTelemetry(devId, worldId, dim, rssi, snr, sUnits, sText, overloaded, bins);
+        return new DeviceTelemetry(devId, worldId, dim, rssi, snr, sUnits, sText, overloaded, bins, status);
     }
 
     private static double toDouble(Object v, double fallback) {

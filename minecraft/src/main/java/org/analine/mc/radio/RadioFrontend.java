@@ -75,10 +75,12 @@ public final class RadioFrontend {
 
     static Screen create(BlockPos pos, RadioDeviceData initial, boolean preview, Consumer<RadioDeviceData> submit) {
         boolean tx = initial.isTransmitter();
-        Panel panel = new Panel(tx ? "CREATIVE TX" : "CREATIVE RX", 0xF014171C,
-                tx ? 0xFFFF9A2E : 0xFF39D3FF, 0xFF8BE9FD);
+        boolean trx = initial.isTrx();
+        String defaultTitle = trx ? "LUA REPEATER (TRX)" : (tx ? "CREATIVE TX" : "CREATIVE RX");
+        int defaultAccent = trx ? 0xFFA78BFA : (tx ? 0xFFFF9A2E : 0xFF39D3FF);
+        Panel panel = new Panel(defaultTitle, 0xF014171C, defaultAccent, 0xFF8BE9FD);
         String factory = "analine:default";
-        var block = tx ? RadioBlocks.CREATIVE_TX_BLOCK : RadioBlocks.CREATIVE_RX_BLOCK;
+        var block = trx ? RadioBlocks.REPEATER_BLOCK : (tx ? RadioBlocks.CREATIVE_TX_BLOCK : RadioBlocks.CREATIVE_RX_BLOCK);
         var path = BuiltInRegistries.BLOCK.getKey(block).withPath("radio/" + initial.kind() + ".json");
         var resource = Minecraft.getInstance().getResourceManager().getResource(path);
         if (resource.isPresent()) {

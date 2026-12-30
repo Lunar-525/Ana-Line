@@ -1,5 +1,6 @@
 {
   "block.analine.signal_test": "ANA-LINE Signal Test",
   "block.analine.creative_tx": "ANA-LINE Creative TX",
-  "block.analine.creative_rx": "ANA-LINE Creative RX"
+  "block.analine.creative_rx": "ANA-LINE Creative RX",
+  "block.analine.repeater": "ANA-LINE Lua Repeater (TRX)"
 }

@@ -3,6 +3,9 @@ package org.analine.mc.radio;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -19,6 +22,16 @@ public final class RadioBackend {
 
     private static final ConcurrentHashMap<UUID, LoadedRadio> LOADED = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<UUID, UUID> PTT_HOLDER = new ConcurrentHashMap<>();
+    private static volatile MinecraftServer activeServer;
+    private static final ScheduledExecutorService PTT_WATCHDOG = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "analine-ptt-watchdog");
+        t.setDaemon(true);
+        return t;
+    });
+
+    static {
+        PTT_WATCHDOG.scheduleAtFixedRate(RadioBackend::checkPttHolders, 500L, 500L, TimeUnit.MILLISECONDS);
+    }
 
     private RadioBackend() {}
 
@@ -42,7 +55,7 @@ public final class RadioBackend {
         RadioBlockEntity radio = resolve(level, pos, player);
         if (radio == null || !radio.data().deviceId().equals(expected)
                 || !next.deviceId().equals(expected)
-                || next.isTransmitter() != radio.data().isTransmitter()) {
+                || next.role() != radio.data().role()) {
             return false;
         }
         RadioDeviceSpec spec = RadioDeviceRegistry.get(radio.data().kind());
@@ -119,7 +132,39 @@ public final class RadioBackend {
         }
     }
 
+    private static void checkPttHolders() {
+        MinecraftServer server = activeServer;
+        if (server == null || PTT_HOLDER.isEmpty()) {
+            return;
+        }
+        server.execute(() -> {
+            for (Map.Entry<UUID, UUID> entry : PTT_HOLDER.entrySet()) {
+                UUID deviceId = entry.getKey();
+                UUID playerId = entry.getValue();
+                LoadedRadio loc = LOADED.get(deviceId);
+                if (loc == null) {
+                    PTT_HOLDER.remove(deviceId, playerId);
+                    continue;
+                }
+                ServerPlayer player = server.getPlayerList().getPlayer(playerId);
+                if (resolve(loc.level(), loc.pos(), player) == null) {
+                    PTT_HOLDER.remove(deviceId, playerId);
+                    if (loc.level().hasChunkAt(loc.pos())
+                            && loc.level().getBlockEntity(loc.pos()) instanceof RadioBlockEntity radio
+                            && !radio.isRemoved()
+                            && radio.data().deviceId().equals(deviceId)
+                            && radio.data().ptt()) {
+                        RadioDeviceData cleared = radio.data().copy();
+                        cleared.setPtt(false);
+                        radio.applyData(cleared);
+                    }
+                }
+            }
+        });
+    }
+
     static void publish(ServerLevel level, BlockPos pos, RadioDeviceData data) {
+        activeServer = level.getServer();
         LOADED.put(data.deviceId(), new LoadedRadio(level, pos.immutable()));
         BridgeRuntime.syncRadioDevice(level, pos, data);
     }
@@ -132,6 +177,8 @@ public final class RadioBackend {
 
     private static void applyStateMap(RadioDeviceData target, Map<String, Object> map) {
         if (map.get("frequencyHz") instanceof Number n) target.setFrequencyHz(n.doubleValue());
+        if (map.get("rxFrequencyHz") instanceof Number n) target.setFrequencyHz(n.doubleValue());
+        if (map.get("txFrequencyHz") instanceof Number n) target.setTxFrequencyHz(n.doubleValue());
         if (map.get("powerDbm") instanceof Number n) target.setPowerDbm(n.doubleValue());
         if (map.get("gainDb") instanceof Number n) target.setGainDb(n.doubleValue());
         if (map.get("mode") instanceof String s) target.setMode(s);
@@ -141,5 +188,11 @@ public final class RadioBackend {
         if (map.get("antennaGainDbi") instanceof Number n) target.setAntennaGainDbi(n.doubleValue());
         if (map.get("powered") instanceof Boolean b) target.setPowered(b);
         if (map.get("ptt") instanceof Boolean b) target.setPtt(b);
+        if (map.get("forceLoad") instanceof Boolean b) target.setForceLoad(b);
+        if (map.get("squelchDbm") instanceof Number n) target.setSquelchDbm(n.doubleValue());
+        if (map.get("snrMinDb") instanceof Number n) target.setSnrMinDb(n.doubleValue());
+        if (map.get("hangMs") instanceof Number n) target.setHangMs(n.doubleValue());
+        if (map.get("scriptPreset") instanceof String s) target.setScriptPreset(s);
+        if (map.get("luaScript") instanceof String s) target.setLuaScript(s);
     }
 }

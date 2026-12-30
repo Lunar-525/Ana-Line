@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Locale;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
@@ -12,34 +13,41 @@ import org.analine.bridge.BridgeState;
 import org.analine.bridge.DeviceTelemetry;
 
 /**
- * Interactive Creative TX / Creative RX radio control screen with frequency tuning,
- * arbitrary power/gain, arbitrary modulation/demodulation mode, antenna configuration,
- * PTT (button + 'V' hotkey), S-meter, and live 64x48 waterfall display.
+ * Interactive Creative TX / Creative RX / Lua Repeater (TRX) control screen.
+ * Hardware role (RX/TX/TRX) is developer-defined via RadioDeviceSpec and not user-editable here.
  */
 public final class RadioDeviceScreen extends Screen {
     private static final int KEY_V = 86;
-    private static final int PANEL_W = 400;
-    private static final int PANEL_H = 236;
+    private static final int PANEL_W = 408;
+    private static final int PANEL_H = 246;
 
     private final RadioFrontend.Session session;
     private final RadioDeviceData data;
-    private boolean monitorAudio;
+    private EditBox luaBox;
     private boolean pttKeyHeld;
 
     public RadioDeviceScreen(RadioFrontend.Session session) {
         super(Component.literal(session.panel().title()));
         this.session = session;
         this.data = session.initial().copy();
-        this.monitorAudio = !data.isTransmitter();
     }
 
     @Override
     protected void init() {
         clearWidgets();
+        luaBox = null;
         int left = (this.width - PANEL_W) / 2;
         int top = (this.height - PANEL_H) / 2;
         int x = left + 10;
 
+        if (data.isTrx()) {
+            initTrxControls(left, top, x);
+        } else {
+            initSimplexControls(left, top, x);
+        }
+    }
+
+    private void initSimplexControls(int left, int top, int x) {
         // Frequency tuning row
         int fy = top + 34;
         addBtn(x, fy, 34, 18, "-1M", () -> adjustFreq(-1_000_000));
@@ -82,8 +90,8 @@ public final class RadioDeviceScreen extends Screen {
         addBtn(x + 120, agy, 26, 18, "G-", () -> { data.setAntennaGainDbi(data.antennaGainDbi() - 3); sync(); });
         addBtn(x + 148, agy, 26, 18, "G+", () -> { data.setAntennaGainDbi(data.antennaGainDbi() + 3); sync(); });
 
-        // Bottom controls: Power + PTT (TX) / Audio Monitor (RX)
-        int by = top + 204;
+        // Bottom controls
+        int by = top + 214;
         addBtn(x, by, 72, 20, data.powered() ? "PWR: ON" : "PWR: OFF", () -> {
             data.setPowered(!data.powered());
             if (!data.powered() && data.ptt()) {
@@ -98,21 +106,84 @@ public final class RadioDeviceScreen extends Screen {
                 setPtt(!data.ptt());
                 init();
             });
-        } else {
-            addBtn(x + 78, by, 118, 20, monitorAudio ? "AUDIO: ON" : "AUDIO: MUTE", () -> {
-                monitorAudio = !monitorAudio;
-                session.monitor(monitorAudio);
-                init();
-            });
-            session.monitor(monitorAudio);
         }
 
         addBtn(left + PANEL_W - 60, by, 50, 20, "Close", this::onClose);
     }
 
+    private void initTrxControls(int left, int top, int x) {
+        // RX Frequency tuning
+        int rxy = top + 34;
+        addBtn(x, rxy, 34, 18, "-1M", () -> adjustFreq(-1_000_000));
+        addBtn(x + 36, rxy, 38, 18, "-100k", () -> adjustFreq(-100_000));
+        addBtn(x + 76, rxy, 34, 18, "-10k", () -> adjustFreq(-10_000));
+        addBtn(x + 112, rxy, 34, 18, "+10k", () -> adjustFreq(10_000));
+        addBtn(x + 148, rxy, 38, 18, "+100k", () -> adjustFreq(100_000));
+        addBtn(x + 188, rxy, 34, 18, "+1M", () -> adjustFreq(1_000_000));
+
+        // TX Frequency + standard repeater offset presets
+        int txy = top + 68;
+        addBtn(x, txy, 34, 18, "-5M", () -> { data.setTxFrequencyHz(data.frequencyHz() - 5_000_000); sync(); });
+        addBtn(x + 36, txy, 38, 18, "-600k", () -> { data.setTxFrequencyHz(data.frequencyHz() - 600_000); sync(); });
+        addBtn(x + 76, txy, 38, 18, "+600k", () -> { data.setTxFrequencyHz(data.frequencyHz() + 600_000); sync(); });
+        addBtn(x + 116, txy, 34, 18, "+5M", () -> { data.setTxFrequencyHz(data.frequencyHz() + 5_000_000); sync(); });
+        addBtn(x + 152, txy, 34, 18, "-100k", () -> { data.setTxFrequencyHz(data.txFrequencyHz() - 100_000); sync(); });
+        addBtn(x + 188, txy, 34, 18, "+100k", () -> { data.setTxFrequencyHz(data.txFrequencyHz() + 100_000); sync(); });
+
+        // Power, Squelch, Hang Time
+        int psy = top + 102;
+        addBtn(x, psy, 28, 18, "P-", () -> { data.setPowerDbm(data.powerDbm() - 3); sync(); });
+        addBtn(x + 30, psy, 28, 18, "P+", () -> { data.setPowerDbm(data.powerDbm() + 3); sync(); });
+        addBtn(x + 64, psy, 34, 18, "SQL-", () -> { data.setSquelchDbm(data.squelchDbm() - 5); sync(); });
+        addBtn(x + 100, psy, 34, 18, "SQL+", () -> { data.setSquelchDbm(data.squelchDbm() + 5); sync(); });
+        addBtn(x + 140, psy, 30, 18, "H-", () -> { data.setHangMs(data.hangMs() - 200); sync(); });
+        addBtn(x + 172, psy, 30, 18, "H+", () -> { data.setHangMs(data.hangMs() + 200); sync(); });
+
+        // Mode & Lua Script Preset
+        int my = top + 136;
+        addBtn(x, my, 20, 18, "<", () -> { data.cycleMode(-1); sync(); });
+        addBtn(x + 86, my, 20, 18, ">", () -> { data.cycleMode(1); sync(); });
+        addBtn(x + 114, my, 20, 18, "<", () -> { data.cycleScriptPreset(-1); sync(); init(); });
+        addBtn(x + 210, my, 20, 18, ">", () -> { data.cycleScriptPreset(1); sync(); init(); });
+
+        // Custom Lua inline editor when scriptPreset == "custom", else Antenna controls
+        int ly = top + 170;
+        if ("custom".equalsIgnoreCase(data.scriptPreset())) {
+            luaBox = addRenderableWidget(new EditBox(this.font, x, ly, 180, 18, Component.literal("Lua")));
+            luaBox.setMaxLength(4096);
+            luaBox.setValue(data.luaScript());
+            addBtn(x + 184, ly, 46, 18, "Apply", () -> {
+                data.setLuaScript(luaBox.getValue());
+                sync();
+            });
+        } else {
+            addBtn(x, ly, 22, 18, "<", () -> { data.cycleAntennaType(-1); sync(); });
+            addBtn(x + 146, ly, 22, 18, ">", () -> { data.cycleAntennaType(1); sync(); });
+            addBtn(x + 172, ly, 28, 18, "Az-", () -> { data.setAzimuthDeg(data.azimuthDeg() - 15); sync(); });
+            addBtn(x + 202, ly, 28, 18, "Az+", () -> { data.setAzimuthDeg(data.azimuthDeg() + 15); sync(); });
+        }
+
+        // Bottom controls: Power + Forced Chunk Load + Close
+        int by = top + 214;
+        addBtn(x, by, 72, 20, data.powered() ? "PWR: ON" : "PWR: OFF", () -> {
+            data.setPowered(!data.powered());
+            sync();
+            init();
+        });
+        addBtn(x + 78, by, 128, 20, data.forceLoad() ? "CHUNK: FORCED" : "CHUNK: NORMAL", () -> {
+            data.setForceLoad(!data.forceLoad());
+            sync();
+            init();
+        });
+        addBtn(left + PANEL_W - 60, by, 50, 20, "Close", this::onClose);
+    }
+
     @Override
     public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (data.isTransmitter() && keyCode == KEY_V && !pttKeyHeld) {
+        if (luaBox != null && luaBox.isFocused()) {
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
+        if (data.isTransmitter() && !data.isTrx() && keyCode == KEY_V && !pttKeyHeld) {
             pttKeyHeld = true;
             setPtt(true);
             init();
@@ -123,7 +194,7 @@ public final class RadioDeviceScreen extends Screen {
 
     @Override
     public boolean keyReleased(int keyCode, int scanCode, int modifiers) {
-        if (data.isTransmitter() && keyCode == KEY_V && pttKeyHeld) {
+        if (data.isTransmitter() && !data.isTrx() && keyCode == KEY_V && pttKeyHeld) {
             pttKeyHeld = false;
             setPtt(false);
             init();
@@ -134,23 +205,40 @@ public final class RadioDeviceScreen extends Screen {
 
     @Override
     public void removed() {
-        if (data.isTransmitter() && data.ptt()) {
-            setPtt(false);
+        pttKeyHeld = false;
+        if (data.isTransmitter()) {
+            if (data.ptt()) {
+                setPtt(false);
+            } else {
+                session.microphone(false);
+            }
         }
-        session.monitor(false);
         super.removed();
     }
 
     @Override
     public void tick() {
         super.tick();
-        if (!pttKeyHeld) {
+        var mc = this.minecraft;
+        if (mc == null || mc.player == null || mc.level == null || !mc.player.isAlive()
+                || mc.player.distanceToSqr(session.pos().getX() + 0.5, session.pos().getY() + 0.5, session.pos().getZ() + 0.5) > 64.0) {
+            onClose();
+            return;
+        }
+        if (!pttKeyHeld && (luaBox == null || !luaBox.isFocused())) {
             RadioDeviceData live = session.liveBlockState();
-            if (live != null && hasRemoteChange(live)) {
+            if (live == null) {
+                onClose();
+                return;
+            }
+            if (hasRemoteChange(live)) {
                 boolean wasPowered = data.powered();
                 boolean wasPtt = data.ptt();
+                boolean wasForce = data.forceLoad();
+                String wasPreset = data.scriptPreset();
                 data.copyFrom(live);
-                if (wasPowered != data.powered() || wasPtt != data.ptt()) {
+                if (wasPowered != data.powered() || wasPtt != data.ptt()
+                        || wasForce != data.forceLoad() || !wasPreset.equals(data.scriptPreset())) {
                     init();
                 }
             }
@@ -159,6 +247,7 @@ public final class RadioDeviceScreen extends Screen {
 
     private boolean hasRemoteChange(RadioDeviceData live) {
         return Math.abs(live.frequencyHz() - data.frequencyHz()) > 0.5
+                || Math.abs(live.txFrequencyHz() - data.txFrequencyHz()) > 0.5
                 || Math.abs(live.powerDbm() - data.powerDbm()) > 0.05
                 || Math.abs(live.gainDb() - data.gainDb()) > 0.05
                 || !live.mode().equals(data.mode())
@@ -167,7 +256,11 @@ public final class RadioDeviceScreen extends Screen {
                 || Math.abs(live.elevationDeg() - data.elevationDeg()) > 0.5
                 || Math.abs(live.antennaGainDbi() - data.antennaGainDbi()) > 0.05
                 || live.powered() != data.powered()
-                || live.ptt() != data.ptt();
+                || live.ptt() != data.ptt()
+                || live.forceLoad() != data.forceLoad()
+                || Math.abs(live.squelchDbm() - data.squelchDbm()) > 0.1
+                || Math.abs(live.hangMs() - data.hangMs()) > 1.0
+                || !live.scriptPreset().equals(data.scriptPreset());
     }
 
     @Override
@@ -180,52 +273,75 @@ public final class RadioDeviceScreen extends Screen {
         int left = (this.width - PANEL_W) / 2;
         int top = (this.height - PANEL_H) / 2;
 
-        // Crisp translucent backdrop (avoids MC 1.21.1 super.render() blurring our panel/text)
         g.fill(0, 0, this.width, this.height, 0x88000000);
-
-        // Main dark console background + subtle border
         g.fill(left - 1, top - 1, left + PANEL_W + 1, top + PANEL_H + 1, 0xFF2B313B);
         g.fill(left, top, left + PANEL_W, top + PANEL_H, session.panel().background());
         g.fill(left, top, left + PANEL_W, top + 2, session.panel().accent());
 
-        // Header + live Host / Device status badge
         String title = (session.preview() ? "[PREVIEW] " : "") + session.panel().title()
                 + "  [" + data.deviceId().toString().substring(0, 8) + "]";
         g.drawString(this.font, title, left + 10, top + 8, 0xFFF2F5F8, false);
         renderHostBadge(g, left + PANEL_W - 10, top + 8);
 
-        // Frequency label
+        if (data.isTrx()) {
+            renderTrxLabels(g, left, top);
+        } else {
+            renderSimplexLabels(g, left, top);
+        }
+
+        int rx = left + 254;
+        int rw = 142;
+        renderSMeter(g, rx, top + 22, rw);
+        renderWaterfall(g, rx, top + 86, rw, 114);
+
+        for (GuiEventListener child : this.children()) {
+            if (child instanceof Renderable renderable) {
+                renderable.render(g, mouseX, mouseY, partialTick);
+            }
+        }
+    }
+
+    private void renderSimplexLabels(GuiGraphics g, int left, int top) {
         g.drawString(this.font, "FREQ: " + RadioDeviceData.formatFrequencyMHz(data.frequencyHz()),
                 left + 10, top + 23, session.panel().frequency(), false);
 
-        // Power / Gain label
         String pwrLabel = data.isTransmitter()
                 ? "PWR: " + RadioDeviceData.formatPower(data.powerDbm())
                 : String.format(Locale.ROOT, "LNA GAIN: %+.1f dB", data.gainDb());
         g.drawString(this.font, pwrLabel, left + 10, top + 57, 0xFFFFD166, false);
 
-        // Mode label
         g.drawString(this.font, "MODE: " + data.mode(), left + 38, top + 107, 0xFFE6EDF3, false);
-
-        // Antenna label
         g.drawString(this.font, "ANT: " + data.antennaType(), left + 38, top + 139, 0xFFE6EDF3, false);
 
-        // Antenna angles readout
         String ang = String.format(Locale.ROOT, "Az %.0f°  El %+.0f°  Gain %+.1f dBi",
                 data.azimuthDeg(), data.elevationDeg(), data.antennaGainDbi());
         g.drawString(this.font, ang, left + 10, top + 158, 0xFFAAB4C0, false);
+    }
 
-        // Right column: S-Meter + Live Waterfall
-        int rx = left + 250;
-        int rw = 138;
-        renderSMeter(g, rx, top + 22, rw);
-        renderWaterfall(g, rx, top + 82, rw, 110);
+    private void renderTrxLabels(GuiGraphics g, int left, int top) {
+        g.drawString(this.font, "RX: " + RadioDeviceData.formatFrequencyMHz(data.frequencyHz()),
+                left + 10, top + 23, session.panel().frequency(), false);
 
-        // Render widgets on top without triggering 1.21.1's post-blur pass
-        for (GuiEventListener child : this.children()) {
-            if (child instanceof Renderable renderable) {
-                renderable.render(g, mouseX, mouseY, partialTick);
-            }
+        double offsetKHz = (data.txFrequencyHz() - data.frequencyHz()) / 1_000.0;
+        String txText = String.format(Locale.ROOT, "TX: %s (%+.0f kHz)",
+                RadioDeviceData.formatFrequencyMHz(data.txFrequencyHz()), offsetKHz);
+        g.drawString(this.font, txText, left + 10, top + 57, 0xFFFFB86C, false);
+
+        String psh = String.format(Locale.ROOT, "PWR %.0fdBm  SQL %.0fdBm  H %.0fms",
+                data.powerDbm(), data.squelchDbm(), data.hangMs());
+        g.drawString(this.font, psh, left + 10, top + 91, 0xFFFFD166, false);
+
+        g.drawString(this.font, data.mode(), left + 36, top + 141, 0xFFE6EDF3, false);
+        g.drawString(this.font, "LUA:" + data.scriptPreset(), left + 148, top + 141, 0xFFC4B5FD, false);
+
+        if ("custom".equalsIgnoreCase(data.scriptPreset())) {
+            g.drawString(this.font, "CUSTOM LUA (on_rx_frame):", left + 10, top + 159, 0xFFAAB4C0, false);
+        } else {
+            String antShort = data.antennaType().length() > 16
+                    ? data.antennaType().substring(0, 14) + ".." : data.antennaType();
+            g.drawString(this.font, antShort, left + 36, top + 175, 0xFFE6EDF3, false);
+            g.drawString(this.font, String.format(Locale.ROOT, "ANT Az %.0f°", data.azimuthDeg()),
+                    left + 10, top + 159, 0xFFAAB4C0, false);
         }
     }
 
@@ -250,7 +366,12 @@ public final class RadioDeviceScreen extends Screen {
 
     private void renderSMeter(GuiGraphics g, int x, int y, int w) {
         DeviceTelemetry tel = session.telemetry();
-        g.drawString(this.font, "S-METER", x, y, 0xFF9AA5B1, false);
+        String header = data.isTrx() && tel != null && !tel.status().isEmpty()
+                ? "S-METER • " + tel.status()
+                : "S-METER";
+        int hdrColor = tel != null && "REPEATING".equals(tel.status()) ? 0xFF50FA7B
+                : (tel != null && tel.status().contains("ERR") ? 0xFFFF6B6B : 0xFF9AA5B1);
+        g.drawString(this.font, header, x, y, hdrColor, false);
         g.fill(x, y + 11, x + w, y + 23, 0xFF0A0D12);
 
         double sUnits = tel != null ? tel.sUnits() : 0.0;
@@ -271,7 +392,7 @@ public final class RadioDeviceScreen extends Screen {
             if (text.length() > 22) text = text.substring(0, 19) + "...";
             textColor = 0xFFFF6B6B;
         } else {
-            text = data.isTransmitter() ? (data.ptt() ? "TRANSMITTING" : "STANDBY") : "NO TELEMETRY";
+            text = data.isTrx() ? "LUA IDLE" : (data.isTransmitter() ? (data.ptt() ? "TRANSMITTING" : "STANDBY") : "NO TELEMETRY");
         }
         g.drawString(this.font, text, x, y + 27, textColor, false);
     }
@@ -300,24 +421,13 @@ public final class RadioDeviceScreen extends Screen {
         int val = Math.max(0, Math.min(255, v));
         int r, gr, b;
         if (val < 64) {
-            r = 8;
-            gr = 14 + val;
-            b = 32 + val * 3;
+            r = 8; gr = 14 + val; b = 32 + val * 3;
         } else if (val < 128) {
-            int t = val - 64;
-            r = t;
-            gr = 78 + t * 2;
-            b = 224 - t;
+            int t = val - 64; r = t; gr = 78 + t * 2; b = 224 - t;
         } else if (val < 192) {
-            int t = val - 128;
-            r = 64 + t * 3;
-            gr = 206 + (t / 2);
-            b = 160 - t * 2;
+            int t = val - 128; r = 64 + t * 3; gr = 206 + (t / 2); b = 160 - t * 2;
         } else {
-            int t = val - 192;
-            r = 255;
-            gr = Math.max(40, 238 - t * 3);
-            b = 32;
+            int t = val - 192; r = 255; gr = Math.max(40, 238 - t * 3); b = 32;
         }
         return 0xFF000000 | (r << 16) | (gr << 8) | b;
     }

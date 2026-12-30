@@ -83,6 +83,7 @@ Phase 1 验证范围：
 
 - [x] Creative TX 创造模式发射机（`analine:creative_tx`）
 - [x] Creative RX 创造模式接收机（`analine:creative_rx`）
+- [x] CR-9000 独立模型资源（预留 `analine:creative_trx`，四向方块、物品和静态面板）。已检查几何范围、可见面 UV 和离线预览，尚未注册或进游戏验收。
 - [x] 方块与物品模型
 - [x] 方块朝向与碰撞箱
 - [x] 设备独立 UUID
@@ -227,11 +228,16 @@ Phase 1 验证范围：
 - [x] Rust 与 Java SDK 的主世界和下界重连、设备 UUID 与天线参数恢复。[CI #16](https://github.com/Lunar-525/Ana-Line/actions/runs/52789643406) 的 bridge 作业通过。
 - [ ] 五个目标实机验收配置入口、资源包面板、区块卸载和旧面板写入保护。App 的单维度场景筛选也需在 macOS 验收。
 
-### Phase 2.5 — 中继台（MC Repeater，下阶段优先）
+### Phase 2.5 — 脚本化无线电控制与中继台（Lua Runtime + MC Repeater）
 
-- [ ] 新增中继台方块与持久化 `BlockEntity`（配置上行接收频率 `rxHz`、下行发射频率 `txHz`、频差/异频模式、静噪门限 `squelchDbm` / `snrThresholdDb`、发射功率、挂机延迟 `hangTimeMs`、尾音/呼号信标）
-- [ ] ANA-LINE App `MC 主机` 侧将中继台映射为成对的 RX + TX 槽位：静噪打开时自动把 RX 解调音频低延迟环回注入对应 TX（带防自激隔离/频差校验与挂机尾音），实现山顶/高塔中继覆盖
-- [ ] 中继台 GUI 显示上行 S 表、静噪状态（`IDLE` / `REPEATING` / `HANG`）、实时瀑布图及频差快捷设置
+- [x] **Step 0：沙箱 Lua 脚本引擎（`RadioLuaRuntime`）**：零依赖指令预算（10,000 ops/帧）Lua 子集解释器，支持 `on_rx_frame(rx, tx, radio)` 回调、`radio.param` / `route_audio` / `unroute_audio` / `beep` / `timer_reset` / `timer_expired` / `set_status` 与内置 `repeater` / `cw_beacon` 脚本（5 项 Swift 单元测试通过）
+- [x] **开发者专属硬件角色 `RadioDeviceSpec.Role`（`RX` / `TX` / `TRX`）**：角色仅由开发者在注册设备规范时定义，玩家 GUI 不可修改
+- [x] 新增中继台方块（`analine:repeater`，`Role.TRX`）与持久化 `BlockEntity`（保存上行 `rxHz`、下行 `txHz`、静噪门限 `squelchDbm` / `snrMinDb`、发射功率、挂机延迟 `hangMs`、Lua 预设/自定义脚本及区块强加载开关）
+- [x] **区块强加载（`RepeaterChunkForcer`）**：按维度+区块引用计数调用 `ServerLevel.setChunkForced`，确保远距中继台区块常驻加载并在破坏/关闭时释放
+- [x] **世界空间方块发声与声学拾音（`WorldRadioAudio` + `BridgeVoiceAudio`）**：方块状态持久化并在区块加载后自动保持运行（无需打开 GUI），区块卸载后停止；声音由世界中的通电 RX/TRX 方块发出（24 格距离衰减 + 立体声方位感），且玩家听到的世界内电台声会与麦克风采集混合后送入 TX；纯 TX 仅允许玩家在 GUI 交互距离内工作，关闭 GUI 或离开方块范围立即停止 PTT
+- [x] ANA-LINE App `MC 主机` 侧将 `TRX` / `repeater` 映射为成对的 RX + TX 槽位：由 Lua 驱动动态启停 TX、零跳 RX→TX 解调音频环回注入、频差防自激校验与挂机尾音（Roger Beep），并回传实时 Lua 状态
+- [x] 中继台 GUI 显示上行 S 表、实时 Lua 状态（`IDLE` / `REPEATING` / `HANG` / `OFFSET_ERR`）、64×48 瀑布图、频差快捷按钮、Lua 预设切换/自定义编辑框及区块强加载开关
+- [ ] （待实机验收）游戏内验证中继台跨距离异频语音中继、离开区块后强加载保活、方块 3D 发声与声学拾音、离开 TX 自动断 PTT
 
 ### Phase 3 — 电磁环境
 

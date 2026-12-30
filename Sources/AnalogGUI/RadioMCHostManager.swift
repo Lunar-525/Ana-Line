@@ -90,6 +90,17 @@ struct MCBridgeDeviceState: Codable, Identifiable, Equatable {
     var antennaGainDbi: Double? { state?["antennaGainDbi"]?.doubleValue }
     var powered: Bool { state?["powered"]?.boolValue ?? true }
     var ptt: Bool { state?["ptt"]?.boolValue ?? false }
+    var role: String { (state?["role"]?.stringValue ?? "TRX").uppercased() }
+    var rxFrequencyHz: Double { state?["rxFrequencyHz"]?.doubleValue ?? frequencyHz }
+    var txFrequencyHz: Double { state?["txFrequencyHz"]?.doubleValue ?? (frequencyHz + 600_000.0) }
+    var squelchDbm: Double { state?["squelchDbm"]?.doubleValue ?? -95.0 }
+    var snrMinDb: Double { state?["snrMinDb"]?.doubleValue ?? 6.0 }
+    var hangMs: Double { state?["hangMs"]?.doubleValue ?? 1200.0 }
+    var rogerHz: Double { state?["rogerHz"]?.doubleValue ?? 1000.0 }
+    var rogerMs: Double { state?["rogerMs"]?.doubleValue ?? 120.0 }
+    var minOffsetHz: Double { state?["minOffsetHz"]?.doubleValue ?? 100_000.0 }
+    var scriptPreset: String { state?["scriptPreset"]?.stringValue ?? "repeater" }
+    var luaScript: String { state?["luaScript"]?.stringValue ?? "" }
 }
 
 private struct MCBridgeServerSnapshot: Codable {
@@ -213,15 +224,36 @@ final class RadioMCHostProcess: @unchecked Sendable {
 
 /// Lock-protected real-time WebSocket relay shared between the DSP render thread and MC Host UI.
 private final class MCBridgeEngineRelay: @unchecked Sendable {
+    struct ScriptedController {
+        let deviceID: UUID
+        let pairedTxID: UUID?
+        let role: String
+        let runtime: RadioLuaRuntime
+        var rxFreqHz: Double
+        var txCtrl: RadioLuaRuntime.TXControl
+        var powered: Bool
+        var lastStatus: String
+    }
+
     private let lock = NSLock()
     private var wsTask: URLSessionWebSocketTask?
     private var heartbeatTask: Task<Void, Never>?
+    private weak var streamBuffer: RadioSceneStreamBuffer?
+    private var onScriptedTxKeyChange: (@Sendable (UUID, Bool) -> Void)?
     private var managedTXIDs = Set<UUID>()
     private var managedRXIDs = Set<UUID>()
+    private var scriptedByDevice: [UUID: ScriptedController] = [:]
     private var activeWorldMeta: (worldId: String, dimension: String)?
     private var rxSeqByDevice: [UUID: UInt32] = [:]
     private var lastTelemetryAtByDevice: [UUID: UInt64] = [:]
     private var active = false
+
+    static func pairedTxUUID(for deviceId: UUID) -> UUID {
+        var bytes = deviceId.uuid
+        bytes.15 ^= 0x5A
+        bytes.14 ^= 0xA5
+        return UUID(uuid: bytes)
+    }
 
     var isStreaming: Bool {
         lock.lock()
@@ -230,11 +262,69 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
         return v
     }
 
-    func setManagedStations(txIDs: Set<UUID>, rxIDs: Set<UUID>, world: (String, String)?) {
+    func setScriptedTxCallback(_ cb: @escaping @Sendable (UUID, Bool) -> Void) {
+        lock.lock()
+        onScriptedTxKeyChange = cb
+        lock.unlock()
+    }
+
+    func setManagedStations(
+        txIDs: Set<UUID>,
+        rxIDs: Set<UUID>,
+        world: (String, String)?,
+        scriptedDevices: [MCBridgeDeviceState]
+    ) {
         lock.lock()
         managedTXIDs = txIDs
         managedRXIDs = rxIDs
         activeWorldMeta = world
+
+        var nextScripted: [UUID: ScriptedController] = [:]
+        for dev in scriptedDevices {
+            guard let id = dev.uuid else { continue }
+            let role = dev.role
+            let pairedTx: UUID? = role == "TRX" ? Self.pairedTxUUID(for: id) : (role == "TX" ? id : nil)
+            let params: [String: Double] = [
+                "squelch_dbm": dev.squelchDbm,
+                "snr_min_db": dev.snrMinDb,
+                "hang_ms": dev.hangMs,
+                "roger_hz": dev.rogerHz,
+                "roger_ms": dev.rogerMs,
+                "min_offset_hz": dev.minOffsetHz
+            ]
+            let source = dev.scriptPreset.lowercased() == "custom" && !dev.luaScript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? dev.luaScript
+                : RadioLuaRuntime.presetScript(named: dev.scriptPreset)
+
+            if var existing = scriptedByDevice[id] {
+                existing.runtime.load(source: source, params: params)
+                existing.rxFreqHz = dev.rxFrequencyHz
+                existing.txCtrl.freqHz = dev.txFrequencyHz
+                existing.txCtrl.powerDbm = Double(dev.powerDbm)
+                existing.txCtrl.mode = dev.modeName
+                existing.powered = dev.powered
+                nextScripted[id] = existing
+            } else {
+                let rt = RadioLuaRuntime()
+                rt.load(source: source, params: params)
+                nextScripted[id] = ScriptedController(
+                    deviceID: id,
+                    pairedTxID: pairedTx,
+                    role: role,
+                    runtime: rt,
+                    rxFreqHz: dev.rxFrequencyHz,
+                    txCtrl: RadioLuaRuntime.TXControl(
+                        enabled: false,
+                        freqHz: dev.txFrequencyHz,
+                        powerDbm: Double(dev.powerDbm),
+                        mode: dev.modeName
+                    ),
+                    powered: dev.powered,
+                    lastStatus: "IDLE"
+                )
+            }
+        }
+        scriptedByDevice = nextScripted
         lock.unlock()
     }
 
@@ -246,6 +336,7 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
         let task = URLSession.shared.webSocketTask(with: req)
         lock.lock()
         wsTask = task
+        self.streamBuffer = streamBuffer
         active = true
         lock.unlock()
         task.resume()
@@ -382,7 +473,73 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
         let worldMeta = activeWorldMeta
         lock.unlock()
 
-        // 1. Send ALMP RX_DEMOD_AUDIO (frameType=2, codec=3 PCM16LE mono 48kHz)
+        // 1. Run Lua controller if this RX belongs to a programmable transceiver/repeater
+        let (rssiDbm, snrDb, wfBins) = computeTelemetry(levelDB: levelDB, spectrum: spectrum)
+        let sUnits = max(0.0, min(15.0, (rssiDbm + 127.0) / 6.0))
+        var scriptedStatus: String? = nil
+        var txKeyToggle: (UUID, Bool)? = nil
+        var routeAudio: (UUID, Float)? = nil
+        var beepAudio: (UUID, Double, Double)? = nil
+        var sbRef: RadioSceneStreamBuffer? = nil
+        var txCallback: (@Sendable (UUID, Bool) -> Void)? = nil
+
+        lock.lock()
+        sbRef = streamBuffer
+        txCallback = onScriptedTxKeyChange
+        if var ctrl = scriptedByDevice[rxID], ctrl.powered {
+            let nowMs = Date().timeIntervalSince1970 * 1000.0
+            let rxSnap = RadioLuaRuntime.RXSnapshot(
+                rssiDbm: rssiDbm,
+                snrDb: snrDb,
+                freqHz: ctrl.rxFreqHz,
+                mode: ctrl.txCtrl.mode,
+                overloaded: overloaded,
+                sUnits: sUnits
+            )
+            let prevEnabled = ctrl.txCtrl.enabled
+            let res = ctrl.runtime.step(nowMs: nowMs, rx: rxSnap, tx: ctrl.txCtrl)
+            ctrl.txCtrl = res.tx
+            ctrl.lastStatus = res.status
+            scriptedByDevice[rxID] = ctrl
+            scriptedStatus = res.error ?? res.status
+            if let txID = ctrl.pairedTxID {
+                if res.tx.enabled != prevEnabled {
+                    txKeyToggle = (txID, res.tx.enabled)
+                }
+                if let gain = res.routeAudioGain, res.tx.enabled, gain > 0 {
+                    routeAudio = (txID, Float(gain))
+                }
+                if let beep = res.beepRequest {
+                    beepAudio = (txID, beep.hz, beep.ms)
+                }
+            }
+        }
+        lock.unlock()
+
+        if let (txID, enabled) = txKeyToggle {
+            txCallback?(txID, enabled)
+        }
+        if let sb = sbRef {
+            if let (txID, gain) = routeAudio, !samples.isEmpty {
+                let scaled = gain == 1.0 ? samples : samples.map { max(-1.0, min(1.0, $0 * gain)) }
+                sb.enqueue(txID: txID, left: scaled, right: nil, reset: false)
+            }
+            if let (txID, hz, ms) = beepAudio {
+                let count = max(128, min(48_000, Int((ms / 1000.0) * 48_000.0)))
+                var tone = [Float](repeating: 0, count: count)
+                let fade = min(240, count / 4)
+                let omega = 2.0 * Double.pi * hz / 48_000.0
+                for i in 0..<count {
+                    var env: Float = 0.35
+                    if i < fade { env *= Float(i) / Float(max(1, fade)) }
+                    else if i >= count - fade { env *= Float(count - 1 - i) / Float(max(1, fade)) }
+                    tone[i] = Float(sin(omega * Double(i))) * env
+                }
+                sb.enqueue(txID: txID, left: tone, right: nil, reset: false)
+            }
+        }
+
+        // 2. Send ALMP RX_DEMOD_AUDIO (frameType=2, codec=3 PCM16LE mono 48kHz)
         if !samples.isEmpty {
             var frame = Data(capacity: 40 + samples.count * 2)
             frame.append(contentsOf: [0x41, 0x4C, 0x4D, 0x50, 1, 2, 3, 0])
@@ -402,10 +559,8 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
             task.send(.data(frame)) { _ in }
         }
 
-        // 2. Throttled S-meter + SNR + 64-bin waterfall telemetry
+        // 3. Throttled S-meter + SNR + 64-bin waterfall + Lua status telemetry
         if shouldSendTelemetry {
-            let (rssiDbm, snrDb, wfBins) = computeTelemetry(levelDB: levelDB, spectrum: spectrum)
-            let sUnits = max(0.0, min(15.0, (rssiDbm + 127.0) / 6.0))
             let sText: String
             if rssiDbm >= -73.0 {
                 let over = Int(((rssiDbm + 73.0) / 10.0).rounded()) * 10
@@ -424,6 +579,9 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
                 "overloaded": overloaded,
                 "waterfall": wfBins
             ]
+            if let st = scriptedStatus {
+                payload["status"] = st
+            }
             if let wid = worldMeta?.worldId {
                 payload["worldId"] = wid
             }
@@ -591,6 +749,20 @@ final class RadioMCHostManager: ObservableObject {
 
     func attach(to model: RadioSceneModel) {
         self.sceneModel = model
+        relay.setScriptedTxCallback { [weak self] txID, enabled in
+            Task { @MainActor [weak self] in
+                self?.setScriptedTxEnabled(txID: txID, enabled: enabled)
+            }
+        }
+    }
+
+    private func setScriptedTxEnabled(txID: UUID, enabled: Bool) {
+        guard let model = sceneModel, model.environmentMode == .mcHost else { return }
+        guard let idx = model.settings.transmitters.firstIndex(where: { $0.id == txID }) else { return }
+        guard model.settings.transmitters[idx].enabled != enabled else { return }
+        var next = model.settings
+        next.transmitters[idx].enabled = enabled
+        model.applyMultiplayerScene(next)
     }
 
     func startHost(port: UInt16 = RadioMCHostManager.defaultPort, allowLAN: Bool = false, authToken: String = "") {
@@ -690,6 +862,7 @@ final class RadioMCHostManager: ObservableObject {
 
         var newTXIDs = Set<UUID>()
         var newRXIDs = Set<UUID>()
+        var scriptedDevices: [MCBridgeDeviceState] = []
 
         for dev in devices {
             guard let id = dev.uuid else { continue }
@@ -730,6 +903,40 @@ final class RadioMCHostManager: ObservableObject {
                 rx.antenna = ant
                 next.receivers.append(rx)
                 newRXIDs.insert(id)
+            } else if dev.kind == "transceiver" || dev.kind == "repeater" {
+                scriptedDevices.append(dev)
+                let role = dev.role
+                if role == "RX" || role == "TRX" {
+                    if next.receivers.count < RadioSceneSettings.receiverSlots {
+                        var rx = RadioSceneRX(id: id)
+                        rx.enabled = dev.powered
+                        rx.mode = mode
+                        rx.tuningHz = max(RadioSceneSettings.minFrequencyHz, min(RadioSceneSettings.maxFrequencyHz, dev.rxFrequencyHz))
+                        rx.gainDB = max(RadioRFCalibration.rxGainRangeDB.lowerBound, min(RadioRFCalibration.rxGainRangeDB.upperBound, dev.gainDb))
+                        rx.positionKm = posXKm
+                        rx.positionYKm = posYKm
+                        rx.heightM = min(150.0, heightM)
+                        rx.antenna = ant
+                        next.receivers.append(rx)
+                        newRXIDs.insert(id)
+                    }
+                }
+                if role == "TX" || role == "TRX" {
+                    if next.transmitters.count < RadioSceneSettings.transmitterSlots {
+                        let txID = role == "TRX" ? MCBridgeEngineRelay.pairedTxUUID(for: id) : id
+                        var tx = RadioSceneTX(id: txID)
+                        tx.enabled = role == "TX" ? (dev.powered && dev.ptt) : false
+                        tx.mode = mode
+                        tx.carrierHz = max(RadioSceneSettings.minFrequencyHz, min(RadioSceneSettings.maxFrequencyHz, dev.txFrequencyHz))
+                        tx.powerDBm = max(RadioSceneTX.powerRangeDBm.lowerBound, min(RadioSceneTX.powerRangeDBm.upperBound, dev.powerDbm))
+                        tx.positionKm = posXKm
+                        tx.positionYKm = posYKm
+                        tx.heightM = heightM
+                        tx.antenna = ant
+                        next.transmitters.append(tx)
+                        newTXIDs.insert(txID)
+                    }
+                }
             }
         }
 
@@ -742,7 +949,12 @@ final class RadioMCHostManager: ObservableObject {
 
         managedTXIDs = newTXIDs
         managedRXIDs = newRXIDs
-        relay.setManagedStations(txIDs: newTXIDs, rxIDs: newRXIDs, world: world.map { ($0.worldId, $0.dimension) })
+        relay.setManagedStations(
+            txIDs: newTXIDs,
+            rxIDs: newRXIDs,
+            world: world.map { ($0.worldId, $0.dimension) },
+            scriptedDevices: scriptedDevices
+        )
         model.applyMultiplayerScene(next)
 
         if (!newTXIDs.isEmpty || !newRXIDs.isEmpty) && !model.clock.playing {

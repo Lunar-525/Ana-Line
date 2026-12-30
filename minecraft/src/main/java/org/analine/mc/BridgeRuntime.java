@@ -270,6 +270,10 @@ public final class BridgeRuntime {
         VOICE.setMonitoringRx(rxDeviceId);
     }
 
+    public static void setSpatialAudioProvider(BridgeVoiceAudio.SpatialGainProvider provider) {
+        VOICE.setSpatialGainProvider(provider);
+    }
+
     public static void shutdown() {
         disconnectPlayerClient();
         synchronized (LOCK) {
