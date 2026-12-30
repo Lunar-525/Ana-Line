@@ -27,6 +27,9 @@ with ZipFile(jar) as archive:
         'assets/analine/textures/block/creative_rx.png',
     ):
         assert asset in names, asset
+    for component in ('HostSettings', 'HostConfigScreen', 'radio/RadioBackend', 'radio/RadioFrontend'):
+        assert f'org/analine/mc/{component}.class' in names
+    assert ('org/analine/mc/MenuEntry.class' in names) == (loader == 'fabric')
     assert 'org/analine/mc/SignalTest.class' in names
     assert 'org/analine/mc/BridgeRuntime.class' in names
     assert 'org/analine/mc/radio/RadioBlocks.class' in names
@@ -48,6 +51,8 @@ with ZipFile(jar) as archive:
     for notice in ('LICENSE', 'LICENSE-ASSETS.txt', 'TRADEMARK.md', 'assets/analine/LICENSE'):
         source = Path('src/main/resources' if notice.startswith('assets/') else '..') / notice
         assert notice in names and archive.read(notice) == source.read_bytes(), notice
+    if loader == 'fabric':
+        assert meta['entrypoints']['modmenu'] == ['org.analine.mc.MenuEntry']
     if loader != 'fabric':
         assert meta['mods'][0]['modId'] == 'analine'
 print(jar)

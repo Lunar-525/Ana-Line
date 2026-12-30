@@ -659,7 +659,10 @@ final class RadioMCHostManager: ObservableObject {
                         self.activeWorld = snap.world ?? snap.worlds.first
                         let sorted = snap.devices.sorted { $0.deviceId < $1.deviceId }
                         self.devices = sorted
-                        self.syncDevicesToRadioScene(sorted, world: self.activeWorld)
+                        // The inventory spans dimensions, but one RF scene has one coordinate system.
+                        let world = self.activeWorld
+                        let visible = sorted.filter { $0.worldId == world?.worldId && $0.dimension == world?.dimension }
+                        self.syncDevicesToRadioScene(visible, world: world)
                     }
                 } catch {
                     // Ignore transient poll errors while starting or shutting down
@@ -671,7 +674,7 @@ final class RadioMCHostManager: ObservableObject {
 
     private func syncDevicesToRadioScene(_ devices: [MCBridgeDeviceState], world: MCBridgeWorldState?) {
         guard let model = sceneModel, model.environmentMode == .mcHost else { return }
-        let sig = devices.map { "\($0.deviceId):\($0.revision)" }.joined(separator: ",")
+        let sig = (world?.id ?? "") + "|" + devices.map { "\($0.deviceId):\($0.revision)" }.joined(separator: ",")
         if sig == lastSyncedSignature {
             return
         }

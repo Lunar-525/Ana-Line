@@ -197,8 +197,14 @@ public final class AnaLineBridgeClient implements AutoCloseable {
         });
     }
 
-    public CompletableFuture<List<DeviceRecord>> registerWorld(WorldInfo world) {
+    public synchronized CompletableFuture<List<DeviceRecord>> registerWorld(WorldInfo world) {
         Objects.requireNonNull(world, "world");
+        if (worlds.values().stream().anyMatch(w -> !w.worldId().equals(world.worldId()))) {
+            worlds.clear();
+            localDevices.clear();
+            knownDevices.clear();
+            pendingRemovals.clear();
+        }
         worlds.put(world.key(), world);
         return sendRegistration(world);
     }
@@ -429,8 +435,10 @@ public final class AnaLineBridgeClient implements AutoCloseable {
     }
 
     private void resyncAfterConnect() {
+        var snapshot = List.copyOf(worlds.values());
+        if (snapshot.isEmpty() && pendingRemovals.isEmpty() && localDevices.isEmpty()) return;
         scheduler.execute(() -> {
-            var worldFut = CompletableFuture.allOf(worlds.values().stream()
+            var worldFut = CompletableFuture.allOf(snapshot.stream()
                     .map(world -> sendRegistration(world).exceptionally(err -> Collections.emptyList()))
                     .toArray(CompletableFuture<?>[]::new));
             worldFut.whenComplete((ignored, err) -> {

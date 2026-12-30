@@ -56,7 +56,7 @@ struct SessionEntry {
 struct SharedState {
     config: ServerConfig,
     sessions: HashMap<String, SessionEntry>,
-    active_world: Option<WorldRecord>,
+    dimensions: BTreeMap<String, WorldRecord>,
     devices: BTreeMap<String, DeviceRecord>,
 }
 
@@ -65,20 +65,20 @@ impl SharedState {
         Self {
             config,
             sessions: HashMap::new(),
-            active_world: None,
+            dimensions: BTreeMap::new(),
             devices: BTreeMap::new(),
         }
     }
 
     fn has_world(&self, key: &WorldKey) -> bool {
-        self.active_world
-            .as_ref()
+        self.dimensions
+            .get(&key.dimension)
             .map(|w| w.world_id == key.world_id && w.dimension == key.dimension)
             .unwrap_or(false)
     }
 
     fn world_count(&self) -> usize {
-        usize::from(self.active_world.is_some())
+        self.dimensions.len()
     }
 
     fn devices_in_world(&self, key: &WorldKey) -> Vec<JsonValue> {
@@ -281,7 +281,14 @@ fn handle_connection(
                 obj.insert("subprotocol", SUBPROTOCOL);
                 obj.insert("sessions", guard.sessions.len());
                 let mut worlds = JsonValue::array();
-                if let Some(w) = &guard.active_world {
+                // Keep the legacy single-scene field deterministic, preferring a populated overworld.
+                let populated: HashSet<&str> = guard.devices.values()
+                    .map(|d| d.dimension.as_str()).collect();
+                let primary = guard.dimensions.keys().min_by_key(|dim| {
+                    (!populated.contains(dim.as_str()), dim.as_str() != "minecraft:overworld")
+                });
+                obj.insert("world", JsonValue::Null);
+                for w in guard.dimensions.values() {
                     let mut wj = JsonValue::object();
                     wj.insert("worldId", w.world_id.as_str());
                     wj.insert("dimension", w.dimension.as_str());
@@ -294,10 +301,10 @@ fn handle_connection(
                     wj.insert("minY", w.min_y);
                     wj.insert("maxY", w.max_y);
                     wj.insert("revision", w.revision);
-                    obj.insert("world", wj.clone());
+                    if primary == Some(&w.dimension) {
+                        obj.insert("world", wj.clone());
+                    }
                     worlds.push(wj);
-                } else {
-                    obj.insert("world", JsonValue::Null);
                 }
                 obj.insert("worlds", worlds);
                 let mut devices = JsonValue::array();
@@ -686,7 +693,7 @@ fn handle_world_register(
         let mut guard = state.lock().unwrap();
         let same_world = guard.has_world(&key);
         let rev = if same_world {
-            let existing = guard.active_world.as_mut().unwrap();
+            let existing = guard.dimensions.get_mut(&dimension).unwrap();
             existing.world_name = world_name;
             if seed.is_some() {
                 existing.seed = seed;
@@ -698,12 +705,15 @@ fn handle_world_register(
             existing.revision += 1;
             existing.revision
         } else {
-            // Only maintain a single active world window; replace previous world and clear stale devices.
-            guard.devices.clear();
-            for sess in guard.sessions.values_mut() {
-                sess.worlds.clear();
+            // Changing saves resets the scene. Loading another dimension in this save does not.
+            if guard.dimensions.values().any(|w| w.world_id != world_id) {
+                guard.dimensions.clear();
+                guard.devices.clear();
+                for sess in guard.sessions.values_mut() {
+                    sess.worlds.clear();
+                }
             }
-            guard.active_world = Some(WorldRecord {
+            guard.dimensions.insert(dimension.clone(), WorldRecord {
                 world_id: world_id.clone(),
                 dimension: dimension.clone(),
                 world_name,
@@ -717,7 +727,6 @@ fn handle_world_register(
             1
         };
         if let Some(sess) = guard.sessions.get_mut(session_id) {
-            sess.worlds.clear();
             sess.worlds.insert(key.clone());
         }
         (rev, guard.devices_in_world(&key))

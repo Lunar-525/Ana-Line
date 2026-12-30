@@ -228,6 +228,7 @@ public final class BridgeEndToEndTest {
         URI restartEndpoint = URI.create("ws://127.0.0.1:" + restartPort + "/ws");
         Process p1 = startServer(serverBin, restartPort, token);
         try {
+            CountDownLatch registeredAgain = new CountDownLatch(2);
             CountDownLatch secondWelcome = new CountDownLatch(2);
             try (AnaLineBridgeClient rc = new AnaLineBridgeClient(
                     BridgeConfig.builder(restartEndpoint)
@@ -239,6 +240,11 @@ public final class BridgeEndToEndTest {
                     @Override
                     public void onWelcome(WelcomeInfo welcome) {
                         secondWelcome.countDown();
+                    }
+
+                    @Override
+                    public void onWorldRegistered(WorldInfo world, long revision, List<DeviceRecord> devices) {
+                        if (secondWelcome.getCount() == 0) registeredAgain.countDown();
                     }
                 });
                 rc.connect().get(5, TimeUnit.SECONDS);
@@ -264,7 +270,7 @@ public final class BridgeEndToEndTest {
                 p1 = startServer(serverBin, restartPort, token);
 
                 assertTrue(secondWelcome.await(8, TimeUnit.SECONDS), "client reconnected after server restart");
-                // Allow automatic resync to finish
+                assertTrue(registeredAgain.await(5, TimeUnit.SECONDS), "both dimensions registered again");
                 List<DeviceRecord> recovered = List.of();
                 for (int i = 0; i < 20; i++) {
                     recovered = rc.requestDeviceSnapshot(worldId, "minecraft:overworld").get(5, TimeUnit.SECONDS);

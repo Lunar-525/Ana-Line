@@ -40,6 +40,11 @@ def main() -> None:
 
         # 2. Verify Java 17 (MC 1.20.1) and Java 21 (MC 1.21.1) compilation
         subprocess.run(['javac', '--release', '17', '-d', str(classes_17), *sdk_files, str(test_src)], check=True)
+        subprocess.run(['javac', '--release', '17', '-d', str(classes_17),
+                        str(sdk_dir.parent / 'mc' / 'HostSettings.java'),
+                        str(test_src.parent / 'HostSettingsTest.java')], check=True)
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(['java', '-cp', str(classes_17), 'org.analine.mc.HostSettingsTest'], cwd=work, check=True)
         subprocess.run(['javac', '--release', '21', '-d', str(classes_21), *sdk_files], check=True)
 
         # Verify classfile major versions (61 = Java 17, 65 = Java 21)
