@@ -7,7 +7,6 @@ import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import org.analine.bridge.DeviceTelemetry;
 import org.analine.mc.BridgeRuntime;
@@ -22,16 +21,16 @@ public final class RadioDeviceScreen extends Screen {
     private static final int PANEL_W = 400;
     private static final int PANEL_H = 236;
 
-    private final BlockPos blockPos;
+    private final RadioFrontend.Session session;
     private final RadioDeviceData data;
     private boolean monitorAudio;
     private boolean pttKeyHeld;
 
-    public RadioDeviceScreen(BlockPos blockPos, RadioDeviceData initial) {
-        super(Component.literal(initial.isTransmitter() ? "ANA-LINE Creative TX" : "ANA-LINE Creative RX"));
-        this.blockPos = blockPos;
-        this.data = initial.copy();
-        this.monitorAudio = !initial.isTransmitter();
+    public RadioDeviceScreen(RadioFrontend.Session session) {
+        super(Component.literal(session.panel().title()));
+        this.session = session;
+        this.data = session.initial().copy();
+        this.monitorAudio = !data.isTransmitter();
     }
 
     @Override
@@ -157,17 +156,17 @@ public final class RadioDeviceScreen extends Screen {
 
         // Main dark console background + subtle border
         g.fill(left - 1, top - 1, left + PANEL_W + 1, top + PANEL_H + 1, 0xFF2B313B);
-        g.fill(left, top, left + PANEL_W, top + PANEL_H, 0xF014171C);
-        g.fill(left, top, left + PANEL_W, top + 2, data.isTransmitter() ? 0xFFFF9A2E : 0xFF39D3FF);
+        g.fill(left, top, left + PANEL_W, top + PANEL_H, session.panel().background());
+        g.fill(left, top, left + PANEL_W, top + 2, session.panel().accent());
 
         // Header
-        String title = (data.isTransmitter() ? "CREATIVE TX" : "CREATIVE RX")
+        String title = session.panel().title()
                 + "  [" + data.deviceId().toString().substring(0, 8) + "]";
         g.drawString(this.font, title, left + 10, top + 8, 0xFFF2F5F8, false);
 
         // Frequency label
         g.drawString(this.font, "FREQ: " + RadioDeviceData.formatFrequencyMHz(data.frequencyHz()),
-                left + 10, top + 23, 0xFF8BE9FD, false);
+                left + 10, top + 23, session.panel().frequency(), false);
 
         // Power / Gain label
         String pwrLabel = data.isTransmitter()
@@ -280,8 +279,7 @@ public final class RadioDeviceScreen extends Screen {
     }
 
     private void sync() {
-        RadioClientBridge.pushToIntegratedServer(blockPos, data);
-        BridgeRuntime.patchRadioDevice(data);
+        session.submit().accept(data.copy());
     }
 
     private void addBtn(int x, int y, int w, int h, String label, Runnable action) {

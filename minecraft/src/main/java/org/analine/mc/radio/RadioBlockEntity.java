@@ -7,7 +7,7 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
-import org.analine.mc.BridgeRuntime;
+
 
 /**
  * Version-agnostic base BlockEntity for Creative TX and Creative RX blocks.
@@ -15,6 +15,7 @@ import org.analine.mc.BridgeRuntime;
  */
 public class RadioBlockEntity extends BlockEntity {
     private final RadioDeviceData data;
+    private UUID publishedId;
 
     public RadioBlockEntity(BlockPos pos, BlockState state, boolean transmitter) {
         super(RadioBlocks.BLOCK_ENTITY_TYPE, pos, state);
@@ -25,8 +26,9 @@ public class RadioBlockEntity extends BlockEntity {
         return data;
     }
 
-    public void applyData(RadioDeviceData updated) {
+    void applyData(RadioDeviceData updated) {
         this.data.copyFrom(updated);
+        if (!data.powered() || !data.isTransmitter()) data.setPtt(false);
         setChanged();
         syncToBridge();
     }
@@ -34,20 +36,33 @@ public class RadioBlockEntity extends BlockEntity {
     @Override
     public void setLevel(Level level) {
         super.setLevel(level);
-        if (level instanceof ServerLevel) {
-            syncToBridge();
-        }
+        if (!isRemoved()) syncToBridge();
+    }
+
+    @Override
+    public void clearRemoved() {
+        super.clearRemoved();
+        if (publishedId == null) syncToBridge();
+    }
+
+    @Override
+    public void setRemoved() {
+        onBlockRemoved();
+        super.setRemoved();
     }
 
     public void syncToBridge() {
-        if (this.level instanceof ServerLevel serverLevel) {
-            BridgeRuntime.syncRadioDevice(serverLevel, this.worldPosition, this.data);
+        if (!isRemoved() && level instanceof ServerLevel server) {
+            if (publishedId != null && !publishedId.equals(data.deviceId())) onBlockRemoved();
+            publishedId = data.deviceId();
+            RadioBackend.publish(server, worldPosition, data);
         }
     }
 
     public void onBlockRemoved() {
-        if (this.level instanceof ServerLevel serverLevel) {
-            BridgeRuntime.removeRadioDevice(serverLevel, this.data.deviceId());
+        if (publishedId != null && level instanceof ServerLevel server) {
+            RadioBackend.withdraw(server, publishedId);
+            publishedId = null;
         }
     }
 
@@ -62,7 +77,6 @@ public class RadioBlockEntity extends BlockEntity {
         tag.putDouble("ElevationDeg", data.elevationDeg());
         tag.putDouble("AntennaGainDbi", data.antennaGainDbi());
         tag.putBoolean("Powered", data.powered());
-        tag.putBoolean("Ptt", data.ptt());
     }
 
     protected void readRadioTag(CompoundTag tag) {
@@ -81,6 +95,7 @@ public class RadioBlockEntity extends BlockEntity {
         if (tag.contains("ElevationDeg")) data.setElevationDeg(tag.getDouble("ElevationDeg"));
         if (tag.contains("AntennaGainDbi")) data.setAntennaGainDbi(tag.getDouble("AntennaGainDbi"));
         if (tag.contains("Powered")) data.setPowered(tag.getBoolean("Powered"));
-        if (tag.contains("Ptt")) data.setPtt(tag.getBoolean("Ptt"));
+        data.setPtt(false); // A live microphone session cannot survive a reload.
+        syncToBridge();
     }
 }

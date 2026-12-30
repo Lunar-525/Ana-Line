@@ -250,6 +250,13 @@ public final class BridgeEndToEndTest {
                         new DevicePos(5, 70, 5), 0, Map.of("powered", true)))
                         .get(5, TimeUnit.SECONDS);
 
+                UUID rx = UUID.randomUUID();
+                rc.registerWorld(new WorldInfo(worldId, "minecraft:the_nether", "ReconnectWorld", "seed", 32, 0, 256))
+                        .get(5, TimeUnit.SECONDS);
+                rc.upsertDevice(new DeviceRecord(rx, worldId, "minecraft:the_nether", "creative_rx",
+                        new DevicePos(5, 70, 5), 0, Map.of("azimuthDeg", 90, "gainDb", 15)))
+                        .get(5, TimeUnit.SECONDS);
+
                 // Kill server and restart on same port
                 p1.destroyForcibly();
                 p1.waitFor(5, TimeUnit.SECONDS);
@@ -266,6 +273,14 @@ public final class BridgeEndToEndTest {
                 }
                 assertEq(1, recovered.size(), "device auto-resynced after reconnect");
                 assertEq(devId, recovered.get(0).deviceId(), "resynced deviceId matches");
+                for (int i = 0; i < 20; i++) {
+                    recovered = rc.requestDeviceSnapshot(worldId, "minecraft:the_nether").get(5, TimeUnit.SECONDS);
+                    if (recovered.size() == 1) break;
+                    Thread.sleep(100);
+                }
+                assertEq(1, recovered.size(), "second dimension recovered");
+                assertEq(rx, recovered.get(0).deviceId(), "RX identity preserved");
+                assertEq(90, ((Number) recovered.get(0).state().get("azimuthDeg")).intValue(), "antenna preserved");
                 System.out.println("[OK] disconnect, exponential-backoff reconnect & automatic world/device resync");
             }
         } finally {

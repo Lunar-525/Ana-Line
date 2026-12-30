@@ -33,7 +33,10 @@ import org.analine.mc.radio.RadioDeviceData;
  * to the local ANA-LINE App MC Host (ws://127.0.0.1:19841/ws by default).
  */
 public final class BridgeRuntime {
-    private static final String DEFAULT_BRIDGE_URL = "ws://127.0.0.1:19841/ws";
+    static String urlOverride() {
+        String value = readSetting("analine.bridge.url", "ANALINE_BRIDGE_URL");
+        return value == null || value.isBlank() ? null : value;
+    }
     private static final int WATERFALL_ROWS = 48;
     private static final Object LOCK = new Object();
     private static final AtomicBoolean SHUTDOWN_HOOK_ADDED = new AtomicBoolean(false);
@@ -103,14 +106,6 @@ public final class BridgeRuntime {
         active.trackAndSyncDevice(record);
     }
 
-    public static void patchRadioDevice(RadioDeviceData data) {
-        AnaLineBridgeClient active = client;
-        if (active == null || data == null || active.state() != BridgeState.CONNECTED) {
-            return;
-        }
-        active.patchDevice(data.deviceId(), null, data.toStateMap()).exceptionally(err -> null);
-    }
-
     public static void removeRadioDevice(ServerLevel level, UUID deviceId) {
         AnaLineBridgeClient active = client;
         if (active == null || deviceId == null) {
@@ -173,10 +168,6 @@ public final class BridgeRuntime {
         if ("false".equalsIgnoreCase(enabled) || "0".equals(enabled)) {
             return null;
         }
-        String rawUrl = readSetting("analine.bridge.url", "ANALINE_BRIDGE_URL");
-        if (rawUrl == null || rawUrl.isBlank()) {
-            rawUrl = DEFAULT_BRIDGE_URL;
-        }
         AnaLineBridgeClient existing = client;
         if (existing != null && existing.state() != BridgeState.CLOSED) {
             return existing;
@@ -185,6 +176,9 @@ public final class BridgeRuntime {
             if (client != null && client.state() != BridgeState.CLOSED) {
                 return client;
             }
+            String override = urlOverride();
+            String rawUrl = override != null ? override
+                    : level.getServer().isDedicatedServer() ? HostSettings.DEFAULT : HostSettings.read();
             URI endpoint;
             try {
                 endpoint = URI.create(rawUrl.trim());
@@ -192,6 +186,8 @@ public final class BridgeRuntime {
                 return null;
             }
             String token = readSetting("analine.bridge.token", "ANALINE_BRIDGE_TOKEN");
+            // Never forward a deployment token to a player-selected endpoint.
+            if (override == null && !HostSettings.DEFAULT.equals(rawUrl)) token = null;
             String mcVersion = level.getServer().getServerVersion();
             BridgeConfig config = BridgeConfig.builder(endpoint)
                     .clientName("analine-mc-" + mcVersion + "-" + loaderName)

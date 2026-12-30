@@ -10,7 +10,8 @@ import org.analine.mc.radio.RadioBlocks;
 
 @Mod(SignalTest.MOD)
 public final class NeoForgeEntry {
-    public NeoForgeEntry(IEventBus bus) {
+    public NeoForgeEntry(IEventBus bus, net.neoforged.fml.ModContainer container) {
+        if (net.neoforged.fml.loading.FMLEnvironment.dist.isClient()) Client.register(container);
         BridgeRuntime.configureLoader("neoforge");
         var blocks = DeferredRegister.createBlocks(SignalTest.MOD);
         var items = DeferredRegister.createItems(SignalTest.MOD);
@@ -30,5 +31,12 @@ public final class NeoForgeEntry {
         blocks.register(bus);
         items.register(bus);
         blockEntities.register(bus);
+    }
+
+    private static final class Client {
+        static void register(net.neoforged.fml.ModContainer container) {
+            container.registerExtensionPoint(net.neoforged.neoforge.client.gui.IConfigScreenFactory.class,
+                    () -> (mod, parent) -> new HostConfigScreen(parent));
+        }
     }
 }

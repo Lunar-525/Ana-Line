@@ -2,40 +2,41 @@ package org.analine.mc.radio;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
-import net.minecraft.server.MinecraftServer;
-import net.minecraft.server.level.ServerLevel;
+import net.minecraft.network.chat.Component;
 
-/**
- * Client-only bridge isolated behind level.isClientSide so dedicated servers never load client classes.
- */
+/** Integrated transport. Never read a server Level from the render thread. */
 public final class RadioClientBridge {
     private RadioClientBridge() {}
 
-    public static void openScreen(BlockPos pos, RadioDeviceData fallback) {
+    public static void openScreen(BlockPos target, RadioDeviceData fallback) {
         Minecraft mc = Minecraft.getInstance();
-        RadioDeviceData initial = fallback;
-        MinecraftServer server = mc.getSingleplayerServer();
-        if (server != null && mc.level != null) {
-            ServerLevel sLevel = server.getLevel(mc.level.dimension());
-            if (sLevel != null && sLevel.getBlockEntity(pos) instanceof RadioBlockEntity sbe) {
-                initial = sbe.data().copy();
-            }
+        var server = mc.getSingleplayerServer();
+        var world = mc.level;
+        if (world == null || mc.player == null) return;
+        BlockPos pos = target.immutable();
+        if (server == null) {
+            mc.player.displayClientMessage(Component.literal("ANA-LINE: local preview only"), true);
+            mc.setScreen(RadioFrontend.create(pos, fallback.copy(), ignored -> {}));
+            return;
         }
-        mc.setScreen(new RadioDeviceScreen(pos, initial));
-    }
-
-    public static void pushToIntegratedServer(BlockPos pos, RadioDeviceData updated) {
-        Minecraft mc = Minecraft.getInstance();
-        MinecraftServer server = mc.getSingleplayerServer();
-        if (server != null && mc.level != null) {
-            var dim = mc.level.dimension();
-            RadioDeviceData snapshot = updated.copy();
-            server.execute(() -> {
-                ServerLevel sLevel = server.getLevel(dim);
-                if (sLevel != null && sLevel.getBlockEntity(pos) instanceof RadioBlockEntity sbe) {
-                    sbe.applyData(snapshot);
-                }
+        var playerId = mc.player.getUUID();
+        var dimension = world.dimension();
+        var previous = mc.screen;
+        server.execute(() -> {
+            var level = server.getLevel(dimension);
+            if (level == null) return;
+            var initial = RadioBackend.read(level, pos, server.getPlayerList().getPlayer(playerId));
+            if (initial == null) return;
+            var id = initial.deviceId();
+            mc.execute(() -> {
+                if (mc.level != world || mc.screen != previous || mc.player == null) return;
+                mc.setScreen(RadioFrontend.create(pos, initial, edit -> {
+                    if (mc.level != world || mc.getSingleplayerServer() != server) return;
+                    var snapshot = edit.copy();
+                    server.execute(() -> RadioBackend.submit(level, pos,
+                            server.getPlayerList().getPlayer(playerId), id, snapshot));
+                }));
             });
-        }
+        });
     }
 }

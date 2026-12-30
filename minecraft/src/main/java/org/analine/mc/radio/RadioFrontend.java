@@ -1,0 +1,62 @@
+package org.analine.mc.radio;
+
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+
+/** Client entry point. Factories receive a detached edit buffer and a position-bound submit callback. */
+public final class RadioFrontend {
+    public record Panel(String title, int background, int accent, int frequency) {}
+    public record Session(BlockPos pos, RadioDeviceData initial, Panel panel,
+                          Consumer<RadioDeviceData> submit) {}
+
+    private static final Map<String, Function<Session, Screen>> FACTORIES = new ConcurrentHashMap<>();
+
+    private RadioFrontend() {}
+
+    public static void register(String id, Function<Session, Screen> factory) {
+        if (!id.matches("[a-z0-9_.-]+:[a-z0-9_./-]+") || id.equals("analine:default")
+                || FACTORIES.putIfAbsent(id, factory) != null) {
+            throw new IllegalArgumentException("Invalid or duplicate radio frontend: " + id);
+        }
+    }
+
+    static Screen create(BlockPos pos, RadioDeviceData initial, Consumer<RadioDeviceData> submit) {
+        boolean tx = initial.isTransmitter();
+        Panel panel = new Panel(tx ? "CREATIVE TX" : "CREATIVE RX", 0xF014171C,
+                tx ? 0xFFFF9A2E : 0xFF39D3FF, 0xFF8BE9FD);
+        String factory = "analine:default";
+        var block = tx ? RadioBlocks.CREATIVE_TX_BLOCK : RadioBlocks.CREATIVE_RX_BLOCK;
+        var path = BuiltInRegistries.BLOCK.getKey(block).withPath("radio/" + initial.kind() + ".json");
+        var resource = Minecraft.getInstance().getResourceManager().getResource(path);
+        if (resource.isPresent()) {
+            try (var reader = resource.get().openAsReader()) {
+                JsonObject json = JsonParser.parseReader(reader).getAsJsonObject();
+                String title = json.has("title") ? json.get("title").getAsString() : panel.title();
+                if (title.length() > 32) throw new IllegalArgumentException("Title too long");
+                panel = new Panel(title, color(json, "background", panel.background()),
+                        color(json, "accent", panel.accent()), color(json, "frequency", panel.frequency()));
+                if (json.has("screen")) factory = json.get("screen").getAsString();
+            } catch (IOException | RuntimeException e) {
+                System.getLogger("analine").log(System.Logger.Level.WARNING, "Invalid " + path, e);
+            }
+        }
+        return FACTORIES.getOrDefault(factory, RadioDeviceScreen::new)
+                .apply(new Session(pos, initial, panel, submit));
+    }
+
+    private static int color(JsonObject json, String key, int fallback) {
+        if (!json.has(key)) return fallback;
+        String hex = json.get(key).getAsString();
+        if (!hex.matches("#[a-fA-F0-9]{8}")) throw new IllegalArgumentException(key);
+        return Integer.parseUnsignedInt(hex.substring(1), 16);
+    }
+}

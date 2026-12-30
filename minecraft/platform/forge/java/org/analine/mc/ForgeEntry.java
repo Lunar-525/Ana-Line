@@ -12,6 +12,7 @@ import org.analine.mc.radio.RadioBlocks;
 public final class ForgeEntry {
     public ForgeEntry() {
         BridgeRuntime.configureLoader("forge");
+        if (net.minecraftforge.fml.loading.FMLEnvironment.dist.isClient()) Client.register();
         var bus = FMLJavaModLoadingContext.get().getModEventBus();
         var blocks = DeferredRegister.create(ForgeRegistries.BLOCKS, SignalTest.MOD);
         var items = DeferredRegister.create(ForgeRegistries.ITEMS, SignalTest.MOD);
@@ -31,5 +32,14 @@ public final class ForgeEntry {
         blocks.register(bus);
         items.register(bus);
         blockEntities.register(bus);
+    }
+
+    private static final class Client {
+        static void register() {
+            net.minecraftforge.fml.ModLoadingContext.get().registerExtensionPoint(
+                    net.minecraftforge.client.ConfigScreenHandler.ConfigScreenFactory.class,
+                    () -> new net.minecraftforge.client.ConfigScreenHandler.ConfigScreenFactory(
+                            (mc, parent) -> new HostConfigScreen(parent)));
+        }
     }
 }

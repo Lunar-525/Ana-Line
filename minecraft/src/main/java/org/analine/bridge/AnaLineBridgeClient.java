@@ -37,9 +37,10 @@ public final class AnaLineBridgeClient implements AutoCloseable {
     private final ScheduledExecutorService scheduler;
     private final List<BridgeListener> listeners = new CopyOnWriteArrayList<>();
     private final ConcurrentHashMap<String, CompletableFuture<Map<String, Object>>> pending = new ConcurrentHashMap<>();
-    private final AtomicReference<WorldInfo> activeWorld = new AtomicReference<>();
+    private final ConcurrentHashMap<String, WorldInfo> worlds = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DeviceRecord> knownDevices = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DeviceRecord> localDevices = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Object> pendingRemovals = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, DeviceTelemetry> telemetryByDevice = new ConcurrentHashMap<>();
 
     private final AtomicReference<BridgeState> state = new AtomicReference<>(BridgeState.DISCONNECTED);
@@ -198,11 +199,11 @@ public final class AnaLineBridgeClient implements AutoCloseable {
 
     public CompletableFuture<List<DeviceRecord>> registerWorld(WorldInfo world) {
         Objects.requireNonNull(world, "world");
-        WorldInfo prev = activeWorld.getAndSet(world);
-        if (prev != null && !prev.key().equals(world.key())) {
-            localDevices.clear();
-            knownDevices.clear();
-        }
+        worlds.put(world.key(), world);
+        return sendRegistration(world);
+    }
+
+    private CompletableFuture<List<DeviceRecord>> sendRegistration(WorldInfo world) {
         if (state.get() != BridgeState.CONNECTED) {
             return CompletableFuture.completedFuture(Collections.emptyList());
         }
@@ -224,10 +225,9 @@ public final class AnaLineBridgeClient implements AutoCloseable {
         Objects.requireNonNull(worldId, "worldId");
         Objects.requireNonNull(dimension, "dimension");
         String targetKey = worldId + "|" + dimension;
-        WorldInfo current = activeWorld.get();
-        if (current != null && current.key().equals(targetKey)) {
-            activeWorld.compareAndSet(current, null);
-        }
+        worlds.remove(targetKey);
+        localDevices.values().removeIf(d -> d.worldId().equals(worldId) && d.dimension().equals(dimension));
+        knownDevices.values().removeIf(d -> d.worldId().equals(worldId) && d.dimension().equals(dimension));
         if (state.get() != BridgeState.CONNECTED) {
             return CompletableFuture.completedFuture(null);
         }
@@ -237,9 +237,10 @@ public final class AnaLineBridgeClient implements AutoCloseable {
         return sendRequest(BridgeProtocol.TYPE_WORLD_UNREGISTER, payload).thenApply(ignored -> null);
     }
 
-    public CompletableFuture<DeviceRecord> upsertDevice(DeviceRecord device) {
+    public synchronized CompletableFuture<DeviceRecord> upsertDevice(DeviceRecord device) {
         Objects.requireNonNull(device, "device");
         if (device.deviceId() != null) {
+            pendingRemovals.remove(device.deviceId());
             localDevices.put(device.deviceId(), device);
         }
         if (state.get() != BridgeState.CONNECTED) {
@@ -248,8 +249,13 @@ public final class AnaLineBridgeClient implements AutoCloseable {
         return sendRequest(BridgeProtocol.TYPE_DEVICE_UPSERT, device.toUpsertPayload()).thenApply(env -> {
             Map<String, Object> p = BridgeJson.getObject(env, "payload");
             DeviceRecord updated = DeviceRecord.fromPayload(p);
-            localDevices.put(updated.deviceId(), updated);
-            knownDevices.put(updated.deviceId(), updated);
+            // A delayed response must not resurrect an unloaded radio or undo a newer edit.
+            if (device.deviceId() == null) {
+                localDevices.put(updated.deviceId(), updated);
+                knownDevices.put(updated.deviceId(), updated);
+            } else if (localDevices.replace(updated.deviceId(), device, updated)) {
+                knownDevices.put(updated.deviceId(), updated);
+            }
             return updated;
         });
     }
@@ -258,14 +264,8 @@ public final class AnaLineBridgeClient implements AutoCloseable {
      * Records a local device immediately and syncs it now if connected,
      * or automatically on the next successful handshake/reconnect.
      */
-    public void trackAndSyncDevice(DeviceRecord device) {
-        Objects.requireNonNull(device, "device");
-        if (device.deviceId() != null) {
-            localDevices.put(device.deviceId(), device);
-        }
-        if (state.get() == BridgeState.CONNECTED) {
-            upsertDevice(device).exceptionally(err -> null);
-        }
+    public synchronized void trackAndSyncDevice(DeviceRecord device) {
+        upsertDevice(device).exceptionally(err -> null);
     }
 
     public CompletableFuture<DeviceRecord> patchDevice(UUID deviceId, DevicePos pos, Map<String, Object> statePatch) {
@@ -289,16 +289,23 @@ public final class AnaLineBridgeClient implements AutoCloseable {
         });
     }
 
-    public CompletableFuture<Void> removeDevice(UUID deviceId) {
+    public synchronized CompletableFuture<Void> removeDevice(UUID deviceId) {
         Objects.requireNonNull(deviceId, "deviceId");
         localDevices.remove(deviceId);
         knownDevices.remove(deviceId);
+        telemetryByDevice.remove(deviceId);
+        Object token = new Object();
+        pendingRemovals.put(deviceId, token);
         if (state.get() != BridgeState.CONNECTED) {
             return CompletableFuture.completedFuture(null);
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("deviceId", deviceId.toString());
-        return sendRequest(BridgeProtocol.TYPE_DEVICE_REMOVE, payload).thenApply(ignored -> null);
+        return sendRequest(BridgeProtocol.TYPE_DEVICE_REMOVE, payload).whenComplete((reply, error) -> {
+            if (error == null || (error instanceof BridgeProtocolException e && "NOT_FOUND".equals(e.code()))) {
+                pendingRemovals.remove(deviceId, token);
+            }
+        }).thenApply(ignored -> null);
     }
 
     public CompletableFuture<List<DeviceRecord>> requestDeviceSnapshot(UUID worldId, String dimension) {
@@ -422,17 +429,17 @@ public final class AnaLineBridgeClient implements AutoCloseable {
     }
 
     private void resyncAfterConnect() {
-        WorldInfo world = activeWorld.get();
-        if (world == null && localDevices.isEmpty()) {
-            return;
-        }
         scheduler.execute(() -> {
-            CompletableFuture<?> worldFut = world != null
-                    ? registerWorld(world).exceptionally(err -> Collections.emptyList())
-                    : CompletableFuture.completedFuture(Collections.emptyList());
+            var worldFut = CompletableFuture.allOf(worlds.values().stream()
+                    .map(world -> sendRegistration(world).exceptionally(err -> Collections.emptyList()))
+                    .toArray(CompletableFuture<?>[]::new));
             worldFut.whenComplete((ignored, err) -> {
-                for (DeviceRecord dev : localDevices.values()) {
-                    if (state.get() == BridgeState.CONNECTED) {
+                synchronized (this) {
+                    if (state.get() != BridgeState.CONNECTED) return;
+                    for (UUID id : List.copyOf(pendingRemovals.keySet())) {
+                        removeDevice(id).exceptionally(e -> null);
+                    }
+                    for (DeviceRecord dev : localDevices.values()) {
                         upsertDevice(dev).exceptionally(e -> null);
                     }
                 }
