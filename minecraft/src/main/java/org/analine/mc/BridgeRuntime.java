@@ -60,6 +60,7 @@ public final class BridgeRuntime {
         String[] audio = HostSettings.readAudioDevices();
         VOICE.setInputDevice(audio[0]);
         VOICE.setOutputDevice(audio[1]);
+        VOICE.setBufferMs(HostSettings.readAudioBufferMs());
     }
 
     private BridgeRuntime() {}
@@ -77,6 +78,12 @@ public final class BridgeRuntime {
     public static void applyAudioDevices(String inputDevice, String outputDevice) {
         VOICE.setInputDevice(inputDevice);
         VOICE.setOutputDevice(outputDevice);
+    }
+
+    public static void applyAudioSettings(String inputDevice, String outputDevice, int bufferMs) {
+        VOICE.setInputDevice(inputDevice);
+        VOICE.setOutputDevice(outputDevice);
+        VOICE.setBufferMs(bufferMs);
     }
 
     public static BridgeState bridgeState() {

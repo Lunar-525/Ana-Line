@@ -273,6 +273,7 @@ fn handle_connection(
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
 
     let req = match read_http_request(&mut stream) {
@@ -1289,15 +1290,28 @@ fn handle_binary_audio(
     }
     let peers: Vec<Arc<Mutex<TcpStream>>> = {
         let guard = state.lock().unwrap();
+        let has_engine = guard.sessions.values().any(|s| s.handshaken && s.is_host_engine);
         guard
             .sessions
             .values()
-            .filter(|s| s.handshaken && s.session_id != session_id)
+            .filter(|s| {
+                if !s.handshaken || s.session_id == session_id {
+                    return false;
+                }
+                if frame_type == 1 {
+                    // TX mic audio: send only to host engine(s) when present
+                    !has_engine || s.is_host_engine
+                } else {
+                    // RX demod audio: send only to non-engine listeners (MC server / player clients)
+                    !s.is_host_engine
+                }
+            })
             .map(|s| Arc::clone(&s.writer))
             .collect()
     };
     for peer in peers {
-        if let Ok(mut w) = peer.lock() {
+        // Non-blocking try_lock for live audio so one stalled peer never blocks other listeners
+        if let Ok(mut w) = peer.try_lock() {
             let _ = write_ws_frame(&mut w, Opcode::Binary, payload, None);
         }
     }

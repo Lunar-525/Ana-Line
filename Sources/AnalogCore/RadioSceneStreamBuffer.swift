@@ -120,12 +120,19 @@ public final class RadioSceneStreamBuffer: @unchecked Sendable {
         return result
     }
 
-    public func enqueue(txID: UUID, left: [Float], right: [Float]? = nil, reset: Bool = false) {
+    public func ensureActive(_ txID: UUID) {
+        lock.lock()
+        activeStreams.insert(txID)
+        lock.unlock()
+    }
+
+    public func enqueue(txID: UUID, left: [Float], right: [Float]? = nil, reset: Bool = false, immediate: Bool = false) {
         lock.lock()
         activeStreams.insert(txID)
         var ring = rings[txID] ?? ChannelRing()
         if reset { ring.reset() }
         ring.enqueue(left: left, right: right)
+        if immediate { ring.primed = true }
         rings[txID] = ring
         lock.unlock()
     }

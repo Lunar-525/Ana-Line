@@ -21,6 +21,7 @@ public final class HostConfigScreen extends Screen {
     private List<String> outputDevices;
     private String selectedInput;
     private String selectedOutput;
+    private int selectedBufferMs;
     private volatile String status = "";
     private volatile int statusColor = 0xFF8BE9FD;
 
@@ -30,6 +31,7 @@ public final class HostConfigScreen extends Screen {
         String[] savedAudio = HostSettings.readAudioDevices();
         this.selectedInput = savedAudio[0];
         this.selectedOutput = savedAudio[1];
+        this.selectedBufferMs = HostSettings.readAudioBufferMs();
     }
 
     @Override
@@ -61,19 +63,25 @@ public final class HostConfigScreen extends Screen {
             init();
         }).bounds(x, y + 14, w, 20).build());
 
+        addRenderableWidget(Button.builder(Component.literal("Audio Buffer: " + selectedBufferMs + " ms (" + (selectedBufferMs * 48) + " smp)"), b -> {
+            selectedBufferMs = nextBufferPreset(selectedBufferMs);
+            init();
+        }).bounds(x, y + 38, w, 20).build());
+
         int size = (w - 8) / 3;
         addRenderableWidget(Button.builder(Component.translatable("gui.done"), b -> save())
-                .bounds(x, y + 44, size, 20).build());
+                .bounds(x, y + 66, size, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("controls.reset"), b -> {
             address.setValue(HostSettings.DEFAULT);
             selectedInput = BridgeVoiceAudio.DEFAULT_DEVICE;
             selectedOutput = BridgeVoiceAudio.DEFAULT_DEVICE;
+            selectedBufferMs = HostSettings.DEFAULT_BUFFER_MS;
             status = "Reset to defaults (click Done to save)";
             statusColor = 0xFF8BE9FD;
             init();
-        }).bounds(x + size + 4, y + 44, size, 20).build());
+        }).bounds(x + size + 4, y + 66, size, 20).build());
         addRenderableWidget(Button.builder(Component.translatable("gui.cancel"), b -> onClose())
-                .bounds(x + 2 * size + 8, y + 44, size, 20).build());
+                .bounds(x + 2 * size + 8, y + 66, size, 20).build());
     }
 
     private void testConnection() {
@@ -106,8 +114,8 @@ public final class HostConfigScreen extends Screen {
     private void save() {
         try {
             HostSettings.save(address.getValue());
-            HostSettings.saveAudioDevices(selectedInput, selectedOutput);
-            BridgeRuntime.applyAudioDevices(selectedInput, selectedOutput);
+            HostSettings.saveAudioSettings(selectedInput, selectedOutput, selectedBufferMs);
+            BridgeRuntime.applyAudioSettings(selectedInput, selectedOutput, selectedBufferMs);
             onClose();
         } catch (IllegalArgumentException e) {
             status = "Use ws:// or wss:// without credentials, query or #";
@@ -146,6 +154,16 @@ public final class HostConfigScreen extends Screen {
         if (list == null || list.isEmpty()) return BridgeVoiceAudio.DEFAULT_DEVICE;
         int idx = list.indexOf(current);
         return list.get((idx + 1) % list.size());
+    }
+
+    private static int nextBufferPreset(int current) {
+        int[] presets = HostSettings.BUFFER_PRESETS_MS;
+        for (int i = 0; i < presets.length; i++) {
+            if (presets[i] == current) {
+                return presets[(i + 1) % presets.length];
+            }
+        }
+        return HostSettings.DEFAULT_BUFFER_MS;
     }
 
     private static String trimName(String name) {

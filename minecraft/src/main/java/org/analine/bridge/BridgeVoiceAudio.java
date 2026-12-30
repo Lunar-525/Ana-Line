@@ -20,8 +20,9 @@ import javax.sound.sampled.TargetDataLine;
 
 /**
  * Pure-JDK 48 kHz PCM16LE microphone capture (mono) and 3D world-space speaker mixer (stereo).
- * Supports multiple simultaneous radio blocks in the world with live distance attenuation & panning,
- * plus input/output mixer selection and graceful fallback on headless servers.
+ * Uses sample-level ring buffers (supporting arbitrary incoming frame sizes such as 960 or 1024 samples
+ * with zero truncation), configurable jitter pre-buffering, and continuous silence padding on underrun
+ * to eliminate multiplayer audio stuttering.
  */
 public final class BridgeVoiceAudio {
     @FunctionalInterface
@@ -33,12 +34,120 @@ public final class BridgeVoiceAudio {
         float[] gainFor(UUID deviceId);
     }
 
+    /**
+     * Sample-level circular FIFO with configurable jitter pre-buffering and smooth underrun fade-out.
+     */
+    private static final class SampleRingBuffer {
+        private short[] ring;
+        private int readPos;
+        private int writePos;
+        private int count;
+        private boolean primed;
+        private short lastSample;
+
+        SampleRingBuffer(int capacity) {
+            this.ring = new short[Math.max(48_000, capacity)];
+        }
+
+        synchronized void push(short[] samples, int prebufferSamples) {
+            int maxBuffered = Math.max(prebufferSamples * 3, FRAME_SAMPLES * 6);
+            if (ring.length < maxBuffered + samples.length + 1024) {
+                grow(maxBuffered + samples.length + 4096);
+            }
+            for (short s : samples) {
+                if (count == ring.length) {
+                    readPos = (readPos + 1) % ring.length;
+                    count--;
+                }
+                ring[writePos] = s;
+                writePos = (writePos + 1) % ring.length;
+                count++;
+            }
+            // Bound latency under network burst: trim oldest excess back to target pre-buffer
+            if (count > maxBuffered) {
+                int drop = count - prebufferSamples;
+                readPos = (readPos + drop) % ring.length;
+                count -= drop;
+            }
+            if (!primed && count >= prebufferSamples) {
+                primed = true;
+            }
+        }
+
+        synchronized int mixInto(float[] mixL, float[] mixR, int n, float gL, float gR) {
+            if (!primed) {
+                return 0;
+            }
+            if (count == 0) {
+                primed = false;
+                if (lastSample != 0) {
+                    int fade = Math.min(64, n);
+                    for (int i = 0; i < fade; i++) {
+                        float env = 1.0f - (float) i / (float) fade;
+                        float s = lastSample * env;
+                        mixL[i] += s * gL;
+                        mixR[i] += s * gR;
+                    }
+                    lastSample = 0;
+                }
+                return 0;
+            }
+            int toRead = Math.min(count, n);
+            for (int i = 0; i < toRead; i++) {
+                short s = ring[readPos];
+                readPos = (readPos + 1) % ring.length;
+                mixL[i] += s * gL;
+                mixR[i] += s * gR;
+                lastSample = s;
+            }
+            count -= toRead;
+            if (toRead < n) {
+                // Smooth short fade-out on partial underrun to avoid clicks, then re-prime
+                int fade = Math.min(64, n - toRead);
+                for (int i = 0; i < fade; i++) {
+                    float env = 1.0f - (float) i / (float) fade;
+                    float s = lastSample * env;
+                    mixL[toRead + i] += s * gL;
+                    mixR[toRead + i] += s * gR;
+                }
+                lastSample = 0;
+                primed = false;
+            }
+            return toRead;
+        }
+
+        synchronized boolean isEmpty() {
+            return count == 0;
+        }
+
+        synchronized void clear() {
+            readPos = 0;
+            writePos = 0;
+            count = 0;
+            primed = false;
+            lastSample = 0;
+        }
+
+        private void grow(int newCap) {
+            short[] next = new short[newCap];
+            for (int i = 0; i < count; i++) {
+                next[i] = ring[(readPos + i) % ring.length];
+            }
+            ring = next;
+            readPos = 0;
+            writePos = count;
+        }
+    }
+
     public static final String DEFAULT_DEVICE = "Default";
+    public static final int DEFAULT_BUFFER_MS = 80;
+    public static final int MIN_BUFFER_MS = 20;
+    public static final int MAX_BUFFER_MS = 500;
     public static final float SAMPLE_RATE = 48_000.0f;
     public static final int FRAME_SAMPLES = 960; // 20 ms at 48 kHz
     public static final int FRAME_BYTES = FRAME_SAMPLES * 2;
     public static final int STEREO_FRAME_BYTES = FRAME_SAMPLES * 4;
-    private static final int MAX_QUEUED_FRAMES_PER_SOURCE = 6;
+    private static final int MAX_HEARD_FRAMES = 6;
 
     private static final AudioFormat CAPTURE_FORMAT = new AudioFormat(SAMPLE_RATE, 16, 1, true, false);
     private static final AudioFormat PLAYBACK_FORMAT = new AudioFormat(SAMPLE_RATE, 16, 2, true, false);
@@ -47,11 +156,12 @@ public final class BridgeVoiceAudio {
     private final AtomicBoolean mixerRunning = new AtomicBoolean(false);
     private final AtomicInteger txSeq = new AtomicInteger(0);
     private final Object playLock = new Object();
-    private final ConcurrentHashMap<UUID, ConcurrentLinkedQueue<short[]>> rxQueues = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, SampleRingBuffer> rxRings = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<short[]> heardForMicQueue = new ConcurrentLinkedQueue<>();
 
     private volatile String inputDevice = DEFAULT_DEVICE;
     private volatile String outputDevice = DEFAULT_DEVICE;
+    private volatile int bufferMs = DEFAULT_BUFFER_MS;
     private volatile UUID activeTxDevice;
     private volatile UUID activeRxDevice;
     private volatile SpatialGainProvider spatialGainProvider;
@@ -92,6 +202,10 @@ public final class BridgeVoiceAudio {
         return outputDevice;
     }
 
+    public int bufferMs() {
+        return bufferMs;
+    }
+
     public void setInputDevice(String name) {
         inputDevice = (name == null || name.isBlank()) ? DEFAULT_DEVICE : name.trim();
     }
@@ -100,6 +214,14 @@ public final class BridgeVoiceAudio {
         String normalized = (name == null || name.isBlank()) ? DEFAULT_DEVICE : name.trim();
         if (!normalized.equals(outputDevice)) {
             outputDevice = normalized;
+            closeSpeaker();
+        }
+    }
+
+    public void setBufferMs(int ms) {
+        int clamped = Math.max(MIN_BUFFER_MS, Math.min(MAX_BUFFER_MS, ms));
+        if (clamped != bufferMs) {
+            bufferMs = clamped;
             closeSpeaker();
         }
     }
@@ -180,18 +302,16 @@ public final class BridgeVoiceAudio {
             mono[i] = (short) ((hi << 8) | lo);
         }
 
-        ConcurrentLinkedQueue<short[]> q = rxQueues.computeIfAbsent(devId, k -> new ConcurrentLinkedQueue<>());
-        while (q.size() >= MAX_QUEUED_FRAMES_PER_SOURCE) {
-            q.poll();
-        }
-        q.offer(mono);
+        int prebufferSamples = bufferMs * 48;
+        SampleRingBuffer ring = rxRings.computeIfAbsent(devId, k -> new SampleRingBuffer(prebufferSamples * 4));
+        ring.push(mono, prebufferSamples);
         ensureMixerStarted();
     }
 
     public void shutdown() {
         stopCapture();
         activeRxDevice = null;
-        rxQueues.clear();
+        rxRings.clear();
         heardForMicQueue.clear();
         mixerRunning.set(false);
         Thread mt = mixerThread;
@@ -215,23 +335,23 @@ public final class BridgeVoiceAudio {
         float[] mixL = new float[FRAME_SAMPLES];
         float[] mixR = new float[FRAME_SAMPLES];
         byte[] stereoBytes = new byte[STEREO_FRAME_BYTES];
+        byte[] silenceBytes = new byte[STEREO_FRAME_BYTES];
         int idleTicks = 0;
 
         try {
             while (mixerRunning.get()) {
                 java.util.Arrays.fill(mixL, 0.0f);
                 java.util.Arrays.fill(mixR, 0.0f);
-                int maxSamples = 0;
                 boolean anyAudible = false;
 
                 SpatialGainProvider provider = this.spatialGainProvider;
                 UUID fallbackRx = this.activeRxDevice;
 
-                Iterator<Map.Entry<UUID, ConcurrentLinkedQueue<short[]>>> it = rxQueues.entrySet().iterator();
+                Iterator<Map.Entry<UUID, SampleRingBuffer>> it = rxRings.entrySet().iterator();
                 while (it.hasNext()) {
-                    Map.Entry<UUID, ConcurrentLinkedQueue<short[]>> entry = it.next();
-                    short[] frame = entry.getValue().poll();
-                    if (frame == null) {
+                    Map.Entry<UUID, SampleRingBuffer> entry = it.next();
+                    SampleRingBuffer ring = entry.getValue();
+                    if (ring.isEmpty()) {
                         continue;
                     }
                     float gL;
@@ -239,6 +359,7 @@ public final class BridgeVoiceAudio {
                     if (provider != null) {
                         float[] g = provider.gainFor(entry.getKey());
                         if (g == null || (g[0] <= 0.0005f && g[1] <= 0.0005f)) {
+                            ring.clear();
                             continue;
                         }
                         gL = g[0];
@@ -247,42 +368,51 @@ public final class BridgeVoiceAudio {
                         gL = 1.0f;
                         gR = 1.0f;
                     } else {
+                        ring.clear();
                         continue;
                     }
-                    int count = Math.min(frame.length, FRAME_SAMPLES);
-                    for (int i = 0; i < count; i++) {
-                        float s = frame[i];
-                        mixL[i] += s * gL;
-                        mixR[i] += s * gR;
+                    if (ring.mixInto(mixL, mixR, FRAME_SAMPLES, gL, gR) > 0) {
+                        anyAudible = true;
                     }
-                    if (count > maxSamples) {
-                        maxSamples = count;
-                    }
-                    anyAudible = true;
                 }
 
                 if (!anyAudible) {
                     idleTicks++;
                     if (idleTicks >= 100) { // ~2 seconds of silence -> close speaker & park thread
                         closeSpeaker();
-                        rxQueues.entrySet().removeIf(e -> e.getValue().isEmpty());
-                        if (rxQueues.isEmpty()) {
+                        rxRings.entrySet().removeIf(e -> e.getValue().isEmpty());
+                        if (rxRings.isEmpty()) {
                             break;
                         }
                         idleTicks = 0;
                     }
-                    try {
-                        Thread.sleep(20L);
-                    } catch (InterruptedException ignored) {
-                        break;
+                    // If speaker line is already open, write silence to keep hardware clock locked
+                    // instead of sleeping and causing a hardware underrun pop on jitter.
+                    boolean wroteSilence = false;
+                    synchronized (playLock) {
+                        SourceDataLine line = speakerLine;
+                        if (line != null && line.isOpen()) {
+                            try {
+                                line.write(silenceBytes, 0, silenceBytes.length);
+                                wroteSilence = true;
+                            } catch (Exception ignored) {
+                                closeSpeaker();
+                            }
+                        }
+                    }
+                    if (!wroteSilence) {
+                        try {
+                            Thread.sleep(10L);
+                        } catch (InterruptedException ignored) {
+                            break;
+                        }
                     }
                     continue;
                 }
 
                 idleTicks = 0;
-                int outSamples = maxSamples > 0 ? maxSamples : FRAME_SAMPLES;
-                short[] heardMono = capturing.get() ? new short[outSamples] : null;
-                for (int i = 0; i < outSamples; i++) {
+                short[] heardMono = capturing.get() ? new short[FRAME_SAMPLES] : null;
+                for (int i = 0; i < FRAME_SAMPLES; i++) {
                     int sL = Math.max(-32768, Math.min(32767, Math.round(mixL[i])));
                     int sR = Math.max(-32768, Math.min(32767, Math.round(mixR[i])));
                     if (heardMono != null) {
@@ -295,7 +425,7 @@ public final class BridgeVoiceAudio {
                     stereoBytes[idx + 3] = (byte) ((sR >> 8) & 0xFF);
                 }
                 if (heardMono != null) {
-                    while (heardForMicQueue.size() >= MAX_QUEUED_FRAMES_PER_SOURCE) {
+                    while (heardForMicQueue.size() >= MAX_HEARD_FRAMES) {
                         heardForMicQueue.poll();
                     }
                     heardForMicQueue.offer(heardMono);
@@ -310,11 +440,12 @@ public final class BridgeVoiceAudio {
                                 Thread.sleep(20L);
                                 continue;
                             }
-                            line.open(PLAYBACK_FORMAT, STEREO_FRAME_BYTES * 8);
+                            int hwBytes = Math.max(STEREO_FRAME_BYTES * 8, bufferMs * 48 * 4 * 2);
+                            line.open(PLAYBACK_FORMAT, hwBytes);
                             line.start();
                             speakerLine = line;
                         }
-                        line.write(stereoBytes, 0, outSamples * 4);
+                        line.write(stereoBytes, 0, STEREO_FRAME_BYTES);
                     } catch (Exception ignored) {
                         closeSpeaker();
                     }
@@ -322,10 +453,10 @@ public final class BridgeVoiceAudio {
             }
         } finally {
             mixerRunning.set(false);
-            if (!rxQueues.isEmpty() && (spatialGainProvider != null || activeRxDevice != null)) {
+            if (!rxRings.isEmpty() && (spatialGainProvider != null || activeRxDevice != null)) {
                 boolean hasPending = false;
-                for (ConcurrentLinkedQueue<short[]> q : rxQueues.values()) {
-                    if (!q.isEmpty()) {
+                for (SampleRingBuffer r : rxRings.values()) {
+                    if (!r.isEmpty()) {
                         hasPending = true;
                         break;
                     }
@@ -411,7 +542,6 @@ public final class BridgeVoiceAudio {
                     }
                     if (read <= 0 || !capturing.get()) break;
                 } else {
-                    // No physical microphone available: still transmit in-world heard radio audio
                     java.util.Arrays.fill(buf, (byte) 0);
                     read = FRAME_BYTES;
                     try {

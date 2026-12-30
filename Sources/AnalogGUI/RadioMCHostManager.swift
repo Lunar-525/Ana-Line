@@ -268,6 +268,13 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
         lock.unlock()
     }
 
+    func currentScriptedTxEnabled(for deviceId: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let ctrl = scriptedByDevice[deviceId], ctrl.powered else { return false }
+        return ctrl.txCtrl.enabled
+    }
+
     func setManagedStations(
         txIDs: Set<UUID>,
         rxIDs: Set<UUID>,
@@ -303,6 +310,10 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
                 existing.txCtrl.powerDbm = Double(dev.powerDbm)
                 existing.txCtrl.mode = dev.modeName
                 existing.powered = dev.powered
+                if !dev.powered {
+                    existing.txCtrl.enabled = false
+                    existing.lastStatus = "OFF"
+                }
                 nextScripted[id] = existing
             } else {
                 let rt = RadioLuaRuntime()
@@ -522,7 +533,7 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
         if let sb = sbRef {
             if let (txID, gain) = routeAudio, !samples.isEmpty {
                 let scaled = gain == 1.0 ? samples : samples.map { max(-1.0, min(1.0, $0 * gain)) }
-                sb.enqueue(txID: txID, left: scaled, right: nil, reset: false)
+                sb.enqueue(txID: txID, left: scaled, right: nil, reset: false, immediate: true)
             }
             if let (txID, hz, ms) = beepAudio {
                 let count = max(128, min(48_000, Int((ms / 1000.0) * 48_000.0)))
@@ -535,7 +546,7 @@ private final class MCBridgeEngineRelay: @unchecked Sendable {
                     else if i >= count - fade { env *= Float(count - 1 - i) / Float(max(1, fade)) }
                     tone[i] = Float(sin(omega * Double(i))) * env
                 }
-                sb.enqueue(txID: txID, left: tone, right: nil, reset: false)
+                sb.enqueue(txID: txID, left: tone, right: nil, reset: false, immediate: true)
             }
         }
 
@@ -935,7 +946,9 @@ final class RadioMCHostManager: ObservableObject {
                     if next.transmitters.count < RadioSceneSettings.transmitterSlots {
                         let txID = role == "TRX" ? MCBridgeEngineRelay.pairedTxUUID(for: id) : id
                         var tx = RadioSceneTX(id: txID)
-                        tx.enabled = role == "TX" ? (dev.powered && dev.ptt) : false
+                        tx.enabled = role == "TX"
+                            ? (dev.powered && dev.ptt)
+                            : (dev.powered && relay.currentScriptedTxEnabled(for: id))
                         tx.mode = mode
                         tx.carrierHz = max(RadioSceneSettings.minFrequencyHz, min(RadioSceneSettings.maxFrequencyHz, dev.txFrequencyHz))
                         tx.powerDBm = max(RadioSceneTX.powerRangeDBm.lowerBound, min(RadioSceneTX.powerRangeDBm.upperBound, dev.powerDbm))
@@ -959,6 +972,9 @@ final class RadioMCHostManager: ObservableObject {
 
         managedTXIDs = newTXIDs
         managedRXIDs = newRXIDs
+        for txID in newTXIDs {
+            model.multiplayerStreamBuffer.ensureActive(txID)
+        }
         relay.setManagedStations(
             txIDs: newTXIDs,
             rxIDs: newRXIDs,
