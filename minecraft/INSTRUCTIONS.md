@@ -81,6 +81,10 @@ Phase 1 验证范围：
 - [x] 实时语音收发（`ALMP` 40 字节二进制 PCM16LE 帧 + `BridgeVoiceAudio` 48 kHz 麦克风/扬声器）
 - [x] 接入现有 ANA-LINE Radio（`MC 主机` 模式自动映射 `RadioSceneTX` / `RadioSceneRX` 并回传遥测与解调音频）
 
+### Mod 图标
+
+采用作者确认的 ANALINE-Mod-01-Antenna 256×256 透明 PNG。Fabric、Forge 和 NeoForge 共用 `assets/analine/icon.png`。verify.py 检查成品 JAR 的声明和文件内容。原始 ZIP 不随包发布，图标沿用美术资产许可。
+
 ### Phase 2 补充 — 电台分层
 
 - [x] Host URL 保存、非法输入保护、损坏配置回退。Java 17 测试通过。

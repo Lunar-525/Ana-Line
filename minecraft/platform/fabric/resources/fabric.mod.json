@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1, "id": "analine", "version": "${modVersion}",
   "name": "ANA-LINE", "license": "AGPL-3.0-only (Code), All Rights Reserved (Assets)",
+  "icon": "assets/analine/icon.png",
   "accessWidener": "analine.accesswidener",
   "entrypoints": {"modmenu": ["org.analine.mc.MenuEntry"], "main": ["org.analine.mc.FabricEntry"]},
   "depends": {"minecraft": "${mc}", "fabric-registry-sync-v0": "*", "fabricloader": ">=0.16.14"}

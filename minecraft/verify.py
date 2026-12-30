@@ -47,6 +47,9 @@ with ZipFile(jar) as archive:
     raw = archive.read(metadata[loader]).decode()
     assert mc in raw and '${' not in raw
     meta = json.loads(raw) if loader == 'fabric' else tomllib.loads(raw)
+    icon = meta['icon'] if loader == 'fabric' else meta['mods'][0]['logoFile']
+    assert icon == 'assets/analine/icon.png'
+    assert archive.read(icon) == (Path('src/main/resources') / icon).read_bytes()
     assert meta['license'] == 'AGPL-3.0-only (Code), All Rights Reserved (Assets)'
     for notice in ('LICENSE', 'LICENSE-ASSETS.txt', 'TRADEMARK.md', 'assets/analine/LICENSE'):
         source = Path('src/main/resources' if notice.startswith('assets/') else '..') / notice

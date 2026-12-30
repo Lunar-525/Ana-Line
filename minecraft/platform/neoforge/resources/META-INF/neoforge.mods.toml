@@ -5,6 +5,8 @@ license="AGPL-3.0-only (Code), All Rights Reserved (Assets)"
 modId="analine"
 version="${modVersion}"
 displayName="ANA-LINE"
+logoFile="assets/analine/icon.png"
+logoBlur=false
 description="Analog signal test block"
 [[dependencies.analine]]
 modId="minecraft"
