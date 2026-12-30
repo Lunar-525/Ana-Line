@@ -76,7 +76,7 @@ public final class RadioFrontend {
     static Screen create(BlockPos pos, RadioDeviceData initial, boolean preview, Consumer<RadioDeviceData> submit) {
         boolean tx = initial.isTransmitter();
         boolean trx = initial.isTrx();
-        String defaultTitle = trx ? "LUA REPEATER (TRX)" : (tx ? "CREATIVE TX" : "CREATIVE RX");
+        String defaultTitle = trx ? "REPEATER" : (tx ? "CREATIVE TX" : "CREATIVE RX");
         int defaultAccent = trx ? 0xFFA78BFA : (tx ? 0xFFFF9A2E : 0xFF39D3FF);
         Panel panel = new Panel(defaultTitle, 0xF014171C, defaultAccent, 0xFF8BE9FD);
         String factory = "analine:default";
