@@ -12,6 +12,7 @@ import org.analine.mc.radio.RadioBlocks;
 public final class ForgeEntry {
     public ForgeEntry() {
         BridgeRuntime.configureLoader("forge");
+        org.analine.mc.radio.pack.RadioPackRegistry.loadDefault();
         if (net.minecraftforge.fml.loading.FMLEnvironment.dist.isClient()) Client.register();
         var bus = FMLJavaModLoadingContext.get().getModEventBus();
         var blocks = DeferredRegister.create(ForgeRegistries.BLOCKS, SignalTest.MOD);

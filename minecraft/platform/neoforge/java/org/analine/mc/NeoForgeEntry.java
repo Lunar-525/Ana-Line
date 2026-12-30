@@ -13,6 +13,7 @@ public final class NeoForgeEntry {
     public NeoForgeEntry(IEventBus bus, net.neoforged.fml.ModContainer container) {
         if (net.neoforged.fml.loading.FMLEnvironment.dist.isClient()) Client.register(container);
         BridgeRuntime.configureLoader("neoforge");
+        org.analine.mc.radio.pack.RadioPackRegistry.loadDefault();
         var blocks = DeferredRegister.createBlocks(SignalTest.MOD);
         var items = DeferredRegister.createItems(SignalTest.MOD);
         var blockEntities = DeferredRegister.create(BuiltInRegistries.BLOCK_ENTITY_TYPE, SignalTest.MOD);

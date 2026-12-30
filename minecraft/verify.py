@@ -40,6 +40,8 @@ with ZipFile(jar) as archive:
     assert 'org/analine/mc/radio/RadioDeviceScreen.class' in names
     assert 'org/analine/mc/radio/RepeaterChunkForcer.class' in names
     assert 'org/analine/mc/radio/WorldRadioAudio.class' in names
+    assert 'org/analine/mc/radio/pack/RadioPackLoader.class' in names
+    assert 'org/analine/mc/radio/pack/RadioPackRegistry.class' in names
     assert 'org/analine/bridge/AnaLineBridgeClient.class' in names
     for key, cls in entry.items():
         assert (f'org/analine/mc/{cls}.class' in names) == (key == loader)

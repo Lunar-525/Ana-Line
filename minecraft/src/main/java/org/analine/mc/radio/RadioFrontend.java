@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Map;
 import org.analine.bridge.DeviceTelemetry;
 import org.analine.mc.BridgeRuntime;
+import org.analine.mc.radio.pack.RadioPackEntry;
+import org.analine.mc.radio.pack.RadioPackRegistry;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -80,6 +82,14 @@ public final class RadioFrontend {
         int defaultAccent = trx ? 0xFFA78BFA : (tx ? 0xFFFF9A2E : 0xFF39D3FF);
         Panel panel = new Panel(defaultTitle, 0xF014171C, defaultAccent, 0xFF8BE9FD);
         String factory = "analine:default";
+        RadioPackEntry packEntry = RadioPackRegistry.get(initial.kind());
+        if (packEntry != null) {
+            panel = new Panel(packEntry.panelTitle(), packEntry.panelBackground(),
+                    packEntry.panelAccent(), packEntry.panelFrequencyColor());
+            if (packEntry.panelScreen() != null && !packEntry.panelScreen().isBlank()) {
+                factory = packEntry.panelScreen();
+            }
+        }
         var block = trx ? RadioBlocks.REPEATER_BLOCK : (tx ? RadioBlocks.CREATIVE_TX_BLOCK : RadioBlocks.CREATIVE_RX_BLOCK);
         var path = BuiltInRegistries.BLOCK.getKey(block).withPath("radio/" + initial.kind() + ".json");
         var resource = Minecraft.getInstance().getResourceManager().getResource(path);

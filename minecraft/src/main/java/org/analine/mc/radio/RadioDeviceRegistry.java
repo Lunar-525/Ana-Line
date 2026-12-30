@@ -47,6 +47,13 @@ public final class RadioDeviceRegistry {
         }
     }
 
+    public static void registerOrReplace(RadioDeviceSpec spec) {
+        if (spec == null) {
+            throw new IllegalArgumentException("Radio device spec must not be null");
+        }
+        SPECS.put(spec.kind(), spec);
+    }
+
     public static RadioDeviceSpec get(String kind) {
         return kind == null ? null : SPECS.get(kind);
     }

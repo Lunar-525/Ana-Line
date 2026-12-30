@@ -28,6 +28,10 @@ Fabric 客户端可选装 [Mod Menu](https://modrinth.com/mod/modmenu)，在 Mod
 
 面板字段均可省略。title 最多 32 个 UTF-16 单元，background、accent、frequency 使用 #AARRGGBB。screen 选择客户端已注册的界面，未安装对应附属 Mod 时回退到默认面板。每次打开时读取资源。F3+T 后重新打开可预览。每种设备使用当前资源包栈中优先级最高的定义。
 
+## 电台包（TaCZ 风格中间形态，零代码新增电台）
+
+创作者无需编写 Java 或编译 Mod，只需将文件夹或 `.zip` 电台包放入 `config/analine/radiopacks/`，即可新增拥有独立频段/功率/增益边界、硬件角色（`RX`/`TX`/`TRX`）、外部 Lua 行为脚本与面板配色的电台机型。完整规范见 [电台包规范 v1](../Docs/Radio-Pack-Spec.md)，运行时由 `RadioPackLoader` 与 `RadioPackRegistry` 自动校验并同步至 `RadioDeviceRegistry` 和 `RadioFrontend`。
+
 ## 附属 Mod
 
 仅在客户端初始化时注册。资源包中写入 `"screen": "myradio:desktop"` 即可选用下例。可以返回自己的 Screen。

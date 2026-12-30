@@ -12,6 +12,7 @@ public final class FabricEntry implements ModInitializer {
     @Override
     public void onInitialize() {
         BridgeRuntime.configureLoader("fabric");
+        org.analine.mc.radio.pack.RadioPackRegistry.loadDefault();
         registerBlock(SignalTest.NAME, SignalTest.BLOCK);
         registerBlock(RadioBlocks.CREATIVE_TX_NAME, RadioBlocks.CREATIVE_TX_BLOCK);
         registerBlock(RadioBlocks.CREATIVE_RX_NAME, RadioBlocks.CREATIVE_RX_BLOCK);
