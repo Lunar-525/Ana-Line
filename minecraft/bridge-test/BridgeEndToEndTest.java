@@ -203,6 +203,43 @@ public final class BridgeEndToEndTest {
             assertTrue(peerSawRemove.await(5, TimeUnit.SECONDS), "peer received remove");
             System.out.println("[OK] device UUID assignment, patch, snapshot & removal broadcast");
 
+            // Multiplayer remote player device_control & player_disconnected PTT release
+            CountDownLatch serverSawControl = new CountDownLatch(1);
+            CountDownLatch serverSawDisconnect = new CountDownLatch(1);
+            UUID remotePlayerId = UUID.randomUUID();
+            c1.addListener(new BridgeListener() {
+                @Override
+                public void onDeviceControl(UUID devId, UUID pid, String pname, Map<String, Object> st) {
+                    if (created.deviceId().equals(devId) && remotePlayerId.equals(pid)
+                            && Boolean.TRUE.equals(st.get("ptt"))) {
+                        serverSawControl.countDown();
+                    }
+                }
+
+                @Override
+                public void onPlayerDisconnected(UUID pid, String pname) {
+                    if (remotePlayerId.equals(pid)) {
+                        serverSawDisconnect.countDown();
+                    }
+                }
+            });
+            try (AnaLineBridgeClient remotePlayer = new AnaLineBridgeClient(
+                    BridgeConfig.builder(endpoint)
+                            .clientName("remote-player-B")
+                            .sessionRole("player")
+                            .playerIdentity(remotePlayerId, "PlayerB")
+                            .authToken(token)
+                            .autoReconnect(false)
+                            .build())) {
+                remotePlayer.connect().get(5, TimeUnit.SECONDS);
+                remotePlayer.sendDeviceControl(created.deviceId(), Map.of("frequencyHz", 145_500_000.0, "ptt", true));
+                assertTrue(serverSawControl.await(5, TimeUnit.SECONDS), "server received remote device_control");
+            }
+            assertTrue(serverSawDisconnect.await(5, TimeUnit.SECONDS), "server received player_disconnected");
+            WelcomeInfo probed = AnaLineBridgeClient.probe(endpoint, token, Duration.ofSeconds(3)).get(5, TimeUnit.SECONDS);
+            assertEq(1, probed.protocolVersion(), "probe negotiated version");
+            System.out.println("[OK] remote player device_control, disconnect PTT release & Host probe");
+
             // 4. Reconnect & automatic world + device re-sync after server restart
             UUID persistentDeviceId = UUID.randomUUID();
             c1.upsertDevice(new DeviceRecord(

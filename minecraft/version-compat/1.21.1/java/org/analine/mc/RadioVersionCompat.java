@@ -79,6 +79,11 @@ public final class RadioVersionCompat {
             super.loadAdditional(tag, registries);
             readRadioTag(tag);
         }
+
+        @Override
+        public CompoundTag getUpdateTag(HolderLookup.Provider registries) {
+            return writeClientSyncTag();
+        }
     }
 
     private static final class CreativeRxBlock121 extends Block implements EntityBlock {

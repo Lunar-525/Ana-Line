@@ -25,6 +25,8 @@ public final class BridgeProtocol {
     public static final String TYPE_DEVICE_SYNC_REQUEST = "device_sync_request";
     public static final String TYPE_DEVICE_SNAPSHOT = "device_snapshot";
     public static final String TYPE_DEVICE_TELEMETRY = "device_telemetry";
+    public static final String TYPE_DEVICE_CONTROL = "device_control";
+    public static final String TYPE_PLAYER_DISCONNECTED = "player_disconnected";
     public static final String TYPE_ERROR = "error";
 
     private BridgeProtocol() {}

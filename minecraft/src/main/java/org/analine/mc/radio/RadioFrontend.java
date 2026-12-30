@@ -39,6 +39,27 @@ public final class RadioFrontend {
             if (enabled) BridgeRuntime.startVoiceCapture(initial.deviceId());
             else BridgeRuntime.stopVoiceCapture();
         }
+
+        public org.analine.bridge.BridgeState hostState() {
+            return preview ? org.analine.bridge.BridgeState.DISCONNECTED : BridgeRuntime.bridgeState();
+        }
+
+        public String hostError() {
+            return preview ? "Bridge disabled" : BridgeRuntime.bridgeError();
+        }
+
+        public boolean deviceOnline() {
+            return !preview && BridgeRuntime.isDeviceOnline(initial.deviceId());
+        }
+
+        public RadioDeviceData liveBlockState() {
+            var level = Minecraft.getInstance().level;
+            if (level != null && level.getBlockEntity(pos) instanceof RadioBlockEntity be
+                    && be.data().deviceId().equals(initial.deviceId())) {
+                return be.data().copy();
+            }
+            return null;
+        }
     }
 
     private static final Map<String, Function<Session, Screen>> FACTORIES = new ConcurrentHashMap<>();

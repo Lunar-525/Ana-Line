@@ -3,6 +3,7 @@ package org.analine.bridge;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.UUID;
 
 public final class BridgeConfig {
     private final URI endpoint;
@@ -11,6 +12,9 @@ public final class BridgeConfig {
     private final String modVersion;
     private final String mcVersion;
     private final String authToken;
+    private final String sessionRole;
+    private final UUID playerId;
+    private final String playerName;
     private final int minProtocolVersion;
     private final int maxProtocolVersion;
     private final Duration connectTimeout;
@@ -26,6 +30,9 @@ public final class BridgeConfig {
         this.modVersion = Objects.requireNonNull(b.modVersion, "modVersion");
         this.mcVersion = Objects.requireNonNull(b.mcVersion, "mcVersion");
         this.authToken = b.authToken == null ? "" : b.authToken;
+        this.sessionRole = b.sessionRole == null ? "server" : b.sessionRole;
+        this.playerId = b.playerId;
+        this.playerName = b.playerName == null ? "" : b.playerName;
         this.minProtocolVersion = b.minProtocolVersion;
         this.maxProtocolVersion = b.maxProtocolVersion;
         this.connectTimeout = Objects.requireNonNull(b.connectTimeout, "connectTimeout");
@@ -45,6 +52,9 @@ public final class BridgeConfig {
     public String modVersion() { return modVersion; }
     public String mcVersion() { return mcVersion; }
     public String authToken() { return authToken; }
+    public String sessionRole() { return sessionRole; }
+    public UUID playerId() { return playerId; }
+    public String playerName() { return playerName; }
     public int minProtocolVersion() { return minProtocolVersion; }
     public int maxProtocolVersion() { return maxProtocolVersion; }
     public Duration connectTimeout() { return connectTimeout; }
@@ -60,6 +70,9 @@ public final class BridgeConfig {
         private String modVersion = "0.1.0";
         private String mcVersion = "unknown";
         private String authToken = "";
+        private String sessionRole = "server";
+        private UUID playerId;
+        private String playerName = "";
         private int minProtocolVersion = BridgeProtocol.MIN_PROTOCOL_VERSION;
         private int maxProtocolVersion = BridgeProtocol.MAX_PROTOCOL_VERSION;
         private Duration connectTimeout = Duration.ofSeconds(5);
@@ -77,6 +90,12 @@ public final class BridgeConfig {
         public Builder modVersion(String v) { this.modVersion = v; return this; }
         public Builder mcVersion(String v) { this.mcVersion = v; return this; }
         public Builder authToken(String v) { this.authToken = v; return this; }
+        public Builder sessionRole(String v) { this.sessionRole = v; return this; }
+        public Builder playerIdentity(UUID id, String name) {
+            this.playerId = id;
+            this.playerName = name == null ? "" : name;
+            return this;
+        }
         public Builder protocolRange(int min, int max) {
             this.minProtocolVersion = min;
             this.maxProtocolVersion = max;

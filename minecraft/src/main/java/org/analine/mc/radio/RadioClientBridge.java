@@ -2,9 +2,12 @@ package org.analine.mc.radio;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
-import net.minecraft.network.chat.Component;
+import org.analine.mc.BridgeRuntime;
 
-/** Integrated transport. Never read a server Level from the render thread. */
+/**
+ * Client-side transport supporting both singleplayer (integrated server)
+ * and LAN / Dedicated Server multiplayer via BridgeRuntime's independent player session.
+ */
 public final class RadioClientBridge {
     private RadioClientBridge() {}
 
@@ -14,11 +17,29 @@ public final class RadioClientBridge {
         var world = mc.level;
         if (world == null || mc.player == null) return;
         BlockPos pos = target.immutable();
+
         if (server == null) {
-            mc.player.displayClientMessage(Component.literal("ANA-LINE: local preview only"), true);
-            mc.setScreen(RadioFrontend.create(pos, fallback.copy(), true, ignored -> {}));
+            // Remote LAN or Dedicated Server player: read synced BlockEntity state & connect independent player Bridge session
+            String advertisedHost = "";
+            RadioDeviceData initial = fallback.copy();
+            if (world.getBlockEntity(pos) instanceof RadioBlockEntity clientBe) {
+                initial = clientBe.data().copy();
+                advertisedHost = clientBe.advertisedHostUrl();
+            }
+            boolean connected = BridgeRuntime.ensurePlayerConnected(
+                    mc.player.getUUID(),
+                    mc.player.getName().getString(),
+                    advertisedHost,
+                    mc.getLaunchedVersion()
+            );
+            var id = initial.deviceId();
+            mc.setScreen(RadioFrontend.create(pos, initial, !connected, edit -> {
+                if (mc.level != world || mc.player == null) return;
+                BridgeRuntime.sendRemoteControl(id, edit.copy());
+            }));
             return;
         }
+
         var playerId = mc.player.getUUID();
         var dimension = world.dimension();
         var previous = mc.screen;

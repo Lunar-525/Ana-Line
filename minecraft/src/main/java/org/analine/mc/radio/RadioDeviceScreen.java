@@ -8,6 +8,7 @@ import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import org.analine.bridge.BridgeState;
 import org.analine.bridge.DeviceTelemetry;
 
 /**
@@ -141,6 +142,35 @@ public final class RadioDeviceScreen extends Screen {
     }
 
     @Override
+    public void tick() {
+        super.tick();
+        if (!pttKeyHeld) {
+            RadioDeviceData live = session.liveBlockState();
+            if (live != null && hasRemoteChange(live)) {
+                boolean wasPowered = data.powered();
+                boolean wasPtt = data.ptt();
+                data.copyFrom(live);
+                if (wasPowered != data.powered() || wasPtt != data.ptt()) {
+                    init();
+                }
+            }
+        }
+    }
+
+    private boolean hasRemoteChange(RadioDeviceData live) {
+        return Math.abs(live.frequencyHz() - data.frequencyHz()) > 0.5
+                || Math.abs(live.powerDbm() - data.powerDbm()) > 0.05
+                || Math.abs(live.gainDb() - data.gainDb()) > 0.05
+                || !live.mode().equals(data.mode())
+                || !live.antennaType().equals(data.antennaType())
+                || Math.abs(live.azimuthDeg() - data.azimuthDeg()) > 0.5
+                || Math.abs(live.elevationDeg() - data.elevationDeg()) > 0.5
+                || Math.abs(live.antennaGainDbi() - data.antennaGainDbi()) > 0.05
+                || live.powered() != data.powered()
+                || live.ptt() != data.ptt();
+    }
+
+    @Override
     public boolean isPauseScreen() {
         return false;
     }
@@ -158,10 +188,11 @@ public final class RadioDeviceScreen extends Screen {
         g.fill(left, top, left + PANEL_W, top + PANEL_H, session.panel().background());
         g.fill(left, top, left + PANEL_W, top + 2, session.panel().accent());
 
-        // Header
+        // Header + live Host / Device status badge
         String title = (session.preview() ? "[PREVIEW] " : "") + session.panel().title()
                 + "  [" + data.deviceId().toString().substring(0, 8) + "]";
         g.drawString(this.font, title, left + 10, top + 8, 0xFFF2F5F8, false);
+        renderHostBadge(g, left + PANEL_W - 10, top + 8);
 
         // Frequency label
         g.drawString(this.font, "FREQ: " + RadioDeviceData.formatFrequencyMHz(data.frequencyHz()),
@@ -198,6 +229,25 @@ public final class RadioDeviceScreen extends Screen {
         }
     }
 
+    private void renderHostBadge(GuiGraphics g, int rightX, int y) {
+        BridgeState st = session.hostState();
+        boolean online = session.deviceOnline();
+        String label;
+        int color;
+        if (st == BridgeState.CONNECTED) {
+            label = online ? "HOST: OK • ONLINE" : "HOST: OK • SYNCING";
+            color = online ? 0xFF50FA7B : 0xFFFFD166;
+        } else if (st == BridgeState.CONNECTING || st == BridgeState.HANDSHAKING || st == BridgeState.RECONNECTING) {
+            label = "HOST: " + st.name();
+            color = 0xFFFFB86C;
+        } else {
+            label = "HOST: OFFLINE";
+            color = 0xFFFF6B6B;
+        }
+        int w = this.font.width(label);
+        g.drawString(this.font, label, rightX - w, y, color, false);
+    }
+
     private void renderSMeter(GuiGraphics g, int x, int y, int w) {
         DeviceTelemetry tel = session.telemetry();
         g.drawString(this.font, "S-METER", x, y, 0xFF9AA5B1, false);
@@ -210,10 +260,20 @@ public final class RadioDeviceScreen extends Screen {
             g.fill(x + 1, y + 12, x + 1 + fillW, y + 22, barColor);
         }
 
-        String text = tel != null
-                ? String.format(Locale.ROOT, "%s  %.0f dBm  SNR %.0f", tel.sText(), tel.rssiDbm(), tel.snrDb())
-                : (data.isTransmitter() ? (data.ptt() ? "TRANSMITTING" : "STANDBY") : "NO TELEMETRY");
-        g.drawString(this.font, text, x, y + 27, tel != null && tel.overloaded() ? 0xFFFF5555 : 0xFFDCE3EA, false);
+        String text;
+        int textColor = 0xFFDCE3EA;
+        if (tel != null) {
+            text = String.format(Locale.ROOT, "%s  %.0f dBm  SNR %.0f", tel.sText(), tel.rssiDbm(), tel.snrDb());
+            if (tel.overloaded()) textColor = 0xFFFF5555;
+        } else if (session.hostState() != BridgeState.CONNECTED) {
+            String err = session.hostError();
+            text = (err != null && !err.isBlank()) ? err : "HOST OFFLINE";
+            if (text.length() > 22) text = text.substring(0, 19) + "...";
+            textColor = 0xFFFF6B6B;
+        } else {
+            text = data.isTransmitter() ? (data.ptt() ? "TRANSMITTING" : "STANDBY") : "NO TELEMETRY";
+        }
+        g.drawString(this.font, text, x, y + 27, textColor, false);
     }
 
     private void renderWaterfall(GuiGraphics g, int x, int y, int w, int h) {

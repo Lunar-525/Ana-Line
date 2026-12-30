@@ -51,6 +51,9 @@ struct SessionEntry {
     worlds: HashSet<WorldKey>,
     handshaken: bool,
     is_host_engine: bool,
+    is_player_client: bool,
+    player_id: Option<String>,
+    player_name: Option<String>,
 }
 
 struct SharedState {
@@ -99,7 +102,20 @@ impl SharedState {
             .filter(|s| {
                 s.handshaken
                     && s.session_id != exclude_session
-                    && (s.is_host_engine || s.worlds.contains(key))
+                    && (s.is_host_engine || s.is_player_client || s.worlds.contains(key))
+            })
+            .map(|s| Arc::clone(&s.writer))
+            .collect()
+    }
+
+    fn server_writers(&self, exclude_session: &str) -> Vec<Arc<Mutex<TcpStream>>> {
+        self.sessions
+            .values()
+            .filter(|s| {
+                s.handshaken
+                    && s.session_id != exclude_session
+                    && !s.is_host_engine
+                    && !s.is_player_client
             })
             .map(|s| Arc::clone(&s.writer))
             .collect()
@@ -149,6 +165,8 @@ impl BridgeServer {
             while sweep_running.load(Ordering::Relaxed) {
                 thread::sleep(Duration::from_millis(200));
                 let mut expired = Vec::new();
+                let mut disconnected_players: Vec<(String, Option<String>)> = Vec::new();
+                let server_targets: Vec<Arc<Mutex<TcpStream>>>;
                 {
                     let mut guard = sweep_state.lock().unwrap();
                     let timeout = Duration::from_millis(guard.config.heartbeat_timeout_ms);
@@ -161,14 +179,33 @@ impl BridgeServer {
                         .collect();
                     for id in ids {
                         if let Some(entry) = guard.sessions.remove(&id) {
+                            if let Some(pid) = entry.player_id {
+                                disconnected_players.push((pid, entry.player_name));
+                            }
                             expired.push(entry.writer);
                         }
                     }
+                    server_targets = if disconnected_players.is_empty() {
+                        Vec::new()
+                    } else {
+                        guard.server_writers("")
+                    };
                 }
                 for writer in expired {
                     if let Ok(mut s) = writer.lock() {
                         let _ = write_ws_close(&mut s, 4000, "heartbeat timeout");
                         let _ = s.shutdown(Shutdown::Both);
+                    }
+                }
+                for (pid, pname) in disconnected_players {
+                    let mut payload = JsonValue::object();
+                    payload.insert("playerId", pid);
+                    if let Some(n) = pname {
+                        payload.insert("playerName", n);
+                    }
+                    let msg = make_envelope("player_disconnected", None, payload);
+                    for target in &server_targets {
+                        send_json(target, &msg);
                     }
                 }
             }
@@ -359,6 +396,9 @@ fn handle_connection(
                 worlds: HashSet::new(),
                 handshaken: false,
                 is_host_engine: false,
+                is_player_client: false,
+                player_id: None,
+                player_name: None,
             },
         );
     }
@@ -427,7 +467,28 @@ fn handle_connection(
         }
     }
 
-    state.lock().unwrap().sessions.remove(&session_id);
+    let (removed_player, server_targets) = {
+        let mut guard = state.lock().unwrap();
+        let removed = guard.sessions.remove(&session_id);
+        let player = removed.and_then(|e| e.player_id.map(|pid| (pid, e.player_name)));
+        let targets = if player.is_some() {
+            guard.server_writers(&session_id)
+        } else {
+            Vec::new()
+        };
+        (player, targets)
+    };
+    if let Some((pid, pname)) = removed_player {
+        let mut payload = JsonValue::object();
+        payload.insert("playerId", pid);
+        if let Some(n) = pname {
+            payload.insert("playerName", n);
+        }
+        let msg = make_envelope("player_disconnected", None, payload);
+        for target in server_targets {
+            send_json(&target, &msg);
+        }
+    }
 }
 
 fn send_json(writer: &Arc<Mutex<TcpStream>>, value: &JsonValue) {
@@ -503,6 +564,7 @@ fn handle_text_message(
         "device_remove" => handle_device_remove(session_id, req_id, payload, state, writer),
         "device_sync_request" => handle_device_sync_request(req_id, payload, state, writer),
         "device_telemetry" => handle_device_telemetry(session_id, payload, state),
+        "device_control" => handle_device_control(session_id, req_id, payload, state, writer),
         other => {
             send_json(
                 writer,
@@ -587,9 +649,26 @@ fn handle_hello(
             .and_then(JsonValue::as_str)
             .map(|p| p == "analine-host")
             .unwrap_or(false);
+        let is_player = payload
+            .get("sessionRole")
+            .and_then(JsonValue::as_str)
+            .map(|r| r == "player")
+            .unwrap_or(false);
+        let player_id = payload
+            .get("playerId")
+            .and_then(JsonValue::as_str)
+            .and_then(normalize_uuid);
+        let player_name = payload
+            .get("playerName")
+            .and_then(JsonValue::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
         if let Some(entry) = guard.sessions.get_mut(session_id) {
             entry.handshaken = true;
             entry.is_host_engine = is_host;
+            entry.is_player_client = is_player;
+            entry.player_id = player_id;
+            entry.player_name = player_name;
             entry.last_seen = Instant::now();
         }
         (
@@ -605,6 +684,7 @@ fn handle_hello(
     caps.push("clock_sync");
     caps.push("telemetry");
     caps.push("live_audio");
+    caps.push("multiplayer_control");
 
     let mut resp = JsonValue::object();
     resp.insert("sessionId", session_id);
@@ -1115,6 +1195,78 @@ fn handle_device_telemetry(
     let msg = make_envelope("device_telemetry", None, payload.clone());
     for peer in peers {
         send_json(&peer, &msg);
+    }
+}
+
+fn handle_device_control(
+    session_id: &str,
+    req_id: Option<&str>,
+    payload: &JsonValue,
+    state: &Arc<Mutex<SharedState>>,
+    writer: &Arc<Mutex<TcpStream>>,
+) {
+    let device_id = match payload
+        .get("deviceId")
+        .and_then(JsonValue::as_str)
+        .and_then(normalize_uuid)
+    {
+        Some(id) => id,
+        None => {
+            send_json(
+                writer,
+                &make_error(req_id, "INVALID_MESSAGE", "valid UUID 'deviceId' required", None),
+            );
+            return;
+        }
+    };
+    let dev_state = match payload.get("state") {
+        Some(s) if s.as_object().is_some() => s.clone(),
+        _ => {
+            send_json(
+                writer,
+                &make_error(req_id, "INVALID_MESSAGE", "object 'state' required", None),
+            );
+            return;
+        }
+    };
+    let (servers, session_pid, session_pname) = {
+        let guard = state.lock().unwrap();
+        let entry = guard.sessions.get(session_id);
+        let pid = entry.and_then(|e| e.player_id.clone());
+        let pname = entry.and_then(|e| e.player_name.clone());
+        (guard.server_writers(session_id), pid, pname)
+    };
+    if servers.is_empty() {
+        send_json(
+            writer,
+            &make_error(req_id, "NOT_FOUND", "no Minecraft server session connected", None),
+        );
+        return;
+    }
+    let player_id = payload
+        .get("playerId")
+        .and_then(JsonValue::as_str)
+        .and_then(normalize_uuid)
+        .or(session_pid);
+    let player_name = payload
+        .get("playerName")
+        .and_then(JsonValue::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .or(session_pname);
+
+    let mut fwd = JsonValue::object();
+    fwd.insert("deviceId", device_id);
+    if let Some(pid) = player_id {
+        fwd.insert("playerId", pid);
+    }
+    if let Some(pname) = player_name {
+        fwd.insert("playerName", pname);
+    }
+    fwd.insert("state", dev_state);
+    let msg = make_envelope("device_control", req_id, fwd);
+    for server in servers {
+        send_json(&server, &msg);
     }
 }
 

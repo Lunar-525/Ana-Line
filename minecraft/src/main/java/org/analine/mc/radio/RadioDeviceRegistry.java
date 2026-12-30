@@ -1,0 +1,50 @@
+package org.analine.mc.radio;
+
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Public registry for built-in and third-party custom radio device specifications.
+ */
+public final class RadioDeviceRegistry {
+    private static final Map<String, RadioDeviceSpec> SPECS = new ConcurrentHashMap<>();
+
+    static {
+        List<String> allModes = Arrays.asList(RadioDeviceData.MODES);
+        List<String> allAntennas = Arrays.asList(RadioDeviceData.ANTENNA_TYPES);
+        SPECS.put("creative_tx", new RadioDeviceSpec(
+                "creative_tx", true,
+                RadioDeviceData.MIN_FREQ_HZ, RadioDeviceData.MAX_FREQ_HZ,
+                RadioDeviceData.MIN_POWER_DBM, RadioDeviceData.MAX_POWER_DBM,
+                RadioDeviceData.MIN_GAIN_DB, RadioDeviceData.MAX_GAIN_DB,
+                allModes, allAntennas
+        ));
+        SPECS.put("creative_rx", new RadioDeviceSpec(
+                "creative_rx", false,
+                RadioDeviceData.MIN_FREQ_HZ, RadioDeviceData.MAX_FREQ_HZ,
+                RadioDeviceData.MIN_POWER_DBM, RadioDeviceData.MAX_POWER_DBM,
+                RadioDeviceData.MIN_GAIN_DB, RadioDeviceData.MAX_GAIN_DB,
+                allModes, allAntennas
+        ));
+    }
+
+    private RadioDeviceRegistry() {}
+
+    public static void register(RadioDeviceSpec spec) {
+        if (spec == null || SPECS.putIfAbsent(spec.kind(), spec) != null) {
+            throw new IllegalArgumentException("Duplicate or null radio device spec: " + (spec == null ? "null" : spec.kind()));
+        }
+    }
+
+    public static RadioDeviceSpec get(String kind) {
+        return kind == null ? null : SPECS.get(kind);
+    }
+
+    public static Collection<RadioDeviceSpec> all() {
+        return Collections.unmodifiableCollection(SPECS.values());
+    }
+}

@@ -45,6 +45,7 @@ public final class AnaLineBridgeClient implements AutoCloseable {
 
     private final AtomicReference<BridgeState> state = new AtomicReference<>(BridgeState.DISCONNECTED);
     private final AtomicReference<WelcomeInfo> welcomeInfo = new AtomicReference<>();
+    private final AtomicReference<String> lastError = new AtomicReference<>("");
     private final AtomicLong reqSeq = new AtomicLong(1);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Object sendLock = new Object();
@@ -85,6 +86,28 @@ public final class AnaLineBridgeClient implements AutoCloseable {
 
     public WelcomeInfo welcomeInfo() {
         return welcomeInfo.get();
+    }
+
+    public String lastError() {
+        return lastError.get();
+    }
+
+    public BridgeConfig config() {
+        return config;
+    }
+
+    public static CompletableFuture<WelcomeInfo> probe(java.net.URI endpoint, String authToken, java.time.Duration timeout) {
+        BridgeConfig cfg = BridgeConfig.builder(endpoint)
+                .clientName("analine-probe")
+                .platform("minecraft-probe")
+                .sessionRole("player")
+                .authToken(authToken == null ? "" : authToken)
+                .connectTimeout(timeout)
+                .requestTimeout(timeout)
+                .autoReconnect(false)
+                .build();
+        AnaLineBridgeClient probeClient = new AnaLineBridgeClient(cfg);
+        return probeClient.connect().whenComplete((w, e) -> probeClient.close());
     }
 
     public long lastRttMs() {
@@ -135,6 +158,33 @@ public final class AnaLineBridgeClient implements AutoCloseable {
         }
     }
 
+    public void sendDeviceControl(UUID deviceId, Map<String, Object> stateMap) {
+        Objects.requireNonNull(deviceId, "deviceId");
+        Objects.requireNonNull(stateMap, "stateMap");
+        WebSocket ws = this.socket;
+        if (ws == null || state.get() != BridgeState.CONNECTED) {
+            return;
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("deviceId", deviceId.toString());
+        if (config.playerId() != null) {
+            payload.put("playerId", config.playerId().toString());
+        }
+        if (!config.playerName().isEmpty()) {
+            payload.put("playerName", config.playerName());
+        }
+        payload.put("state", stateMap);
+        String encoded = BridgeJson.stringify(
+                BridgeProtocol.envelope(BridgeProtocol.TYPE_DEVICE_CONTROL, null, payload)
+        );
+        try {
+            synchronized (sendLock) {
+                ws.sendText(encoded, true).join();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     public CompletableFuture<WelcomeInfo> connect() {
         if (closed.get()) {
             return CompletableFuture.failedFuture(new IllegalStateException("Bridge client is closed"));
@@ -149,6 +199,7 @@ public final class AnaLineBridgeClient implements AutoCloseable {
                 .buildAsync(config.endpoint(), new SocketHandler())
                 .whenComplete((ws, err) -> {
                     if (err != null) {
+                        recordError(err);
                         result.completeExceptionally(err);
                         handleDisconnect(false);
                         return;
@@ -157,12 +208,14 @@ public final class AnaLineBridgeClient implements AutoCloseable {
                     transition(BridgeState.HANDSHAKING);
                     sendHello().whenComplete((welcome, helloErr) -> {
                         if (helloErr != null) {
+                            recordError(helloErr);
                             result.completeExceptionally(helloErr);
                             boolean fatal = isFatalHandshakeError(helloErr);
                             abortSocket();
                             handleDisconnect(fatal);
                             return;
                         }
+                        this.lastError.set("");
                         this.welcomeInfo.set(welcome);
                         this.reconnectAttempt = 0;
                         this.lastPongAtMs = System.currentTimeMillis();
@@ -362,6 +415,13 @@ public final class AnaLineBridgeClient implements AutoCloseable {
         payload.put("platform", config.platform());
         payload.put("modVersion", config.modVersion());
         payload.put("mcVersion", config.mcVersion());
+        payload.put("sessionRole", config.sessionRole());
+        if (config.playerId() != null) {
+            payload.put("playerId", config.playerId().toString());
+        }
+        if (!config.playerName().isEmpty()) {
+            payload.put("playerName", config.playerName());
+        }
         if (!config.authToken().isEmpty()) {
             payload.put("authToken", config.authToken());
         }
@@ -579,10 +639,42 @@ public final class AnaLineBridgeClient implements AutoCloseable {
                     l.onDeviceTelemetry(tel);
                 }
             }
+            case BridgeProtocol.TYPE_DEVICE_CONTROL -> {
+                String rawDev = BridgeJson.getString(payload, "deviceId", "");
+                String rawPlayer = BridgeJson.getString(payload, "playerId", null);
+                String playerName = BridgeJson.getString(payload, "playerName", "");
+                Map<String, Object> st = BridgeJson.getObject(payload, "state");
+                if (!rawDev.isEmpty() && st != null) {
+                    UUID devId = UUID.fromString(rawDev);
+                    UUID pid = rawPlayer != null && !rawPlayer.isEmpty() ? UUID.fromString(rawPlayer) : null;
+                    for (BridgeListener l : listeners) {
+                        l.onDeviceControl(devId, pid, playerName, st);
+                    }
+                }
+            }
+            case BridgeProtocol.TYPE_PLAYER_DISCONNECTED -> {
+                String rawPlayer = BridgeJson.getString(payload, "playerId", "");
+                String playerName = BridgeJson.getString(payload, "playerName", "");
+                if (!rawPlayer.isEmpty()) {
+                    UUID pid = UUID.fromString(rawPlayer);
+                    for (BridgeListener l : listeners) {
+                        l.onPlayerDisconnected(pid, playerName);
+                    }
+                }
+            }
             default -> {
                 // welcome, pong, world_registered, device_snapshot handled via reqId futures
             }
         }
+    }
+
+    private void recordError(Throwable err) {
+        Throwable cursor = err;
+        while (cursor.getCause() != null) {
+            cursor = cursor.getCause();
+        }
+        String msg = cursor.getMessage();
+        this.lastError.set(msg != null && !msg.isBlank() ? msg : cursor.getClass().getSimpleName());
     }
 
     private static List<DeviceRecord> parseDeviceList(List<Object> raw) {

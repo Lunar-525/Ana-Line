@@ -8,6 +8,8 @@ Fabric 客户端可选装 [Mod Menu](https://modrinth.com/mod/modmenu)，在 Mod
 
 - 单人世界读取实例目录的 `config/analine-host.txt`。地址不接受用户信息、查询串或片段。无效输入不会覆盖原值。
 - 独立服忽略玩家配置。两种环境均优先使用 JVM 参数 `-Danaline.bridge.url=...`，其次为 `ANALINE_BRIDGE_URL`。可通过 `ANALINE_BRIDGE_ENABLED=false` 禁用。
+- 远程局域网 / 独立服玩家客户端独立连接 Host 时的地址优先级：JVM / 环境变量覆盖 > 玩家在配置界面手动填写的非默认地址 > MC 服务端通过方块实体同步下发的 Host 地址 > 默认 `ws://127.0.0.1:19841/ws`。
+- 配置界面内置 **Test** 连接测试按钮，以及麦克风输入（`Mic`）和音频输出（`Out`）设备选择器（保存至 `config/analine-audio.txt`）。
 - 如需认证，请同时指定部署地址和 `ANALINE_BRIDGE_TOKEN`。菜单选择非默认地址时不会自动转发部署令牌。请勿把令牌写进资源包。
 
 ## 玩家资源包
@@ -42,7 +44,20 @@ edit.setFrequencyHz(100_000_000);
 session.submit().accept(edit);
 ```
 
-这是已有 TX/RX 的展示和控件扩展接口。新增注册 ID、方块几何行为或设备类型仍需编写 Mod。当前单人世界支持提交，远程多人界面仅供预览，尚需实现客户端到独立服的消息传输。
+这是已有 TX/RX 的展示和控件扩展接口。附属 Mod 还可通过 `RadioDeviceRegistry.register(new RadioDeviceSpec(...))` 注册自定义设备类型、频段范围、功率/增益边界与允许的调制模式/天线类型，`RadioBackend.submit` 会自动按注册规范执行服务端校验：
+
+```java
+RadioDeviceRegistry.register(new RadioDeviceSpec(
+        "myradio:vhf_handheld", true,
+        144_000_000.0, 148_000_000.0,
+        0.0, 37.0, // 1 mW – 5 W
+        -20.0, 40.0,
+        List.of("FM", "NBFM", "APRS"),
+        List.of("Quarter-wave whip", "Half-wave dipole")
+));
+```
+
+多人联机（局域网与独立服）中，远程玩家打开面板后会通过独立的 `player` Bridge 会话向服务端发送 `device_control`，由 `RadioBackend` 在主线程校验距离、权限、UUID、PTT 持有者冲突后广播给所有客户端与 Host，玩家掉线时自动释放 PTT。
 
 ## 服务端与 Host
 

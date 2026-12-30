@@ -3,10 +3,14 @@ package org.analine.mc.radio;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.protocol.Packet;
+import net.minecraft.network.protocol.game.ClientGamePacketListener;
+import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import org.analine.mc.BridgeRuntime;
 
 
 /**
@@ -16,6 +20,7 @@ import net.minecraft.world.level.block.state.BlockState;
 public class RadioBlockEntity extends BlockEntity {
     private final RadioDeviceData data;
     private UUID publishedId;
+    private String advertisedHostUrl = "";
 
     public RadioBlockEntity(BlockPos pos, BlockState state, boolean transmitter) {
         super(RadioBlocks.BLOCK_ENTITY_TYPE, pos, state);
@@ -26,11 +31,34 @@ public class RadioBlockEntity extends BlockEntity {
         return data;
     }
 
+    public String advertisedHostUrl() {
+        return advertisedHostUrl;
+    }
+
     void applyData(RadioDeviceData updated) {
         this.data.copyFrom(updated);
         if (!data.powered() || !data.isTransmitter()) data.setPtt(false);
         setChanged();
+        if (level != null && !level.isClientSide) {
+            level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
+        }
         syncToBridge();
+    }
+
+    @Override
+    public Packet<ClientGamePacketListener> getUpdatePacket() {
+        return ClientboundBlockEntityDataPacket.create(this);
+    }
+
+    protected CompoundTag writeClientSyncTag() {
+        CompoundTag tag = new CompoundTag();
+        writeRadioTag(tag);
+        tag.putBoolean("Ptt", data.ptt());
+        String host = BridgeRuntime.advertisedHostUrl();
+        if (host != null && !host.isBlank()) {
+            tag.putString("HostUrl", host);
+        }
+        return tag;
     }
 
     @Override
@@ -95,7 +123,12 @@ public class RadioBlockEntity extends BlockEntity {
         if (tag.contains("ElevationDeg")) data.setElevationDeg(tag.getDouble("ElevationDeg"));
         if (tag.contains("AntennaGainDbi")) data.setAntennaGainDbi(tag.getDouble("AntennaGainDbi"));
         if (tag.contains("Powered")) data.setPowered(tag.getBoolean("Powered"));
-        data.setPtt(false); // A live microphone session cannot survive a reload.
+        if (tag.contains("HostUrl")) advertisedHostUrl = tag.getString("HostUrl");
+        if (level != null && level.isClientSide && tag.contains("Ptt")) {
+            data.setPtt(tag.getBoolean("Ptt"));
+        } else {
+            data.setPtt(false); // A live microphone session cannot survive a server reload.
+        }
         syncToBridge();
     }
 }

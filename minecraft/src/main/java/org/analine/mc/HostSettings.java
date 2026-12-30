@@ -9,6 +9,7 @@ import java.nio.file.StandardCopyOption;
 final class HostSettings {
     static final String DEFAULT = "ws://127.0.0.1:19841/ws";
     private static final Path FILE = Path.of("config", "analine-host.txt");
+    private static final Path AUDIO_FILE = Path.of("config", "analine-audio.txt");
 
     static String validate(String value) {
         String url = value.strip();
@@ -35,6 +36,34 @@ final class HostSettings {
         try {
             Files.writeString(temp, url + System.lineSeparator());
             Files.move(temp, FILE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    static String[] readAudioDevices() {
+        String inDev = "Default";
+        String outDev = "Default";
+        try {
+            if (Files.exists(AUDIO_FILE)) {
+                for (String line : Files.readAllLines(AUDIO_FILE)) {
+                    if (line.startsWith("input=")) inDev = line.substring(6).strip();
+                    else if (line.startsWith("output=")) outDev = line.substring(7).strip();
+                }
+            }
+        } catch (IOException ignored) {
+        }
+        return new String[]{inDev.isEmpty() ? "Default" : inDev, outDev.isEmpty() ? "Default" : outDev};
+    }
+
+    static void saveAudioDevices(String inputDevice, String outputDevice) throws IOException {
+        String inDev = (inputDevice == null || inputDevice.isBlank()) ? "Default" : inputDevice.strip();
+        String outDev = (outputDevice == null || outputDevice.isBlank()) ? "Default" : outputDevice.strip();
+        Files.createDirectories(AUDIO_FILE.getParent());
+        Path temp = Files.createTempFile(AUDIO_FILE.getParent(), "analine-audio", ".tmp");
+        try {
+            Files.writeString(temp, "input=" + inDev + System.lineSeparator() + "output=" + outDev + System.lineSeparator());
+            Files.move(temp, AUDIO_FILE, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(temp);
         }
