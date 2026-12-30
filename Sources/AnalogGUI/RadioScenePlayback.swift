@@ -1194,8 +1194,10 @@ final class RadioSceneModel: ObservableObject {
 
     func applyMultiplayerScene(_ next: RadioSceneSettings) {
         settings = next
+        pushParameters()
         bumpStructure()
         for tx in settings.transmitters { stationSignal(tx.id).notify() }
+        for rx in settings.receivers { stationSignal(rx.id).notify() }
     }
 
     func setMultiplayerRemoteClip(_ id: UUID, samples: [Float], rightSamples: [Float]?, startSample: Int64, name: String) {
