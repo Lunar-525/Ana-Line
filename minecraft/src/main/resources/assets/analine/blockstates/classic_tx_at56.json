@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "analine:block/classic_tx_at56"
+    },
+    "facing=east": {
+      "model": "analine:block/classic_tx_at56",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "analine:block/classic_tx_at56",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "analine:block/classic_tx_at56",
+      "y": 270
+    }
+  }
+}

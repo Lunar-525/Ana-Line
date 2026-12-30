@@ -64,6 +64,10 @@ public final class RadioVersionCompat {
         return new CreativeRxBlock121(properties, "repeater", RadioDeviceSpec.Role.TRX);
     }
 
+    public static Block createPackRadioBlock(BlockBehaviour.Properties properties, String kind, RadioDeviceSpec.Role role) {
+        return new CreativeRxBlock121(properties, kind, role);
+    }
+
     private static VoxelShape txShapeFor(Direction facing) {
         return switch (facing) {
             case EAST -> TX_SHAPE_EAST;

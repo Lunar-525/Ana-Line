@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "analine:block/creative_trx"
+    },
+    "facing=east": {
+      "model": "analine:block/creative_trx",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "analine:block/creative_trx",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "analine:block/creative_trx",
+      "y": 270
+    }
+  }
+}

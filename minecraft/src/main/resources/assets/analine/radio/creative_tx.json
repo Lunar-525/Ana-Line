@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE Creative TX",
+  "screen": "analine:default",
+  "background": "#F014171C",
+  "accent": "#FFFF9A2E",
+  "frequency": "#FF8BE9FD",
+  "show_waterfall": true,
+  "show_s_meter": false,
+  "show_advanced_lua": false
+}

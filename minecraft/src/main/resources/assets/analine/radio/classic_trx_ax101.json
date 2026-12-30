@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE AX-101",
+  "screen": "analine:default",
+  "background": "#F0262F3A",
+  "accent": "#FFB7CCDF",
+  "frequency": "#FFFFF1CD",
+  "show_waterfall": false,
+  "show_s_meter": true,
+  "show_advanced_lua": true
+}

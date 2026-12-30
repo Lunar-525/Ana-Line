@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "pack_id": "basic",
+  "name": "ANA-LINE Basic",
+  "version": "1.0.0",
+  "author": "Selenic Luna",
+  "license": "All Rights Reserved",
+  "description": "Creative TX, RX and CR-9000 plus nine Classic radios."
+}

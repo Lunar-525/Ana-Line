@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE AR-7",
+  "screen": "analine:default",
+  "background": "#F025272B",
+  "accent": "#FFF79CB6",
+  "frequency": "#FFF8C288",
+  "show_waterfall": false,
+  "show_s_meter": true,
+  "show_advanced_lua": false
+}

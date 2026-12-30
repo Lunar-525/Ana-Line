@@ -16,10 +16,16 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 
 /** Client entry point. Factories receive a detached edit buffer and a position-bound submit callback. */
 public final class RadioFrontend {
-    public record Panel(String title, int background, int accent, int frequency) {}
+    public record Panel(String title, int background, int accent, int frequency,
+                        boolean showWaterfall, boolean showSMeter, boolean showAdvancedLua) {
+        public Panel(String title, int background, int accent, int frequency) {
+            this(title, background, accent, frequency, true, true, true);
+        }
+    }
     public record Session(BlockPos pos, RadioDeviceData initial, Panel panel,
                           Consumer<RadioDeviceData> submit, boolean preview) {
         public DeviceTelemetry telemetry() {
@@ -80,18 +86,26 @@ public final class RadioFrontend {
         boolean trx = initial.isTrx();
         String defaultTitle = trx ? "REPEATER" : (tx ? "CREATIVE TX" : "CREATIVE RX");
         int defaultAccent = trx ? 0xFFA78BFA : (tx ? 0xFFFF9A2E : 0xFF39D3FF);
-        Panel panel = new Panel(defaultTitle, 0xF014171C, defaultAccent, 0xFF8BE9FD);
+        Panel panel = new Panel(defaultTitle, 0xF014171C, defaultAccent, 0xFF8BE9FD, true, true, trx);
         String factory = "analine:default";
         RadioPackEntry packEntry = RadioPackRegistry.get(initial.kind());
+        if (packEntry == null && !initial.kind().contains(":")) {
+            packEntry = RadioPackRegistry.get("analine:" + initial.kind());
+        }
         if (packEntry != null) {
             panel = new Panel(packEntry.panelTitle(), packEntry.panelBackground(),
-                    packEntry.panelAccent(), packEntry.panelFrequencyColor());
+                    packEntry.panelAccent(), packEntry.panelFrequencyColor(),
+                    packEntry.showWaterfall(), packEntry.showSMeter(), packEntry.showAdvancedLua());
             if (packEntry.panelScreen() != null && !packEntry.panelScreen().isBlank()) {
                 factory = packEntry.panelScreen();
             }
         }
         var block = trx ? RadioBlocks.REPEATER_BLOCK : (tx ? RadioBlocks.CREATIVE_TX_BLOCK : RadioBlocks.CREATIVE_RX_BLOCK);
-        var path = BuiltInRegistries.BLOCK.getKey(block).withPath("radio/" + initial.kind() + ".json");
+        // Pack kinds are namespace:path, whereas built-in kinds have no namespace.
+        var base = BuiltInRegistries.BLOCK.getKey(block);
+        var id = initial.kind().contains(":") ? ResourceLocation.tryParse(initial.kind()) : base.withPath(initial.kind());
+        if (id == null) id = base;
+        var path = id.withPath("radio/" + id.getPath() + ".json");
         var resource = Minecraft.getInstance().getResourceManager().getResource(path);
         if (resource.isPresent()) {
             try (var reader = resource.get().openAsReader()) {
@@ -99,7 +113,10 @@ public final class RadioFrontend {
                 String title = json.has("title") ? json.get("title").getAsString() : panel.title();
                 if (title.length() > 32) throw new IllegalArgumentException("Title too long");
                 panel = new Panel(title, color(json, "background", panel.background()),
-                        color(json, "accent", panel.accent()), color(json, "frequency", panel.frequency()));
+                        color(json, "accent", panel.accent()), color(json, "frequency", panel.frequency()),
+                        json.has("show_waterfall") ? json.get("show_waterfall").getAsBoolean() : panel.showWaterfall(),
+                        json.has("show_s_meter") ? json.get("show_s_meter").getAsBoolean() : panel.showSMeter(),
+                        json.has("show_advanced_lua") ? json.get("show_advanced_lua").getAsBoolean() : panel.showAdvancedLua());
                 if (json.has("screen")) factory = json.get("screen").getAsString();
             } catch (IOException | RuntimeException e) {
                 System.getLogger("analine").log(System.Logger.Level.WARNING, "Invalid " + path, e);

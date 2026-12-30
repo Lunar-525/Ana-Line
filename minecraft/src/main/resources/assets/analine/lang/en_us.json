@@ -1,6 +1,16 @@
 {
   "block.analine.signal_test": "ANA-LINE Signal Test",
-  "block.analine.creative_tx": "ANA-LINE Creative TX",
-  "block.analine.creative_rx": "ANA-LINE Creative RX",
-  "block.analine.repeater": "ANA-LINE Repeater"
+  "block.analine.creative_tx": "ANA-LINE Creative TX Transmitter",
+  "block.analine.creative_rx": "ANA-LINE Creative RX Receiver",
+  "block.analine.repeater": "ANA-LINE Repeater",
+  "block.analine.classic_tx_at100": "ANA-LINE AT-100 Transmitter",
+  "block.analine.classic_tx_at56": "ANA-LINE AT-56 Transmitter",
+  "block.analine.classic_tx_at4b": "ANA-LINE AT-4B Transmitter",
+  "block.analine.classic_rx_ar28": "ANA-LINE AR-28 Receiver",
+  "block.analine.classic_rx_ar75": "ANA-LINE AR-75 Receiver",
+  "block.analine.classic_rx_ar7": "ANA-LINE AR-7 Receiver",
+  "block.analine.classic_trx_ax101": "ANA-LINE AX-101 Transceiver",
+  "block.analine.classic_trx_ax520": "ANA-LINE AX-520 Transceiver",
+  "block.analine.classic_trx_ax730": "ANA-LINE AX-730 Transceiver",
+  "block.analine.creative_trx": "ANA-LINE CR-9000 Transceiver"
 }

@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE CR-9000",
+  "screen": "analine:default",
+  "background": "#F014171C",
+  "accent": "#FFFFB655",
+  "frequency": "#FF8BE9FD",
+  "show_waterfall": true,
+  "show_s_meter": true,
+  "show_advanced_lua": true
+}

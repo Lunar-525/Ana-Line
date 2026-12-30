@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE AT-4B",
+  "screen": "analine:default",
+  "background": "#F0292A28",
+  "accent": "#FFCBCBB8",
+  "frequency": "#FFFFF0BC",
+  "show_waterfall": false,
+  "show_s_meter": false,
+  "show_advanced_lua": false
+}

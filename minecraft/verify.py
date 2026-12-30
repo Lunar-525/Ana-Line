@@ -16,7 +16,13 @@ with ZipFile(jar) as archive:
     assert 'assets/analine/blockstates/signal_test.json' in names
     assert 'assets/analine/blockstates/creative_tx.json' in names
     assert 'assets/analine/blockstates/creative_rx.json' in names
+    assert 'assets/analine/blockstates/creative_trx.json' in names
     assert 'assets/analine/blockstates/repeater.json' in names
+    assert 'assets/analine/blockstates/classic_rx_ar7.json' in names
+    assert 'assets/analine/blockstates/classic_tx_at4b.json' in names
+    assert 'assets/analine/blockstates/classic_trx_ax101.json' in names
+    assert 'radiopacks/basic/radiopack.meta.json' in names
+    assert 'radiopacks/basic/data/analine/radios/creative_trx.json' in names
     for asset in (
         'assets/analine/models/block/creative_tx.json',
         'assets/analine/models/block/creative_tx_lower.json',

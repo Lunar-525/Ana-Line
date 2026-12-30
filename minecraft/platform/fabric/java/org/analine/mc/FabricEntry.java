@@ -17,6 +17,9 @@ public final class FabricEntry implements ModInitializer {
         registerBlock(RadioBlocks.CREATIVE_TX_NAME, RadioBlocks.CREATIVE_TX_BLOCK);
         registerBlock(RadioBlocks.CREATIVE_RX_NAME, RadioBlocks.CREATIVE_RX_BLOCK);
         registerBlock(RadioBlocks.REPEATER_NAME, RadioBlocks.REPEATER_BLOCK);
+        for (RadioBlocks.BasicBlockDef def : RadioBlocks.BASIC_BLOCKS) {
+            registerBlock(def.name(), def.block());
+        }
         Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE,
                 SignalTest.MOD + ":" + RadioBlocks.BLOCK_ENTITY_NAME,
                 RadioBlocks.createBlockEntityType());

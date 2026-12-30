@@ -122,16 +122,36 @@ public final class RadioDeviceData {
     public boolean isTrx() { return role == RadioDeviceSpec.Role.TRX; }
 
     public double frequencyHz() { return frequencyHz; }
-    public void setFrequencyHz(double hz) { this.frequencyHz = clamp(hz, MIN_FREQ_HZ, MAX_FREQ_HZ); }
+    public void setFrequencyHz(double hz) {
+        RadioDeviceSpec spec = RadioDeviceRegistry.get(kind);
+        double lo = spec != null ? spec.minFreqHz() : MIN_FREQ_HZ;
+        double hi = spec != null ? spec.maxFreqHz() : MAX_FREQ_HZ;
+        this.frequencyHz = clamp(hz, lo, hi);
+    }
 
     public double txFrequencyHz() { return txFrequencyHz; }
-    public void setTxFrequencyHz(double hz) { this.txFrequencyHz = clamp(hz, MIN_FREQ_HZ, MAX_FREQ_HZ); }
+    public void setTxFrequencyHz(double hz) {
+        RadioDeviceSpec spec = RadioDeviceRegistry.get(kind);
+        double lo = spec != null ? spec.minFreqHz() : MIN_FREQ_HZ;
+        double hi = spec != null ? spec.maxFreqHz() : MAX_FREQ_HZ;
+        this.txFrequencyHz = clamp(hz, lo, hi);
+    }
 
     public double powerDbm() { return powerDbm; }
-    public void setPowerDbm(double dbm) { this.powerDbm = clamp(dbm, MIN_POWER_DBM, MAX_POWER_DBM); }
+    public void setPowerDbm(double dbm) {
+        RadioDeviceSpec spec = RadioDeviceRegistry.get(kind);
+        double lo = spec != null ? spec.minPowerDbm() : MIN_POWER_DBM;
+        double hi = spec != null ? spec.maxPowerDbm() : MAX_POWER_DBM;
+        this.powerDbm = clamp(dbm, lo, hi);
+    }
 
     public double gainDb() { return gainDb; }
-    public void setGainDb(double db) { this.gainDb = clamp(db, MIN_GAIN_DB, MAX_GAIN_DB); }
+    public void setGainDb(double db) {
+        RadioDeviceSpec spec = RadioDeviceRegistry.get(kind);
+        double lo = spec != null ? spec.minGainDb() : MIN_GAIN_DB;
+        double hi = spec != null ? spec.maxGainDb() : MAX_GAIN_DB;
+        this.gainDb = clamp(db, lo, hi);
+    }
 
     public String mode() { return mode; }
     public void setMode(String m) { if (m != null && !m.isEmpty()) this.mode = m; }
@@ -173,13 +193,19 @@ public final class RadioDeviceData {
     public void setLuaScript(String s) { this.luaScript = s == null ? "" : (s.length() > 4096 ? s.substring(0, 4096) : s); }
 
     public void cycleMode(int delta) {
-        int idx = indexOf(MODES, mode);
-        mode = MODES[Math.floorMod(idx + delta, MODES.length)];
+        RadioDeviceSpec spec = RadioDeviceRegistry.get(kind);
+        String[] list = (spec != null && !spec.allowedModes().isEmpty())
+                ? spec.allowedModes().toArray(new String[0]) : MODES;
+        int idx = indexOf(list, mode);
+        mode = list[Math.floorMod(idx + delta, list.length)];
     }
 
     public void cycleAntennaType(int delta) {
-        int idx = indexOf(ANTENNA_TYPES, antennaType);
-        antennaType = ANTENNA_TYPES[Math.floorMod(idx + delta, ANTENNA_TYPES.length)];
+        RadioDeviceSpec spec = RadioDeviceRegistry.get(kind);
+        String[] list = (spec != null && !spec.allowedAntennas().isEmpty())
+                ? spec.allowedAntennas().toArray(new String[0]) : ANTENNA_TYPES;
+        int idx = indexOf(list, antennaType);
+        antennaType = list[Math.floorMod(idx + delta, list.length)];
     }
 
     public void cycleScriptPreset(int delta) {

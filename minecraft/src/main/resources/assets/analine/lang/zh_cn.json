@@ -2,5 +2,15 @@
   "block.analine.signal_test": "ANA-LINE 信号测试方块",
   "block.analine.creative_tx": "ANA-LINE 创造发射机 (TX)",
   "block.analine.creative_rx": "ANA-LINE 创造接收机 (RX)",
-  "block.analine.repeater": "ANA-LINE 中继台"
+  "block.analine.repeater": "ANA-LINE 中继台",
+  "block.analine.classic_tx_at100": "ANA-LINE 经典发射机 (AT-100)",
+  "block.analine.classic_tx_at56": "ANA-LINE 经典发射机 (AT-56)",
+  "block.analine.classic_tx_at4b": "ANA-LINE 经典发射机 (AT-4B)",
+  "block.analine.classic_rx_ar28": "ANA-LINE 经典接收机 (AR-28)",
+  "block.analine.classic_rx_ar75": "ANA-LINE 经典接收机 (AR-75)",
+  "block.analine.classic_rx_ar7": "ANA-LINE 经典接收机 (AR-7)",
+  "block.analine.classic_trx_ax101": "ANA-LINE 经典收发机 (AX-101)",
+  "block.analine.classic_trx_ax520": "ANA-LINE 经典收发机 (AX-520)",
+  "block.analine.classic_trx_ax730": "ANA-LINE 经典收发机 (AX-730)",
+  "block.analine.creative_trx": "ANA-LINE 创造收发机 (CR-9000)"
 }

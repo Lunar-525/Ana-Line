@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE AX-730",
+  "screen": "analine:default",
+  "background": "#F0111923",
+  "accent": "#FF47ACFF",
+  "frequency": "#FFC1FAFF",
+  "show_waterfall": true,
+  "show_s_meter": true,
+  "show_advanced_lua": true
+}

@@ -196,10 +196,12 @@ public final class RadioDeviceScreen extends Screen {
             sync();
             init();
         });
-        addBtn(x + 186, by, 54, 20, advancedView ? "Basic" : "Adv...", () -> {
-            advancedView = !advancedView;
-            init();
-        });
+        if (session.panel().showAdvancedLua()) {
+            addBtn(x + 186, by, 54, 20, advancedView ? "Basic" : "Adv...", () -> {
+                advancedView = !advancedView;
+                init();
+            });
+        }
         addBtn(left + PANEL_W - 60, by, 50, 20, "Close", this::onClose);
     }
 
@@ -316,8 +318,12 @@ public final class RadioDeviceScreen extends Screen {
 
         int rx = left + 254;
         int rw = 142;
-        renderSMeter(g, rx, top + 22, rw);
-        renderWaterfall(g, rx, top + 86, rw, 114);
+        if (session.panel().showSMeter()) {
+            renderSMeter(g, rx, top + 22, rw);
+        }
+        if (session.panel().showWaterfall()) {
+            renderWaterfall(g, rx, top + 86, rw, 114);
+        }
 
         for (GuiEventListener child : this.children()) {
             if (child instanceof Renderable renderable) {

@@ -31,6 +31,11 @@ public final class ForgeEntry {
         blocks.register(RadioBlocks.REPEATER_NAME, () -> RadioBlocks.REPEATER_BLOCK);
         items.register(RadioBlocks.REPEATER_NAME, () -> new BlockItem(RadioBlocks.REPEATER_BLOCK, new Item.Properties()));
 
+        for (RadioBlocks.BasicBlockDef def : RadioBlocks.BASIC_BLOCKS) {
+            blocks.register(def.name(), def::block);
+            items.register(def.name(), () -> new BlockItem(def.block(), new Item.Properties()));
+        }
+
         blockEntities.register(RadioBlocks.BLOCK_ENTITY_NAME, RadioBlocks::createBlockEntityType);
 
         blocks.register(bus);

@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE AR-75",
+  "screen": "analine:default",
+  "background": "#F0222426",
+  "accent": "#FFF1A64C",
+  "frequency": "#FFFFE0AC",
+  "show_waterfall": false,
+  "show_s_meter": true,
+  "show_advanced_lua": false
+}

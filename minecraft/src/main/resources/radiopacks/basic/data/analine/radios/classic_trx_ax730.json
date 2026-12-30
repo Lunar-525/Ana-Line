@@ -1,0 +1,53 @@
+{
+  "id": "analine:classic_trx_ax730",
+  "display_name": "ANA-LINE AX-730",
+  "role": "TRX",
+  "frequency_hz": {
+    "min": 1800000,
+    "max": 54000000,
+    "default_rx": 7073000,
+    "default_tx": 7673000
+  },
+  "tx_power_dbm": {
+    "min": 0,
+    "max": 50,
+    "default": 40
+  },
+  "rx_gain_db": {
+    "min": -20,
+    "max": 45,
+    "default": 0
+  },
+  "modes": [
+    "LSB",
+    "USB",
+    "CW",
+    "AM",
+    "FM",
+    "RTTY",
+    "FT8"
+  ],
+  "default_mode": "LSB",
+  "antennas": [
+    "Half-wave dipole",
+    "Inverted V",
+    "Ground plane",
+    "Yagi-Uda"
+  ],
+  "default_antenna": "Half-wave dipole",
+  "chunk_force_load_default": false,
+  "panel": {
+    "title": "ANA-LINE AX-730",
+    "screen": "analine:default",
+    "background": "#F0111923",
+    "accent": "#FF47ACFF",
+    "frequency": "#FFC1FAFF",
+    "show_waterfall": true,
+    "show_s_meter": true,
+    "show_advanced_lua": true
+  },
+  "model": "analine:block/classic_trx_ax730",
+  "script": {
+    "preset": "repeater"
+  }
+}

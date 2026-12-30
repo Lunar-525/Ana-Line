@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE AT-100",
+  "screen": "analine:default",
+  "background": "#F0283832",
+  "accent": "#FFA5D9AC",
+  "frequency": "#FFFFF3C1",
+  "show_waterfall": false,
+  "show_s_meter": false,
+  "show_advanced_lua": false
+}

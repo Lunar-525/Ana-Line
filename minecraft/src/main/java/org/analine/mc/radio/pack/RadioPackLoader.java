@@ -65,6 +65,38 @@ public final class RadioPackLoader {
         return new LoadResult(packs, entries, errors);
     }
 
+    public static LoadResult loadClasspathPack(ClassLoader classLoader, String resourceRoot, List<String> radioJsonPaths) {
+        List<RadioPackMeta> packs = new ArrayList<>();
+        Map<String, RadioPackEntry> entries = new LinkedHashMap<>();
+        List<String> errors = new ArrayList<>();
+        ClassLoader cl = classLoader != null ? classLoader : RadioPackLoader.class.getClassLoader();
+        String base = resourceRoot.endsWith("/") ? resourceRoot : resourceRoot + "/";
+
+        PackReader reader = new PackReader() {
+            @Override
+            public String readUtf8(String relativePath, int maxBytes) throws IOException {
+                String clean = sanitizeRelativePath(relativePath);
+                try (InputStream in = cl.getResourceAsStream(base + clean)) {
+                    if (in == null) {
+                        throw new IOException("Missing classpath resource: " + base + clean);
+                    }
+                    byte[] bytes = in.readNBytes(maxBytes + 1);
+                    if (bytes.length > maxBytes) {
+                        throw new IOException("Resource exceeds size limit (" + maxBytes + " bytes): " + clean);
+                    }
+                    return new String(bytes, StandardCharsets.UTF_8);
+                }
+            }
+
+            @Override
+            public List<String> listRadioDefinitionPaths() {
+                return radioJsonPaths == null ? List.of() : List.copyOf(radioJsonPaths);
+            }
+        };
+        loadPack("builtin:" + resourceRoot, reader, packs, entries, errors);
+        return new LoadResult(packs, entries, errors);
+    }
+
     private interface PackReader {
         String readUtf8(String relativePath, int maxBytes) throws IOException;
         List<String> listRadioDefinitionPaths() throws IOException;

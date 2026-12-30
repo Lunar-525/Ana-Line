@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "analine:block/classic_rx_ar75"
+    },
+    "facing=east": {
+      "model": "analine:block/classic_rx_ar75",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "analine:block/classic_rx_ar75",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "analine:block/classic_rx_ar75",
+      "y": 270
+    }
+  }
+}

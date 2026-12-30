@@ -877,7 +877,17 @@ final class RadioMCHostManager: ObservableObject {
                 ant.peakGainDBi = max(-30.0, min(50.0, g))
             }
 
-            if dev.kind == "creative_tx" {
+            if dev.kind == "signal_test" { continue }
+            let devRole: String = {
+                if let explicit = dev.state?["role"]?.stringValue, !explicit.isEmpty {
+                    return explicit.uppercased()
+                }
+                if dev.kind == "creative_tx" || dev.kind == "analine:creative_tx" { return "TX" }
+                if dev.kind == "creative_rx" || dev.kind == "analine:creative_rx" { return "RX" }
+                return "TRX"
+            }()
+
+            if devRole == "TX" {
                 guard next.transmitters.count < RadioSceneSettings.transmitterSlots else { continue }
                 var tx = RadioSceneTX(id: id)
                 tx.enabled = dev.powered && dev.ptt
@@ -890,7 +900,7 @@ final class RadioMCHostManager: ObservableObject {
                 tx.antenna = ant
                 next.transmitters.append(tx)
                 newTXIDs.insert(id)
-            } else if dev.kind == "creative_rx" {
+            } else if devRole == "RX" {
                 guard next.receivers.count < RadioSceneSettings.receiverSlots else { continue }
                 var rx = RadioSceneRX(id: id)
                 rx.enabled = dev.powered
@@ -903,9 +913,9 @@ final class RadioMCHostManager: ObservableObject {
                 rx.antenna = ant
                 next.receivers.append(rx)
                 newRXIDs.insert(id)
-            } else if dev.kind == "transceiver" || dev.kind == "repeater" {
+            } else if devRole == "TRX" {
                 scriptedDevices.append(dev)
-                let role = dev.role
+                let role = devRole
                 if role == "RX" || role == "TRX" {
                     if next.receivers.count < RadioSceneSettings.receiverSlots {
                         var rx = RadioSceneRX(id: id)

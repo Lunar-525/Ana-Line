@@ -11,6 +11,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import org.analine.mc.BridgeRuntime;
+import org.analine.mc.radio.pack.RadioPackRegistry;
 
 
 /**
@@ -29,7 +30,8 @@ public class RadioBlockEntity extends BlockEntity {
 
     public RadioBlockEntity(BlockPos pos, BlockState state, String kind, RadioDeviceSpec.Role role) {
         super(RadioBlocks.BLOCK_ENTITY_TYPE, pos, state);
-        this.data = new RadioDeviceData(UUID.randomUUID(), kind, role);
+        RadioDeviceData fromPack = RadioPackRegistry.createInitialData(kind, UUID.randomUUID());
+        this.data = fromPack != null ? fromPack : new RadioDeviceData(UUID.randomUUID(), kind, role);
     }
 
     public RadioDeviceData data() {

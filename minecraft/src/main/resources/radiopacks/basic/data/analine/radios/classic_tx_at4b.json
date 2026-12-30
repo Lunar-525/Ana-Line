@@ -1,0 +1,47 @@
+{
+  "id": "analine:classic_tx_at4b",
+  "display_name": "ANA-LINE AT-4B",
+  "role": "TX",
+  "frequency_hz": {
+    "min": 3500000,
+    "max": 29700000,
+    "default_rx": 14250000,
+    "default_tx": 14250000
+  },
+  "tx_power_dbm": {
+    "min": 0,
+    "max": 50,
+    "default": 40
+  },
+  "rx_gain_db": {
+    "min": 0,
+    "max": 0,
+    "default": 0
+  },
+  "modes": [
+    "USB",
+    "LSB",
+    "CW",
+    "AM"
+  ],
+  "default_mode": "USB",
+  "antennas": [
+    "Half-wave dipole",
+    "Inverted V",
+    "Ground plane",
+    "Yagi-Uda"
+  ],
+  "default_antenna": "Half-wave dipole",
+  "chunk_force_load_default": false,
+  "panel": {
+    "title": "ANA-LINE AT-4B",
+    "screen": "analine:default",
+    "background": "#F0292A28",
+    "accent": "#FFCBCBB8",
+    "frequency": "#FFFFF0BC",
+    "show_waterfall": false,
+    "show_s_meter": false,
+    "show_advanced_lua": false
+  },
+  "model": "analine:block/classic_tx_at4b"
+}

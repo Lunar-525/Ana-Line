@@ -55,7 +55,13 @@ public final class RadioDeviceRegistry {
     }
 
     public static RadioDeviceSpec get(String kind) {
-        return kind == null ? null : SPECS.get(kind);
+        if (kind == null) return null;
+        RadioDeviceSpec direct = SPECS.get(kind);
+        if (direct != null) return direct;
+        if (kind.startsWith("analine:")) {
+            return SPECS.get(kind.substring("analine:".length()));
+        }
+        return SPECS.get("analine:" + kind);
     }
 
     public static Collection<RadioDeviceSpec> all() {

@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE AR-28",
+  "screen": "analine:default",
+  "background": "#F01A2028",
+  "accent": "#FFDFA056",
+  "frequency": "#FFFFCC87",
+  "show_waterfall": false,
+  "show_s_meter": true,
+  "show_advanced_lua": false
+}

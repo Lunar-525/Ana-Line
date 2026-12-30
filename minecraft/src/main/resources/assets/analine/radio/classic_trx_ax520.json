@@ -1,0 +1,10 @@
+{
+  "title": "ANA-LINE AX-520",
+  "screen": "analine:default",
+  "background": "#F02B2724",
+  "accent": "#FFFF744C",
+  "frequency": "#FFFFCC83",
+  "show_waterfall": false,
+  "show_s_meter": true,
+  "show_advanced_lua": true
+}
